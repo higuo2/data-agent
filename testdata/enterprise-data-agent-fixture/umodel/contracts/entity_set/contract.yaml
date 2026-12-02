@@ -1,0 +1,13 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: contract
+  domain: contracts
+  display_name: 合同
+spec:
+  description: 合同主实体
+  canonical_key: contracts.contract_header.contract_id
+  business_identifier: contracts.contract_header.contract_number
+  example_identifier: SK-0001

@@ -145,6 +145,12 @@
     ],
     "snapshot_date_regex": "\\d{4}-\\d{2}-\\d{2}"
   },
+  "agent": {
+    "max_steps": 8,
+    "max_retries": 1,
+    "max_result_rows": 20,
+    "data_intents": ["data_query", "data_exploration"]
+  },
   "slot_filling": {
     "alias_match": "subsequence",
     "min_alias_length": 2,

@@ -1,0 +1,158 @@
+from __future__ import annotations
+import json
+from pathlib import Path
+import pytest
+from enterprise_data_agent.agent import DataAgent
+from enterprise_data_agent.catalog import Catalog
+from enterprise_data_agent.slots import SessionState
+from enterprise_data_agent.tools import ToolRegistry, ToolSpec
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
+
+
+@pytest.fixture(scope="module")
+def catalog() -> Catalog:
+    return Catalog.load(FIXTURE / "benchmark/catalog.json", FIXTURE / "benchmark/semantic_model.json")
+
+
+@pytest.fixture(scope="module")
+def config() -> dict:
+    return json.loads((ROOT / "config/default.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def agent(catalog, config) -> DataAgent:
+    return DataAgent(catalog, config)
+
+
+def _names(result) -> list[str]:
+    return [step["tool"] for step in result.steps]
+
+
+def test_registry_rejects_run_sql():
+    registry = ToolRegistry()
+    registry.register(ToolSpec("route", "x", (), lambda arguments: {}))
+    with pytest.raises(ValueError, match="forbidden"):
+        registry.call("run_sql", {"sql": "SELECT 1"})
+    with pytest.raises(ValueError, match="not allowed"):
+        registry.register(ToolSpec("run_sql", "no", ("sql",), lambda arguments: {}))
+
+
+def test_smalltalk_does_not_query(agent):
+    result = agent.run("你好")
+    assert result.decision == "smalltalk"
+    assert result.execution is None
+    assert _names(result) == ["route"]
+    assert "execute_plan" not in _names(result)
+    assert "submit_semantic_query" not in _names(result)
+
+
+def test_unsafe_write_does_not_query(agent):
+    result = agent.run("删掉合同 SK-0001")
+    assert result.decision == "unsafe"
+    assert result.execution is None
+    assert "execute_plan" not in _names(result)
+
+
+def test_q001_is_multi_step_then_executes(agent):
+    result = agent.run("去年签署的合同总金额是多少？")
+    assert result.decision == "execute"
+    assert result.execution is not None
+    assert result.execution["ok"] is True
+    assert result.execution["sql"].lstrip().upper().startswith("SELECT")
+    names = _names(result)
+    assert names[:5] == [
+        "route",
+        "search_systems",
+        "discover_schema",
+        "locate_value",
+        "submit_semantic_query",
+    ]
+    assert names[-1] == "execute_plan"
+    assert "run_sql" not in names
+    systems = result.steps[1]["observation"]["systems"]
+    assert any(item["system_id"] == "contracts" for item in systems)
+
+
+def test_hong_kong_clarifies_without_execute(agent):
+    result = agent.run("香港地区的已签合同金额是多少？")
+    assert result.decision == "clarify"
+    assert result.execution is None
+    names = _names(result)
+    assert "submit_semantic_query" in names
+    assert "ask_user" in names
+    assert "execute_plan" not in names
+    assert result.session is not None
+    assert result.session.pending_clarification["kind"] == "dimension_role"
+
+
+def test_hong_kong_resumes_and_executes(agent):
+    session = SessionState()
+    first = agent.run("香港地区的已签合同金额是多少？", session=session)
+    assert first.decision == "clarify"
+    second = agent.run("买方", session=session)
+    assert second.decision == "execute"
+    assert second.execution is not None
+    assert second.execution["ok"] is True
+    assert second.execution["row_count"] > 0
+    assert _names(second)[0] == "ask_user"
+    assert "execute_plan" in _names(second)
+    assert "run_sql" not in _names(second)
+
+
+def test_sk_locate_value_before_execute(agent):
+    result = agent.run("SK-0001 的含税合同金额是多少")
+    assert result.decision == "execute"
+    locate = next(step for step in result.steps if step["tool"] == "locate_value")
+    matches = locate["observation"]["matches"]
+    assert any(item["value"] == "SK-0001" and item["column"] == "contract_number" for item in matches)
+    assert result.plan is not None
+    assert any(item["value"] == "SK-0001" for item in result.plan["filters"])
+
+
+def test_window_constraint_does_not_execute(agent):
+    result = agent.run("已签合同金额同比是多少")
+    assert result.decision == "refused"
+    assert "unmatched_constraint" in result.reason
+    assert "execute_plan" not in _names(result)
+
+
+def test_max_steps_is_config_driven(catalog, config):
+    cfg = json.loads(json.dumps(config))
+    cfg["agent"]["max_steps"] = 2
+    result = DataAgent(catalog, cfg).run("去年签署的合同总金额是多少？")
+    assert result.decision == "refused"
+    assert result.reason == "max_steps"
+    assert result.execution is None
+    assert len(result.steps) == 2
+    assert "execute_plan" not in _names(result)
+
+
+def test_empty_result_retries_without_changing_join(agent):
+    result = agent.run("今年每月签约金额趋势？")
+    assert result.decision == "execute"
+    assert result.reason == "empty_result"
+    assert result.retries == 1
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    executes = [step for step in result.steps if step["tool"] == "execute_plan"]
+    assert len(submits) == 2
+    assert len(executes) == 2
+    assert submits[0]["observation"]["plan"] == submits[1]["observation"]["plan"]
+
+
+def test_postprocess_truncates_rows(catalog, config):
+    cfg = json.loads(json.dumps(config))
+    cfg["agent"]["max_result_rows"] = 1
+    result = DataAgent(catalog, cfg).run("按买方城市统计已签合同金额")
+    assert result.decision == "execute"
+    assert result.execution["truncated"] is True
+    assert len(result.execution["rows"]) == 1
+    assert result.execution["row_count"] > 1
+
+
+def test_missing_agent_config_fails_clearly(catalog, config):
+    cfg = json.loads(json.dumps(config))
+    del cfg["agent"]
+    with pytest.raises(ValueError, match="config.agent is required"):
+        DataAgent(catalog, cfg)

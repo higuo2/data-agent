@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: signed_contract_amount
+  domain: contracts
+  display_name: 签约金额
+spec:
+  aliases:
+    - 合同金额
+    - 签约金额
+    - 合同额
+    - signed contract value
+  model: contracts.contract_header
+  measure: signed_amount_tax_included
+  aggregation: sum
+  grain: contract
+  filters:
+    - status='SIGNED'
+  currency_policy: group_by_currency_or_ask_conversion_policy
+  authority: certified_for_fixture

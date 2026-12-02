@@ -1,0 +1,12 @@
+kind: identifier_pattern
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: sk_contract_number
+  domain: contracts
+spec:
+  regex: '(?<![A-Za-z0-9_-])SK-\d{4}(?![A-Za-z0-9_-])'
+  entity_type: contract
+  table: contracts.contract_header
+  column: contract_number

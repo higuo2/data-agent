@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: contract_to_party
+  domain: contracts
+spec:
+  from: contracts.contract_header.contract_id
+  to: contracts.contract_party.contract_id
+  src:
+    domain: contracts
+    kind: entity_set
+    name: contract
+  dest:
+    domain: contracts
+    kind: entity_set
+    name: contract_party
+  cardinality: one_to_many
+  status: known
+  role_filter_required: true

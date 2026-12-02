@@ -1,0 +1,15 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: seller_city
+  domain: contracts
+  display_name: 卖方城市
+spec:
+  aliases:
+    - 卖方城市
+    - 卖方
+    - 供应方城市（合同卖方）
+  field: contracts.contract_party.city
+  role_filter: party_role='SELLER'

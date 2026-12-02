@@ -1,4 +1,4 @@
-# 目录加载：把目录和语义模型读成系统、表、列、外键；数据库路径必须留在测试数据根目录内。
+# 目录加载：把目录和语义模型读成系统、表、列、外键；可选合并 UModel YAML pack。数据库路径必须留在测试数据根目录内。
 from __future__ import annotations
 import json
 from dataclasses import dataclass
@@ -39,9 +39,12 @@ class Catalog:
     root: Path
 
     @classmethod
-    def load(cls, catalog_path: Path, ontology_path: Path) -> "Catalog":
+    def load(cls, catalog_path: Path, ontology_path: Path, umodel_pack: Path | None = None) -> "Catalog":
         raw = json.loads(catalog_path.read_text(encoding="utf-8"))
         ontology = json.loads(ontology_path.read_text(encoding="utf-8"))
+        if umodel_pack is not None:
+            from .umodel import load_pack, merge_ontology
+            ontology = merge_ontology(ontology, load_pack(umodel_pack))
         root = catalog_path.resolve().parent.parent
         systems = raw.get("systems")
         if not isinstance(systems, list) or not systems:

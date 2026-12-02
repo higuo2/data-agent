@@ -1,0 +1,25 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: customer
+  domain: crm
+  display_name: 客户
+spec:
+  description: 企业客户统一主实体
+  canonical_key: crm.customers.customer_id
+  source_keys:
+    - contracts.contract_header.source_customer_id
+    - contracts.contract_party.party_code
+    - finance.invoices.customer_source_id
+    - finance.payments.payer_source_id
+  mapping_table: crm.customer_id_map
+  validity_required: true
+  label_field: crm.customers.display_name
+  mapping_columns:
+    source_system: source_system
+    source_key: source_customer_id
+    canonical_key: canonical_customer_id
+    valid_from: valid_from
+    valid_to: valid_to

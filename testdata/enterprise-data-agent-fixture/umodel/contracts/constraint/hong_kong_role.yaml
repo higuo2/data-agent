@@ -1,0 +1,15 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: hong_kong_role
+  domain: contracts
+spec:
+  value: 香港
+  candidate_roles:
+    - buyer_city
+    - seller_city
+    - contact_city
+  rule: if question does not state the role and result differs, ask clarification
+  clarification_question: 你说的“{value}”是指哪种角色？
