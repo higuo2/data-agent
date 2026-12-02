@@ -32,15 +32,17 @@
 
 ## 现在到哪
 
-Phase 1 到 Phase 8 已完成，`python -m pytest` → **187 passed**。命令行默认走 `DataAgent` 循环：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。香港可挂起并在下一轮用同一 `SessionState` 恢复。`QueryPlanner` 仍是 `submit_semantic_query` 的实现，不是对象图计划生成器。合同/客户最小切片可从 UModel YAML pack 覆盖。
+Phase 1 到 Phase 9 已完成，`python -m pytest` → **207 passed**。命令行默认走 `DataAgent` 循环：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 仍由 `QueryPlanner` 填槽，**JOIN 由对象图计划生成器沿认证边走出**。合同/客户最小切片可从 UModel YAML pack 覆盖。
 
-「只能回答固定类型」仍然成立（计划形状未加宽）。「Agent 太薄」这一刀已补上骨架；大脑目前是确定性策略，没有在线大模型。
+计划形状已加宽：`COUNT DISTINCT`、同粒度 `divide`、IN+比较+时间+口径过滤可组合。未建模的同比/环比/窗口仍拒绝。大脑目前是确定性策略，没有在线大模型。
 
-**还没有：** UModel 对象图计划生成、在线模型选工具、Auto Ontology、JSON 全量迁 pack、多引擎 Connector、`rms`、BIRD。
+**还没有：** 在线模型选工具、Auto Ontology、JSON 全量迁 pack、多引擎 Connector、`rms`、BIRD。
 
 ### 给下一个 session 的第一件事
 
-评审通过后做 **Phase 9：对象图计划生成**。语义请求 → 沿认证边出计划 → 方言 SQL。不要先做任意 JOIN AST，不要接 Auto Ontology 的 `run_sql`，不要在计划生成器稳定前拆 MySQL。动手前等用户说「执行 / 继续」。
+评审通过后做 **Phase 10：Auto Ontology 候选包**。扫表结构 + 抽样 → 候选 YAML，人审后升 `known`。不要接 Auto Ontology 的 `run_sql` / `ask_question`，不要在计划生成器之外让候选边进入聚合。动手前等用户说「执行 / 继续」。
+
+只读参考（已 clone，未接入运行时，未开始 Phase 10）：`refs/UnifiedModel`（alibaba/UnifiedModel）、`refs/auto-ontology`（NVIDIA/auto-ontology）。目录在 `.gitignore` 里，不是依赖。
 
 ## 问句现在怎么走（代码现状）
 
@@ -48,7 +50,7 @@ Phase 1 到 Phase 8 已完成，`python -m pytest` → **187 passed**。命令�
 用户问句
   → DataAgent 循环（纯 Python；工具注册表，禁止 run_sql）
        route → search_systems → discover_schema → locate_value
-       → submit_semantic_query（现为 QueryPlanner.plan，execute=False）
+       → submit_semantic_query（SemanticRequest → PlanGenerator 沿认证边出计划）
        → 澄清则 ask_user 挂起；可执行则 execute_plan
        → 0 行则有界重试同一语义请求；fanout_risk 不换边、不执行
   → QueryPlanValidator + QueryExecutor（仅 SQLite）
@@ -127,6 +129,15 @@ Phase 1 到 Phase 8 已完成，`python -m pytest` → **187 passed**。命令�
 - `fanout_risk` 和同比等 `unmatched_constraint` 不执行。0 行按 `agent.max_retries` 重提同一语义请求，不换 JOIN。结果行按 `max_result_rows` 截断。`max_steps` 在配置里，改配置不改代码。
 - 策略是确定性顺序，没有在线大模型选工具。
 
+### Phase 9 — 对象图计划生成
+
+- `semantic.py`：`SemanticRequest` 只含认证指标/维/过滤/分组/limit。带 `joins` / `sql` / `field_id` 拒绝。
+- `plan_gen.py`：从 `status: known` 边 BFS。扇出警告、候选边、无 role/current 的 1:N 不能进聚合。`planner.max_join_hops` 在配置里（默认 3）。1:N 若声明了 `current_filter` 则注入后放行。
+- JOIN 可多跳：退款 → 订单 → 销售代表 用 `from_model_id` 链到上一跳，不是从 fact 再发明一条边。
+- 算子：`COUNT DISTINCT`（Q018 沿 `order_to_rep`）；同粒度 `divide`（订单付款率 = 已付/已订）；IN + 比较 + 时间窗 + 认证口径可组合。COUNT 不算金额，不强制按币种分组。
+- 反例：`order_to_items` 扇出、候选 `customer_to_contract`、买方城市 `max_join_hops=0`、比率子计划带扇出 JOIN、分组粒度不一致。改 allowlist 或 hops 不改代码。
+- `QueryPlanner` 仍填槽和澄清；`submit_semantic_query` 的计划来自生成器。新指标 `order_count_by_rep`、`order_payment_rate` 和边 `order_to_rep` 写在 JSON（尚未迁 pack）。
+
 ### 证据
 
 - 2026-11-24：`/opt/anaconda3/bin/pytest -q` → **76 passed**。
@@ -135,12 +146,14 @@ Phase 1 到 Phase 8 已完成，`python -m pytest` → **187 passed**。命令�
 - 2026-11-30：`python -m pytest` → **187 passed**（上项 175 个加上 Phase 8 共 12 个）。
 - 夹具上执行过 Q001、买方城市聚合、`SK-0001`、香港澄清、月分桶、版本金额、净销售相减、应收快照、跨源客户。改配置或 YAML 别名会改行为，不改代码。
 - Phase 8：Q001 轨迹为 route → 检索 → 定位 → submit → execute；「你好」和「删掉合同」不执行；香港先澄清再「买方」执行；改 `agent.max_steps=2` 后 Q001 在执行前停止。
+- 2026-12-02：`python -m pytest` → **207 passed**（上项 187 个加上 Phase 9 共 20 个）。
+- Phase 9：Q018 `COUNT(DISTINCT order_id)` 且不连 `order_items`；「订单付款率」两条认证计划相除；「今年每月比较华南和香港的买方签约合同额前 5，金额大于 100000」同时带 IN、比较、月桶、SIGNED；改 `max_join_hops=0` 后买方城市不可达。
 
 ## 语义平台怎么接
 
 ### 三块职责
 
-- **UModel**：对象图真源（pack）+ **计划生成**（当前缺，由 `QueryPlanner` 暂代）。官方 Query Service / MCP `query_spl_execute` 不是问句路径：那是让模型写查询文本。需要补的是「语义请求 → 计划」这一截（Python）。
+- **UModel**：对象图真源（pack）+ **计划生成**（Phase 9 的 Python `PlanGenerator`：语义请求 → 沿认证边 → `QueryPlan` → 方言 SQL）。官方 Query Service / MCP `query_spl_execute` 不是问句路径：那是让模型写查询文本。
 - **Auto Ontology**：离线扫表结构和抽样，产出描述、同义词、候选边、歧义提示，全部 `candidate`。人审后升 `known` 或写成认证指标。禁止提案自动变 `known`，禁止 `run_sql`。
 - **Agent**：多步调用工具；提交语义请求；拿计划让 Connector 取数；检查结果；必要时再查或反问。
 
@@ -173,8 +186,7 @@ Phase 7 已拆合同/客户最小切片。`status: known` 才能用于聚合连�
 实现缺口（要做，不是永远禁止）：
 
 - Agent 循环已有，但选工具是固定顺序，不是模型决策。`search_systems` 的结果还没有回写进规划器。
-- 计划仍由直线规划器从槽位拼出；对象图计划生成器还没有。
-- 同比、环比、窗口、未建模的多跳，当前会 `unmatched_constraint` 或 `fanout_risk`。变宽靠计划生成器算子和 Agent 多步查询，不靠模型写 SQL。
+- 同比、环比、窗口，当前会 `unmatched_constraint`。变宽靠计划生成器加算子和 Agent 多步查询，不靠模型写 SQL。认证多跳（如退款 → 订单 → 销售代表）已可走；未建模或带 `fanout_warning` 的边仍拒绝。
 - 没有 Auto Ontology。检索仍是词法。
 - 执行器只有 SQLite。没有 Connector 接口。没有 `rms`、没有 BIRD。
 - 没有在线模型。槽位是词法或测试注入。
@@ -183,13 +195,13 @@ Phase 7 已拆合同/客户最小切片。`status: known` 才能用于聚合连�
 
 测试与夹具限制：
 
-- 40 题矩阵是当前直线规划器行为。Q007、Q013、Q034、Q039 金标为澄清但会执行。Q014 不连 `order_items`。Q031 把「华南」当城市。
+- 40 题矩阵随计划生成器更新：Q018 现为 execute（`COUNT DISTINCT` 沿 `order_to_rep`）。Q007、Q013、Q034、Q039 金标为澄清但会执行。Q014 不连 `order_items`。Q031 把「华南」当城市。
 - Q009「今年每月」在夹具 2026 年可以 0 行。
 - `test_executor_connects_read_only` 只检查 SQL 以 `SELECT` 开头。
 
 ## 决策
 
-- 主管要的是语义平台出计划 + 厚 Agent 取数，不是「四种 SQL 形状封顶」。Phase 1–7 的校验、检索、pack 加载留下；Phase 8 已把直线规划器升为 `submit_semantic_query` 工具。Phase 9 再换成对象图计划生成。
+- 主管要的是语义平台出计划 + 厚 Agent 取数，不是「四种 SQL 形状封顶」。Phase 1–7 的校验、检索、pack 加载留下；Phase 8 把规划升为 `submit_semantic_query` 工具；Phase 9 已换成对象图计划生成。
 - 模型提交语义请求，不提交 SQL、SPL、JOIN 列表、物理列名。计划生成器可以输出带方言的可执行 SQL；那不是「模型写 SQL」。
 - 扇出、未认证口径、角色不清：澄清或拒绝。Agent 重试只改语义请求里的过滤/指标/系统选择，不换未认证边。
 - 新问法：先看对象图能否声明；再给计划生成器加算子并回归；复杂分析拆成多步认证查询。不以 BIRD 金 SQL 为成功标准。
@@ -200,13 +212,10 @@ Phase 7 已拆合同/客户最小切片。`status: known` 才能用于聚合连�
 
 ## 下一步
 
-Phase 8 已完成，停在这里等评审。未点名的阶段不要提前开工。
+Phase 9 已完成，停在这里等评审。未点名的阶段不要提前开工。
 
-1. **Phase 9 — 对象图计划生成（下一刀）**  
-   语义请求 → 沿认证边生成计划 → 方言 SQL。JOIN 仍来自对象图，不来自模型。按评测缺口加算子（过滤组合、`COUNT DISTINCT`、同粒度比率等），每条带扇出/口径反例。现有测试保持绿灯。
+1. **Phase 10 — Auto Ontology 候选包（下一刀）**  
+   扫 INFORMATION_SCHEMA + 抽样 → 候选 YAML。人审升 `known`。剩余 JSON 迁进 pack。清理 `routing.data_signals` 业务词。大目录对比开/关候选别名的 Top-5。禁止 `run_sql`，禁止候选边直接进聚合。
 
-2. **Phase 10 — Auto Ontology 候选包**  
-   扫 INFORMATION_SCHEMA + 抽样 → 候选 YAML。人审升 `known`。剩余 JSON 迁进 pack。清理 `routing.data_signals` 业务词。大目录对比开/关候选别名的 Top-5。
-
-3. **Phase 11 — Connector + `rms` / `bird_*` 共存**  
+2. **Phase 11 — Connector + `rms` / `bird_*` 共存**  
    抽出只读 Connector，加 MySQL（BIRD 需要）。同一模型目录放 `rms` 与 `bird_*`。评测选库、选表、反问、`rms` 零退化。不以金 SQL 匹配为通过。生产控制在这之后单独立项。

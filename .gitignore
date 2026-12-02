@@ -5,3 +5,6 @@ __pycache__/
 *.egg-info/
 testdata/large-catalog/benchmark/
 testdata/large-catalog/data/
+
+# Read-only upstream clones; not a runtime dependency.
+refs/

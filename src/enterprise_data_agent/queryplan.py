@@ -207,9 +207,9 @@ class QueryPlanValidator:
         self.query_modes = {str(m).casefold() for m in qcfg.get(
             "query_modes", ["aggregate", "point_lookup", "composite"])}
         self.composition_ops = {str(o).casefold() for o in qcfg.get(
-            "composition_ops", ["subtract"])}
+            "composition_ops", ["subtract", "divide"])}
         self.aggregate_allowlist = {str(a).casefold() for a in qcfg.get(
-            "aggregate_allowlist", ["sum", "count", "avg"])}
+            "aggregate_allowlist", ["sum", "count", "avg", "count_distinct"])}
         self.filter_ops = {str(o).casefold() for o in qcfg.get(
             "filter_ops", ["eq", "ne", "gt", "gte", "lt", "lte", "in"])}
         self.role_filter_op = str(qcfg.get("role_filter_op", "eq"))
@@ -321,7 +321,15 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "composition.op",
                                     f"composition op {spec.get('op')!r} is not allowed"))
             return
-        for side in ("minuend", "subtrahend"):
+        sides = ("minuend", "subtrahend") if op == "subtract" else (
+            ("numerator", "denominator") if op == "divide" else ()
+        )
+        if not sides:
+            issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "composition.op",
+                                    f"composition op {spec.get('op')!r} is not allowed"))
+            return
+        parts: dict[str, QueryPlan] = {}
+        for side in sides:
             raw = spec.get(side)
             if not isinstance(raw, dict):
                 issues.append(PlanIssue(ISSUE_EMPTY_METRIC_SET, f"composition.{side}",
@@ -335,6 +343,18 @@ class QueryPlanValidator:
             nested = self.validate(part)
             for issue in nested.issues:
                 issues.append(PlanIssue(issue.issue_type, f"composition.{side}.{issue.path}", issue.detail))
+            if nested.valid:
+                parts[side] = part
+        if op == "divide" and len(parts) == 2:
+            left = parts[sides[0]]
+            right = parts[sides[1]]
+            left_dims = [str(d.get("field_id") or "") for d in left.dimensions]
+            right_dims = [str(d.get("field_id") or "") for d in right.dimensions]
+            left_bucket = (left.time_bucket or {}).get("grain")
+            right_bucket = (right.time_bucket or {}).get("grain")
+            if left_dims != right_dims or left_bucket != right_bucket:
+                issues.append(PlanIssue(ISSUE_GRAIN_MISMATCH, "composition",
+                                        "divide requires matching grouping dimensions and time buckets"))
 
     def _validate_unique_key(self, plan: QueryPlan, issues: list[PlanIssue]):
         key = plan.unique_key
@@ -445,6 +465,9 @@ class QueryPlanValidator:
             if agg in {"sum", "avg"} and not self._is_numeric_type(col.data_type):
                 issues.append(PlanIssue(ISSUE_METRIC_NOT_CERTIFIED, f"{path}.field_id",
                                         f"aggregate {agg!r} requires a numeric column, got {col.data_type!r}"))
+            if agg == "count_distinct" and not col.name:
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"{path}.field_id",
+                                        "count_distinct requires a certified measure column"))
             metric_id = str(m.get("metric_id") or "")
             metric = self.metrics_by_id.get(metric_id)
             if metric is None:
@@ -484,9 +507,14 @@ class QueryPlanValidator:
                 continue
             rel_from_table = str(rel.get("from") or "").rpartition(".")[0]
             rel_to_table = str(rel.get("to") or "").rpartition(".")[0]
-            if rel_from_table != fact_ref:
+            join_from = str(join.get("from_model_id") or fact_ref)
+            approved_so_far = self._approved_plan_tables_upto(plan, i)
+            if join_from not in approved_so_far:
+                issues.append(PlanIssue(ISSUE_RELATIONSHIP_NOT_APPROVED, f"{path}.from_model_id",
+                                        f"join source {join_from!r} is not an earlier approved table"))
+            if rel_from_table != join_from:
                 issues.append(PlanIssue(ISSUE_RELATIONSHIP_NOT_APPROVED, f"{path}.relationship_id",
-                                        f"relationship starts at {rel_from_table!r}, not the fact {fact_ref!r}"))
+                                        f"relationship starts at {rel_from_table!r}, not {join_from!r}"))
             dimension_ref = str(join.get("dimension_model_id") or "")
             if dimension_ref and dimension_ref != rel_to_table:
                 issues.append(PlanIssue(ISSUE_RELATIONSHIP_NOT_APPROVED, f"{path}.dimension_model_id",
@@ -605,8 +633,11 @@ class QueryPlanValidator:
 
     def _approved_plan_tables(self, plan: QueryPlan) -> set[str]:
         """Tables a plan may reference: the fact plus approved join targets."""
+        return self._approved_plan_tables_upto(plan, len(plan.joins))
+
+    def _approved_plan_tables_upto(self, plan: QueryPlan, upto: int) -> set[str]:
         approved = {plan.fact.get("model_id") or ""}
-        for join in plan.joins:
+        for join in plan.joins[:upto]:
             rel = self.relationships_by_id.get(str(join.get("relationship_id") or ""))
             if rel is None:
                 continue
@@ -713,6 +744,10 @@ class QueryPlanValidator:
                 issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"order_by[{i}].target",
                                         f"order_by target {target!r} is not allowed"))
 
+    @staticmethod
+    def _has_money_aggregate(plan: QueryPlan) -> bool:
+        return any(str(m.get("aggregate") or "").casefold() in {"sum", "avg"} for m in plan.metrics)
+
     def _validate_currency(self, plan: QueryPlan, issues: list[PlanIssue]):
         fact = self._table(plan.fact.get("model_id") or "")
         if fact is None:
@@ -751,8 +786,9 @@ class QueryPlanValidator:
                 issues.append(PlanIssue(ISSUE_CURRENCY_POLICY_REQUIRED, "currency_policy.currency_value",
                                         "single_currency requires a currency value"))
             return
-        # mode == "none": a multi-currency fact still needs an explicit policy.
-        if self.require_currency_policy:
+        # mode == "none": money aggregates on a multi-currency fact still need a policy.
+        # COUNT / COUNT DISTINCT of keys is not a currency amount.
+        if self.require_currency_policy and self._has_money_aggregate(plan):
             issues.append(PlanIssue(ISSUE_CURRENCY_POLICY_REQUIRED, "currency_policy",
                                     "multi-currency fact requires group_by_currency or single_currency"))
 

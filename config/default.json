@@ -87,9 +87,9 @@
   },
   "query_plan": {
     "schema_version": 1,
-    "aggregate_allowlist": ["SUM", "COUNT", "AVG"],
+    "aggregate_allowlist": ["SUM", "COUNT", "AVG", "COUNT_DISTINCT"],
     "query_modes": ["aggregate", "point_lookup", "composite"],
-    "composition_ops": ["subtract"],
+    "composition_ops": ["subtract", "divide"],
     "filter_ops": ["EQ", "NE", "GT", "GTE", "LT", "LTE", "IN"],
     "role_filter_op": "eq",
     "timezones_allowed": ["Asia/Hong_Kong", "UTC"],
@@ -108,6 +108,7 @@
   "planner": {
     "default_limit": 100,
     "point_lookup_limit": 1,
+    "max_join_hops": 3,
     "default_timezone": "Asia/Hong_Kong",
     "as_of_date": "2026-11-24",
     "approved_relationship_statuses": ["known"],

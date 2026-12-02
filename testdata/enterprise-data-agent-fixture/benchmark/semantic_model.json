@@ -92,6 +92,13 @@
       "fanout_warning": "orders.order_total repeats once per item"
     },
     {
+      "id": "order_to_rep",
+      "from": "sales.orders.sales_rep_id",
+      "to": "sales.sales_reps.sales_rep_id",
+      "cardinality": "many_to_one",
+      "status": "known"
+    },
+    {
       "id": "order_to_refunds",
       "from": "sales.orders.order_id",
       "to": "sales.refunds.order_id",
@@ -221,6 +228,32 @@
       "authority": "certified_for_fixture"
     },
     {
+      "id": "order_count_by_rep",
+      "aliases": [
+        "每个销售代表的订单数",
+        "销售代表订单数"
+      ],
+      "model": "sales.orders",
+      "measure": "order_id",
+      "aggregation": "count_distinct",
+      "grain": "order",
+      "authority": "certified_for_fixture"
+    },
+    {
+      "id": "order_payment_rate",
+      "aliases": [
+        "订单付款率",
+        "付款率"
+      ],
+      "composition": {
+        "op": "divide",
+        "numerator": "paid_order_amount",
+        "denominator": "booked_order_amount"
+      },
+      "grain": "order",
+      "authority": "certified_for_fixture"
+    },
+    {
       "id": "net_sales",
       "aliases": [
         "净销售额",
@@ -280,6 +313,14 @@
       ],
       "field": "finance.receivables.as_of_date",
       "snapshot_role": true
+    },
+    {
+      "id": "sales_rep",
+      "aliases": [
+        "销售代表",
+        "每个销售代表"
+      ],
+      "field": "sales.sales_reps.full_name"
     },
     {
       "id": "buyer_city",

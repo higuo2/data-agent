@@ -1,4 +1,7 @@
-# 规划器：把预检结果收成有界查询计划。歧义未解或形状超出本阶段时拒绝执行。
+# 规划器：槽位、澄清、选哪种计划仍在这里；JOIN 交给对象图计划生成器。
+#
+# 问句 → 预检/槽位 → SemanticRequest（认证名）→ _build 填 QueryPlan。
+# 维不在事实表上时走 generator.joins_to，不在本文件里硬编码边。
 from __future__ import annotations
 import re
 from dataclasses import dataclass
@@ -6,8 +9,10 @@ from datetime import date
 from typing import Any
 from .catalog import Catalog, Table
 from .executor import QueryExecutor
+from .plan_gen import PlanGenerator
 from .preflight import Preflight
 from .queryplan import QueryPlan, QueryPlanValidation, QueryPlanValidator, parse_declared_filter
+from .semantic import SemanticRequest
 from .slots import (
     SessionState,
     SlotProposal,
@@ -17,11 +22,21 @@ from .slots import (
     merge_clarification_answer,
 )
 
-_EQ_FILTER = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$")
+# 组合指标在本体里用 composition.op；左右侧字段名不同。
+_COMPOSITION_SIDES = {
+    "subtract": ("minuend", "subtrahend"),
+    "divide": ("numerator", "denominator"),
+}
+
+
+def _composition_sides(op: str) -> tuple[str, str] | None:
+    return _COMPOSITION_SIDES.get(str(op or "").casefold())
 
 
 @dataclass
 class PlanningResult:
+    """一次规划的完整结果。request 是认证名快照（不含 JOIN）；plan 才含生成器走出的 JOIN。"""
+
     question: str
     preflight: dict[str, Any]
     decision: str
@@ -32,6 +47,7 @@ class PlanningResult:
     execution: dict[str, Any] | None = None
     session: SessionState | None = None
     slots: SlotProposal | None = None
+    request: SemanticRequest | None = None
 
     def to_json(self) -> dict[str, Any]:
         validation = None
@@ -64,11 +80,12 @@ class PlanningResult:
             "execution": execution,
             "slots": self.slots.to_json() if self.slots else None,
             "session": self.session.to_json() if self.session else None,
+            "request": self.request.to_json() if self.request else None,
         }
 
 
 class QueryPlanner:
-    """Turn a preflight handoff into one bounded QueryPlan, or refuse."""
+    """预检结果 → 一份有界 QueryPlan，或拒绝/澄清。不写 SQL。"""
 
     def __init__(self, catalog: Catalog, config: dict[str, Any] | None = None):
         self.catalog = catalog
@@ -80,6 +97,8 @@ class QueryPlanner:
         self.tables = {t.ref: t for t in catalog.tables}
         self.metrics_by_id = {str(m.get("id") or ""): m for m in catalog.ontology.get("metrics", []) if m.get("id")}
         self.dimensions_by_id = {str(d.get("id") or ""): d for d in catalog.ontology.get("dimensions", []) if d.get("id")}
+        # JOIN 只从这里要，不要在 _aggregate_plan 里手写边。
+        self.generator = PlanGenerator(catalog, self.config)
 
     def plan(
         self,
@@ -88,6 +107,7 @@ class QueryPlanner:
         session: SessionState | None = None,
         slots: SlotProposal | dict[str, Any] | None = None,
     ) -> PlanningResult:
+        # 有未完成澄清则先吃用户回答；否则当新问题，清掉会话选择。
         if session is None:
             session = SessionState()
         if session.closed:
@@ -107,6 +127,7 @@ class QueryPlanner:
         return self._plan_question(question, session, execute, slots)
 
     def _resume(self, answer: str, session: SessionState) -> PlanningResult | None:
+        """澄清回答：放弃则关会话；无法匹配选项则继续问；匹配则返回 None 让 _plan_question 重跑。"""
         if is_abandon(answer, self.config):
             session.closed = True
             session.pending_clarification = None
@@ -133,6 +154,7 @@ class QueryPlanner:
         execute: bool,
         slots: SlotProposal | dict[str, Any] | None,
     ) -> PlanningResult:
+        # 路由 → 槽位/澄清 → 语义请求 → 组计划 → 校验（可选执行）。
         inspected = self.preflight.inspect(question)
         route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
         if route_intent not in {"data_query", "data_exploration"}:
@@ -153,15 +175,20 @@ class QueryPlanner:
                 str(clarification.get("question") or "clarification required"),
                 plan, validation, False, None, session, proposal,
             )
+        # 语义请求只作证据；真正组计划仍用槽位。禁止键在 from_proposal 路径不会出现。
+        request = SemanticRequest.from_proposal(question, proposal, inspected)
         if proposal.unmatched_constraints:
             return PlanningResult(
                 question, inspected, "refused",
                 "unmatched_constraint:" + ",".join(proposal.unmatched_constraints),
-                session=session, slots=proposal,
+                session=session, slots=proposal, request=request,
             )
         built, reason = self._build(question, inspected, proposal)
         if built is None:
-            return PlanningResult(question, inspected, "refused", reason, session=session, slots=proposal)
+            return PlanningResult(
+                question, inspected, "refused", reason,
+                session=session, slots=proposal, request=request,
+            )
         validation = self.validator.validate(built)
         execution = None
         if validation.valid and execute:
@@ -170,12 +197,13 @@ class QueryPlanner:
             question, inspected,
             "execute" if validation.valid else "refused",
             "ready" if validation.valid else ",".join(validation.reasons),
-            built, validation, validation.valid, execution, session, proposal,
+            built, validation, validation.valid, execution, session, proposal, request,
         )
 
     # -- plan construction -------------------------------------------------
 
     def _proposal(self, question: str, slots: SlotProposal | dict[str, Any] | None) -> SlotProposal:
+        """外部槽位优先；时间/比较/IN/top_n 空则回退词法抽取。"""
         lexical = extract_slots(question, self.catalog.ontology, self.config)
         if slots is None:
             return lexical
@@ -197,6 +225,7 @@ class QueryPlanner:
         )
 
     def _apply_session_slots(self, slots: SlotProposal, session: SessionState) -> SlotProposal:
+        """把澄清选定的指标/维角色写回槽位。"""
         metric_ids = list(slots.metric_ids)
         dimension_ids = list(slots.dimension_ids)
         chosen_metric = session.resolved_choices.get("metric")
@@ -225,6 +254,7 @@ class QueryPlanner:
         session: SessionState,
         slots: SlotProposal,
     ) -> bool:
+        # 会话已选定，或当前槽位已经唯一命中澄清选项。
         kind = clarification_kind_key(clarification)
         options = {str(item) for item in clarification.get("options") or []}
         if kind == "dimension_role":
@@ -243,6 +273,8 @@ class QueryPlanner:
         inspected: dict[str, Any],
         slots: SlotProposal,
     ) -> tuple[QueryPlan | None, str]:
+        # 一个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
+        # 无指标：点查（已解析实体）。多指标：歧义，拒绝。
         metric = None
         if len(slots.metric_ids) == 1:
             metric = self.metrics_by_id.get(slots.metric_ids[0])
@@ -265,6 +297,7 @@ class QueryPlanner:
         metric: dict[str, Any],
         slots: SlotProposal,
     ) -> tuple[QueryPlan | None, str]:
+        # 认证指标 → 事实表；维/实体不在事实表上则 generator 补 JOIN。
         fact_ref = str(metric.get("model") or "")
         fact = self.tables.get(fact_ref)
         if fact is None:
@@ -274,6 +307,15 @@ class QueryPlanner:
         measure = str(metric.get("measure") or "")
         if not any(c.name == measure for c in fact.columns):
             return None, "unsupported_metric_shape"
+        aggregation = str(metric.get("aggregation") or "").casefold()
+        allowed_aggs = {
+            str(item).casefold()
+            for item in self.config.get("query_plan", {}).get(
+                "aggregate_allowlist", ["sum", "count", "avg", "count_distinct"]
+            )
+        }
+        if aggregation and allowed_aggs and aggregation not in allowed_aggs:
+            return None, "unsupported_aggregate"
         filters, filter_reason = self._metric_filters(metric, fact)
         if filter_reason:
             return None, filter_reason
@@ -290,23 +332,24 @@ class QueryPlanner:
         if currency_field:
             currency_table = currency_field.rpartition(".")[0]
             if currency_table and currency_table != fact_ref:
-                extra, extra_reason = self._safe_join(fact_ref, currency_table, {})
+                extra_reason = self._append_path(joins, fact_ref, currency_table, {})
                 if extra_reason:
                     return None, extra_reason
-                if extra and extra["relationship_id"] not in {j["relationship_id"] for j in joins}:
-                    joins.append(extra)
+        # 中间跳的 from_model_id 也算已到达，实体过滤才能挂在第二跳表上。
         extra_tables = {str(j.get("dimension_model_id") or "") for j in joins}
+        extra_tables.update(str(j.get("from_model_id") or "") for j in joins if j.get("from_model_id"))
         entity_filters, entity_joins, entity_reason = self._entity_filters(inspected, fact_ref, extra_tables)
         if entity_reason:
             return None, entity_reason
-        for item in entity_joins:
-            if item["relationship_id"] not in {j["relationship_id"] for j in joins}:
-                joins.append(item)
+        path_reason = self._merge_joins(joins, entity_joins)
+        if path_reason:
+            return None, path_reason
         filters.extend(entity_filters)
         for item in slots.comparisons:
             filters.append({"field_id": f"{fact.ref}.{measure}", "op": item["op"], "value": item["value"]})
+        # IN 挂在第一个已解析维上；没有维就无法判定过滤哪一列。
         if slots.in_values:
-            if len(dimensions) != 1:
+            if not dimensions:
                 return None, "unresolved_ambiguity"
             values = list(slots.in_values)
             if len(values) == 1:
@@ -322,13 +365,18 @@ class QueryPlanner:
             bucket, bucket_reason = self._time_bucket(fact_ref, grain)
             if bucket_reason:
                 return None, bucket_reason
-        currency, currency_filter = self._currency(question, fact, currency_field or None)
-        if currency_filter:
-            filters.append(currency_filter)
-        if currency is None and (
-            any(c.name.casefold() == "currency" for c in fact.columns) or currency_field
-        ):
-            return None, "currency_policy_required"
+        # COUNT / COUNT DISTINCT 不是金额，不要求币种策略（否则 orders 有 currency 列会被拒）。
+        agg_name = str(metric.get("aggregation") or "").casefold()
+        if agg_name in {"count", "count_distinct"}:
+            currency, currency_filter = {"mode": "none"}, None
+        else:
+            currency, currency_filter = self._currency(question, fact, currency_field or None)
+            if currency_filter:
+                filters.append(currency_filter)
+            if currency is None and (
+                any(c.name.casefold() == "currency" for c in fact.columns) or currency_field
+            ):
+                return None, "currency_policy_required"
         mapping, mapping_reason = self._entity_mapping(dimensions)
         if mapping_reason:
             return None, mapping_reason
@@ -384,19 +432,32 @@ class QueryPlanner:
         metric: dict[str, Any],
         slots: SlotProposal,
     ) -> tuple[QueryPlan | None, str]:
+        # 认证组合：左右各出一份聚合计划，执行器在内存里减/除。divide 要求同 grain。
         spec = dict(metric.get("composition") or {})
-        if str(spec.get("op") or "").casefold() != "subtract":
+        op = str(spec.get("op") or "").casefold()
+        sides = _composition_sides(op)
+        if sides is None:
             return None, "unsupported_metric_shape"
-        left_def = self.metrics_by_id.get(str(spec.get("minuend") or ""))
-        right_def = self.metrics_by_id.get(str(spec.get("subtrahend") or ""))
+        left_def = self.metrics_by_id.get(str(spec.get(sides[0]) or ""))
+        right_def = self.metrics_by_id.get(str(spec.get(sides[1]) or ""))
         if left_def is None or right_def is None:
             return None, "metric_not_certified"
+        if op == "divide":
+            left_grain = str(left_def.get("grain") or "").casefold()
+            right_grain = str(right_def.get("grain") or "").casefold()
+            if not left_grain or left_grain != right_grain:
+                return None, "grain_mismatch"
         left, left_reason = self._aggregate_plan(question, inspected, left_def, slots)
         if left is None:
             return None, left_reason
         right, right_reason = self._aggregate_plan(question, inspected, right_def, slots)
         if right is None:
             return None, right_reason
+        if op == "divide":
+            left_dims = [str(d.get("field_id") or "") for d in left.dimensions]
+            right_dims = [str(d.get("field_id") or "") for d in right.dimensions]
+            if left_dims != right_dims:
+                return None, "grain_mismatch"
         return QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
             "source_id": left.source_id,
@@ -418,13 +479,14 @@ class QueryPlanner:
             "ambiguity_status": "resolved",
             "limit": left.limit,
             "composition": {
-                "op": "subtract",
-                "minuend": left.to_json(),
-                "subtrahend": right.to_json(),
+                "op": op,
+                sides[0]: left.to_json(),
+                sides[1]: right.to_json(),
             },
         }), "ready"
 
     def _point_lookup_plan(self, inspected: dict[str, Any]) -> tuple[QueryPlan | None, str]:
+        """恰好一个已解析实体、且列是认证键 → 点查。无 JOIN。"""
         entities = [e for e in inspected.get("resolved_entities") or [] if int(e.get("rows") or 0) >= 1]
         if len(entities) != 1:
             return None, "insufficient_evidence"
@@ -460,6 +522,7 @@ class QueryPlanner:
         inspected: dict[str, Any],
         slots: SlotProposal | None = None,
     ) -> QueryPlan | None:
+        """澄清挂起时的不完整计划：有事实表就填，JOIN 留空，ambiguity_status=unresolved。"""
         clarification = inspected.get("clarification") or {}
         metric = None
         if clarification.get("kind") != "metric":
@@ -506,6 +569,7 @@ class QueryPlanner:
     # -- ontology lookups --------------------------------------------------
 
     def _regular_dimension_ids(self, dimension_ids: tuple[str, ...]) -> tuple[tuple[str, ...], str | None]:
+        """时间维变成 bucket grain，快照维留给 _snapshot_filter，其余才去走图。"""
         regular: list[str] = []
         grain = None
         for ident in dimension_ids:
@@ -521,6 +585,7 @@ class QueryPlanner:
         return tuple(regular), grain
 
     def _time_bucket(self, fact_ref: str, grain: str) -> tuple[dict[str, Any] | None, str | None]:
+        """事实表上必须恰好一列 time_role 维，grain 须在配置允许列表里。"""
         allowed = {str(g).casefold() for g in self.config.get("query_plan", {}).get("time_bucket_grains", [])}
         if allowed and grain.casefold() not in allowed:
             return None, "time_policy_required"
@@ -536,6 +601,7 @@ class QueryPlanner:
         return {"field_id": fields[0], "grain": grain.casefold()}, None
 
     def _metric_from_candidates(self, inspected: dict[str, Any], slots: SlotProposal) -> dict[str, Any] | None:
+        """无 metric_id 但有比较（大于/多少）时：候选表上恰好一个认证指标才用。"""
         if not slots.comparisons:
             return None
         tables = inspected.get("candidate_tables") or []
@@ -561,6 +627,7 @@ class QueryPlanner:
         return self.metrics_by_id.get(slots.metric_ids[0])
 
     def _metric_filters(self, metric: dict[str, Any], fact: Table) -> tuple[list[dict[str, Any]], str | None]:
+        """指标自带的认证过滤（如 status=paid），不是模型写的 WHERE。"""
         filters = []
         for raw in metric.get("filters") or []:
             parsed = parse_declared_filter(str(raw).strip())
@@ -578,6 +645,7 @@ class QueryPlanner:
         metric: dict[str, Any],
         fact: Table,
     ) -> tuple[dict[str, Any] | None, str | None]:
+        """头寸类指标：问句里必须恰好一个快照日，写成等值过滤。"""
         required = str(metric.get("required_dimension") or "")
         if not required:
             return None, None
@@ -599,6 +667,7 @@ class QueryPlanner:
         self,
         dimensions: list[dict[str, Any]],
     ) -> tuple[dict[str, Any] | None, str | None]:
+        """维 maps_to_entity 时走映射表；多于一个实体会歧义。"""
         found: list[dict[str, Any]] = []
         for dim in dimensions:
             rec = self.dimensions_by_id.get(str(dim.get("dimension_id") or "")) or {}
@@ -627,6 +696,7 @@ class QueryPlanner:
         fact_ref: str,
         extra_tables: set[str],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+        # 实体不在事实表或已 JOIN 表上 → 再走一次图。走不通就是 entity_not_on_fact。
         entities = [e for e in inspected.get("resolved_entities") or [] if int(e.get("rows") or 0) >= 1]
         filters: list[dict[str, Any]] = []
         joins: list[dict[str, Any]] = []
@@ -634,11 +704,13 @@ class QueryPlanner:
         for entity in entities:
             table = str(entity.get("table") or "")
             if table not in allowed:
-                join, reason = self._safe_join(fact_ref, table, {})
-                if reason or join is None:
-                    return [], [], reason or "entity_not_on_fact"
-                joins.append(join)
-                allowed.add(table)
+                reason = self._append_path(joins, fact_ref, table, {})
+                if reason:
+                    return [], [], reason
+                allowed.update(str(item.get("dimension_model_id") or "") for item in joins)
+                allowed.update(str(item.get("from_model_id") or "") for item in joins if item.get("from_model_id"))
+                if table not in allowed:
+                    return [], [], "entity_not_on_fact"
             filters.append({
                 "field_id": f"{table}.{entity['column']}",
                 "op": "eq",
@@ -651,6 +723,7 @@ class QueryPlanner:
         dimension_ids: tuple[str, ...],
         fact_ref: str,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+        """维在事实表上直接挂 field_id；否则 _append_path 向生成器要 hops。"""
         matched = []
         seen: set[str] = set()
         for ident in dimension_ids:
@@ -665,63 +738,50 @@ class QueryPlanner:
             return [], [], "unsupported_time_bucket"
         dimensions: list[dict[str, Any]] = []
         joins: list[dict[str, Any]] = []
-        joined: set[str] = set()
         for dim in matched:
             field = str(dim.get("field") or "")
             table_ref = field.rpartition(".")[0]
             if table_ref == fact_ref:
                 dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})
                 continue
-            join, reason = self._safe_join(fact_ref, table_ref, dim)
+            reason = self._append_path(joins, fact_ref, table_ref, dim)
             if reason:
                 return [], [], reason
-            if join["relationship_id"] in joined:
-                existing = next(item for item in joins if item["relationship_id"] == join["relationship_id"])
-                if existing.get("role_filter") != join.get("role_filter"):
-                    return [], [], "fanout_risk"
-            else:
-                joins.append(join)
-                joined.add(join["relationship_id"])
             dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})
         return dimensions, joins, None
 
-    def _safe_join(self, fact_ref: str, dimension_ref: str, dim: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
-        approved = {str(s) for s in self.pcfg.get("approved_relationship_statuses", ["known"])}
-        chosen = None
-        for rel in self.catalog.ontology.get("relationships", []):
-            source = str(rel.get("from") or "").rpartition(".")[0]
-            target = str(rel.get("to") or "").rpartition(".")[0]
-            if source == fact_ref and target == dimension_ref:
-                chosen = rel
-                break
-        if chosen is None:
-            return None, "dimension_not_reachable"
-        if str(chosen.get("status") or "") not in approved or chosen.get("fanout_warning"):
-            return None, "fanout_risk"
-        cardinality = str(chosen.get("cardinality") or "").casefold()
-        join = {
-            "relationship_id": str(chosen.get("id") or ""),
-            "dimension_model_id": dimension_ref,
-            "cardinality_from_fact": cardinality,
-        }
-        if cardinality in {"one_to_one", "many_to_one"}:
-            return join, None
-        if cardinality != "one_to_many" or not chosen.get("role_filter_required"):
-            return None, "fanout_risk"
-        parsed = _EQ_FILTER.fullmatch(str(dim.get("role_filter") or "").strip())
-        if not parsed:
-            return None, "fanout_risk"
-        column, value = parsed.group(1), parsed.group(2)
-        if not value or "," in value:
-            return None, "fanout_risk"
-        join["role_filter"] = {
-            "field_id": f"{dimension_ref}.{column}",
-            "op": str(self.config.get("query_plan", {}).get("role_filter_op", "eq")),
-            "value": value,
-        }
-        return join, None
+    def _append_path(
+        self,
+        joins: list[dict[str, Any]],
+        fact_ref: str,
+        target_ref: str,
+        dim: dict[str, Any] | None,
+    ) -> str | None:
+        """规划器到生成器的唯一入口。dim 供给 1:N 的 role_filter。"""
+        hops, reason = self.generator.joins_to(fact_ref, target_ref, dim)
+        if reason:
+            return reason
+        return self._merge_joins(joins, hops)
+
+    def _merge_joins(
+        self,
+        joins: list[dict[str, Any]],
+        hops: list[dict[str, Any]],
+    ) -> str | None:
+        """按 relationship_id 去重。同一边两个不同 role_filter → 扇出，不静默选一个。"""
+        seen = {str(item.get("relationship_id") or ""): item for item in joins}
+        for hop in hops:
+            rid = str(hop.get("relationship_id") or "")
+            if rid in seen:
+                if seen[rid].get("role_filter") != hop.get("role_filter"):
+                    return "fanout_risk"
+                continue
+            joins.append(hop)
+            seen[rid] = hop
+        return None
 
     def _time_window(self, question: str, fact_ref: str) -> tuple[dict[str, Any] | None, str | None]:
+        """配置里的时间短语（如「去年」）→ 闭开区间。多个短语或找不到唯一时间列则拒绝。"""
         q = (question or "").casefold()
         hits = [p for p in self.pcfg.get("time_phrases", []) if str(p.get("phrase") or "").casefold() in q]
         if not hits:
@@ -758,6 +818,7 @@ class QueryPlanner:
         fact: Table,
         currency_field: str | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """问句点了币种则单币种过滤；否则按币种分组。无 currency 列则不做。"""
         field_id = currency_field if currency_field else (
             f"{fact.ref}.currency" if any(c.name.casefold() == "currency" for c in fact.columns) else ""
         )
@@ -778,6 +839,7 @@ class QueryPlanner:
         )
 
     def _is_exact_column(self, fact: Table, column: str) -> bool:
+        """点查只允许主键、*_id，或 identifier_patterns 声明的列。"""
         if any(c.name == column and (c.primary_key or c.name.casefold().endswith("_id")) for c in fact.columns):
             return True
         for item in self.catalog.ontology.get("identifier_patterns", []):

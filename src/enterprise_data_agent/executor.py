@@ -49,7 +49,7 @@ def _dim_alias(idx: int) -> str:
     return f"dim_{idx}"
 
 
-def _subtract_metric_rows(left: dict[str, Any], right: dict[str, Any]) -> list[tuple]:
+def _combine_metric_rows(left: dict[str, Any], right: dict[str, Any], op: str) -> list[tuple]:
     left_cols = list(left.get("columns") or [])
     right_cols = list(right.get("columns") or [])
     if "metric_0" not in left_cols:
@@ -70,8 +70,18 @@ def _subtract_metric_rows(left: dict[str, Any], right: dict[str, Any]) -> list[t
         row = list(row)
         key = key_of(left_cols, tuple(row), left_m)
         seen.add(key)
-        row[left_m] = (row[left_m] or 0) - right_map.get(key, 0)
+        if op == "divide":
+            denom = right_map.get(key)
+            num = row[left_m]
+            if denom in (None, 0) or num is None:
+                row[left_m] = None
+            else:
+                row[left_m] = num / denom
+        else:
+            row[left_m] = (row[left_m] or 0) - right_map.get(key, 0)
         out.append(tuple(row))
+    if op == "divide":
+        return out
     for key, value in right_map.items():
         if key in seen:
             continue
@@ -89,6 +99,10 @@ def _subtract_metric_rows(left: dict[str, Any], right: dict[str, Any]) -> list[t
                 new_row.append(None)
         out.append(tuple(new_row))
     return out
+
+
+def _subtract_metric_rows(left: dict[str, Any], right: dict[str, Any]) -> list[tuple]:
+    return _combine_metric_rows(left, right, "subtract")
 
 
 class SqlRenderer:
@@ -146,6 +160,8 @@ class SqlRenderer:
             agg = str(m.get("aggregate") or "").casefold()
             if agg == "count":
                 selects.append(f"COUNT(*) AS {_quote(_agg_alias(i))}")
+            elif agg == "count_distinct":
+                selects.append(f"COUNT(DISTINCT {alias}.{_quote(column)}) AS {_quote(_agg_alias(i))}")
             else:
                 selects.append(f"{agg.upper()}({alias}.{_quote(column)}) AS {_quote(_agg_alias(i))}")
         for i, d in enumerate(plan.dimensions):
@@ -190,9 +206,11 @@ class SqlRenderer:
         sql = f"FROM {_quote(fact_table)} AS f"
         for i, join in enumerate(plan.joins):
             rel = self._rel(join.get("relationship_id"), catalog)
+            left_ref = str(join.get("from_model_id") or plan.fact.get("model_id") or "")
+            left_alias = self._table_alias(left_ref, plan, catalog)
             _, _, f_col = _split_field(str(rel.get("from") or ""))
             _, d_tbl, d_col = _split_field(str(rel.get("to") or ""))
-            on = f"f.{_quote(f_col)} = d{i}.{_quote(d_col)}"
+            on = f"{left_alias}.{_quote(f_col)} = d{i}.{_quote(d_col)}"
             for extra in (join.get("role_filter"), join.get("current_filter")):
                 if not extra:
                     continue
@@ -340,13 +358,19 @@ class QueryExecutor:
 
     def _execute_composite(self, plan: QueryPlan) -> dict[str, Any]:
         spec = plan.composition or {}
-        left = self.execute(QueryPlan.from_json(spec.get("minuend") or {}))
+        op = str(spec.get("op") or "").casefold()
+        sides = ("minuend", "subtrahend") if op == "subtract" else (
+            ("numerator", "denominator") if op == "divide" else ()
+        )
+        if not sides:
+            return {"ok": False, "issues": ["unsupported_query_mode"], "details": [f"composition op {op!r}"]}
+        left = self.execute(QueryPlan.from_json(spec.get(sides[0]) or {}))
         if not left.get("ok"):
             return left
-        right = self.execute(QueryPlan.from_json(spec.get("subtrahend") or {}))
+        right = self.execute(QueryPlan.from_json(spec.get(sides[1]) or {}))
         if not right.get("ok"):
             return right
-        rows = _subtract_metric_rows(left, right)
+        rows = _combine_metric_rows(left, right, op)
         return {
             "ok": True,
             "sql": f"{left.get('sql')}; {right.get('sql')}",

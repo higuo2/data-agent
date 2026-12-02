@@ -1,6 +1,6 @@
 # 纯 Python Agent 循环：把 Phase 1–7 的检索、编号、澄清、规划、执行封成工具，按步调用。
-# 当前「大脑」是确定性顺序，不是在线大模型。submit_semantic_query 仍调用 QueryPlanner，
-# 还不是 UModel 对象图出计划。禁止 run_sql。
+# 当前「大脑」是确定性顺序，不是在线大模型。submit_semantic_query 走 QueryPlanner，
+# JOIN 由对象图计划生成器沿认证边产生。禁止 run_sql。
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
@@ -293,7 +293,7 @@ class DataAgent:
         }
 
     def _tool_submit(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """语义请求 → QueryPlan。execute=False，SQL 仍由后续 execute_plan 渲染。
+        """语义请求 → 对象图计划生成器 → QueryPlan。execute=False，SQL 仍由 execute_plan 渲染。
         若 session 里还有 pending_clarification，planner 会按用户回答合并槽位。"""
         result: PlanningResult = self.planner.plan(
             str(arguments["question"]),

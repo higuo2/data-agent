@@ -1,4 +1,5 @@
-# UModel pack 加载：把 YAML 模型包转成现有 ontology dict，不执行 SPL，不改规划器。
+# UModel pack 加载：把 YAML 模型包转成现有 ontology dict，不执行 SPL。
+# 对象图计划生成读的是合并后的 ontology relationship 边。
 from __future__ import annotations
 from pathlib import Path
 from typing import Any
