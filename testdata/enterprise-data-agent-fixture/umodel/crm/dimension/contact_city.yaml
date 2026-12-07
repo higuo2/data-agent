@@ -1,0 +1,13 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: contact_city
+  domain: crm
+spec:
+  aliases:
+  - 联系人城市
+  - 联系人所在地
+  field: crm.contacts.city
+  role_filter: contact

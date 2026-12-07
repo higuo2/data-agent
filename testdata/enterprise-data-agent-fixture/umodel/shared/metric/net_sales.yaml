@@ -1,0 +1,17 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: net_sales
+  domain: shared
+spec:
+  aliases:
+  - 净销售额
+  - net sales
+  composition:
+    op: subtract
+    minuend: paid_order_amount
+    subtrahend: approved_refund_amount
+  grain: order
+  authority: certified_for_fixture

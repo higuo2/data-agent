@@ -68,17 +68,12 @@
       "统计",
       "按",
       "比较",
-      "合同",
-      "订单",
-      "客户",
-      "回款",
-      "发票",
-      "应收",
-      "状态",
-      "负责人",
-      "负责",
-      "归谁"
+      "状态"
     ]
+  },
+  "ontology_profile": {
+    "sample_rows": 20,
+    "max_distinct_labels": 6
   },
   "sqlite": {
     "query_only": true,

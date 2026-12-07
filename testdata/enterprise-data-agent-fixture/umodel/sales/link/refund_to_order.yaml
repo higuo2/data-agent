@@ -1,0 +1,12 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: refund_to_order
+  domain: sales
+spec:
+  from: sales.refunds.order_id
+  to: sales.orders.order_id
+  cardinality: many_to_one
+  status: known

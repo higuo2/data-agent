@@ -1,0 +1,13 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: order_to_items
+  domain: sales
+spec:
+  from: sales.orders.order_id
+  to: sales.order_items.order_id
+  cardinality: one_to_many
+  status: known
+  fanout_warning: orders.order_total repeats once per item

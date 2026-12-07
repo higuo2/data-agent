@@ -1,0 +1,10 @@
+kind: identifier_pattern
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: A-Za-z0-9_-__O_d_4_____A-Za-z0-9_-
+  domain: shared
+spec:
+  regex: (?<![A-Za-z0-9_-])O\d{4}(?![A-Za-z0-9_-])
+  entity_type: order

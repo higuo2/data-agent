@@ -1,0 +1,12 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: contract_to_terms
+  domain: contracts
+spec:
+  from: contracts.contract_header.contract_id
+  to: contracts.contract_terms.contract_id
+  cardinality: one_to_many
+  status: known

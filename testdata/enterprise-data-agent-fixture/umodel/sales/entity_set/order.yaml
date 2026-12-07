@@ -1,0 +1,12 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: order
+  domain: sales
+spec:
+  display_name: 订单
+  description: 销售订单主实体
+  canonical_key: sales.orders.order_id
+  grain: one row per order

@@ -1,0 +1,14 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: contract_signed_month
+  domain: contracts
+spec:
+  aliases:
+  - 签约月份
+  - 按月签约
+  field: contracts.contract_header.signed_at
+  time_role: signed_at
+  bucket_grain: month

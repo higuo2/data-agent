@@ -5,7 +5,7 @@ from .ambiguity import AmbiguityDetector
 from .catalog import Catalog
 from .linking import ExactEntityLinker
 from .retrieval import SemanticRetriever
-from .routing import IntentRouter
+from .routing import IntentRouter, merged_data_signals
 
 
 class Preflight:
@@ -16,7 +16,7 @@ class Preflight:
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
         self.retriever = SemanticRetriever(catalog, retrieval)
-        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), routing.get("data_signals", []), routing.get("confidence", {}))
+        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}))
         self.linker = ExactEntityLinker(catalog, int(sqlite_cfg.get("max_identifier_matches", 10)))
         self.ambiguity = AmbiguityDetector(catalog.ontology)
         self.top_tables = int(retrieval.get("top_tables", 8))

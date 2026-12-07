@@ -1,0 +1,16 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: booked_order_amount
+  domain: sales
+spec:
+  aliases:
+  - 订单金额
+  - booked sales
+  model: sales.orders
+  measure: order_total
+  aggregation: sum
+  grain: order
+  currency_policy: group_by_currency_or_ask_conversion_policy

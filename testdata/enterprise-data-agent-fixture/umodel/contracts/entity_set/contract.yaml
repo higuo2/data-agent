@@ -7,6 +7,7 @@ metadata:
   domain: contracts
   display_name: 合同
 spec:
+  display_name: 合同
   description: 合同主实体
   canonical_key: contracts.contract_header.contract_id
   business_identifier: contracts.contract_header.contract_number

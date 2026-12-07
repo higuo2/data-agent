@@ -1,0 +1,12 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: source_customer
+  domain: contracts
+spec:
+  aliases:
+  - 客户
+  field: contracts.contract_header.source_customer_id
+  maps_to_entity: customer

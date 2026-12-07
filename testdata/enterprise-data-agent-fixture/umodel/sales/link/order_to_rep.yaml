@@ -1,0 +1,12 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: order_to_rep
+  domain: sales
+spec:
+  from: sales.orders.sales_rep_id
+  to: sales.sales_reps.sales_rep_id
+  cardinality: many_to_one
+  status: known

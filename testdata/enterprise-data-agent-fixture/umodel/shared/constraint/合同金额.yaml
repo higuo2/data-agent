@@ -1,0 +1,22 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: 合同金额
+  domain: shared
+spec:
+  term: 合同金额
+  candidate_metrics:
+  - signed_contract_amount
+  - current_contract_version_amount
+  - quoted_amount
+  rule: prefer signed contract only if wording/context indicates signed; otherwise
+    clarify
+  disambiguating_terms:
+  - 签约
+  - 已签
+  - 含税
+  - 报价
+  - 版本
+  clarification_question: 你这里的“{term}”采用哪一种口径？

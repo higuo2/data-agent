@@ -1,0 +1,18 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: approved_refund_amount
+  domain: sales
+spec:
+  aliases:
+  - 已批准退款
+  model: sales.refunds
+  measure: amount
+  aggregation: sum
+  grain: refund
+  filters:
+  - status='APPROVED'
+  currency_field: sales.orders.currency
+  authority: certified_for_fixture

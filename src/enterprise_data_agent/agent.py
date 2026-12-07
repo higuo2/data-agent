@@ -9,7 +9,7 @@ from .linking import ExactEntityLinker
 from .planner import PlanningResult, QueryPlanner
 from .queryplan import QueryPlan
 from .retrieval import SemanticRetriever
-from .routing import IntentRouter, Route
+from .routing import IntentRouter, Route, merged_data_signals
 from .slots import SessionState
 from .tools import ToolRegistry, ToolSpec
 
@@ -81,7 +81,7 @@ class DataAgent:
             routing.get("mutation_verbs", []),
             routing.get("greetings", []),
             routing.get("external_tool_signals", {}),
-            routing.get("data_signals", []),
+            merged_data_signals(self.config, catalog.ontology),
             routing.get("confidence", {}),
         )
         self.retriever = SemanticRetriever(catalog, retrieval)

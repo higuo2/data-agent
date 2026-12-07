@@ -1,0 +1,13 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: payment_to_allocations
+  domain: finance
+spec:
+  from: finance.payments.payment_id
+  to: finance.payment_allocations.payment_id
+  cardinality: one_to_many
+  status: known
+  fanout_warning: payment.amount must not replace allocated_amount for invoice attribution

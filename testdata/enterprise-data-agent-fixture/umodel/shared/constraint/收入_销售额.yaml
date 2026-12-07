@@ -1,0 +1,22 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: 收入_销售额
+  domain: shared
+spec:
+  term: 收入/销售额
+  candidate_metrics:
+  - booked_order_amount
+  - net_sales
+  - cash_collected
+  - signed_contract_amount
+  rule: ask which recognized business metric unless domain policy defines a default
+  disambiguating_terms:
+  - 订单
+  - 净销售额
+  - 回款
+  - 合同金额
+  - 签约金额
+  clarification_question: 你这里的“{term}”采用哪一种口径？

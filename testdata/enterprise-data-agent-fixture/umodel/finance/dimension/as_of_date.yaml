@@ -1,0 +1,12 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: as_of_date
+  domain: finance
+spec:
+  aliases:
+  - 截至
+  field: finance.receivables.as_of_date
+  snapshot_role: true

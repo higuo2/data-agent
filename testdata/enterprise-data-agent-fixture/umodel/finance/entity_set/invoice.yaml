@@ -1,0 +1,12 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: invoice
+  domain: finance
+spec:
+  display_name: 发票
+  description: 财务发票主实体
+  canonical_key: finance.invoices.invoice_id
+  grain: one row per invoice

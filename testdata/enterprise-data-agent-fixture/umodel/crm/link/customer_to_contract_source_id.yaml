@@ -1,0 +1,15 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: customer_to_contract_source_id
+  domain: crm
+spec:
+  from: crm.customers.customer_id
+  to: contracts.contract_header.source_customer_id
+  via: crm.customer_id_map
+  cardinality: one_to_many
+  status: candidate_requires_validity_filter
+  join_rule: source_system='contracts' and source_customer_id matches and validity
+    interval includes query as-of date

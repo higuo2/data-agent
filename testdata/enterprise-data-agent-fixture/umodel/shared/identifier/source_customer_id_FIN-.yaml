@@ -1,0 +1,10 @@
+kind: identifier_pattern
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: A-Za-z0-9_-__FIN-_d_3_____A-Za-z0-9_-
+  domain: shared
+spec:
+  regex: (?<![A-Za-z0-9_-])FIN-\d{3}(?![A-Za-z0-9_-])
+  entity_type: source_customer_id

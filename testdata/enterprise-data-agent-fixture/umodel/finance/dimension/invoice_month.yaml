@@ -1,0 +1,14 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: invoice_month
+  domain: finance
+spec:
+  aliases:
+  - 开票月份
+  - 按月开票
+  field: finance.invoices.issued_at
+  time_role: issued_at
+  bucket_grain: month

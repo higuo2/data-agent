@@ -1,0 +1,13 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: invoice_to_receivable_snapshot
+  domain: finance
+spec:
+  from: finance.invoices.invoice_id
+  to: finance.receivables.invoice_id
+  cardinality: one_to_many_over_time
+  status: known
+  snapshot_date_required: true

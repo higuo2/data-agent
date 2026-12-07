@@ -1,0 +1,17 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: ar_balance_as_of
+  domain: finance
+spec:
+  aliases:
+  - 应收账款余额
+  - outstanding balance
+  model: finance.receivables
+  measure: outstanding_amount
+  aggregation: sum
+  grain: invoice snapshot date
+  required_dimension: as_of_date
+  authority: snapshot metric

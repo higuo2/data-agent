@@ -40,12 +40,12 @@ def _by_id(items: list[dict], key: str = "id") -> dict:
 
 def test_pack_loads_phase7_slice():
     pack = load_pack(PACK)
-    assert {e["id"] for e in pack["canonical_entities"]} == {"customer", "contract"}
-    assert {r["id"] for r in pack["relationships"]} == {"contract_to_party", "version_to_header"}
-    assert {m["id"] for m in pack["metrics"]} == {"signed_contract_amount"}
-    assert {d["id"] for d in pack["dimensions"]} == {"buyer_city", "seller_city"}
-    assert pack["ambiguity_cases"][0]["value"] == "香港"
-    assert pack["identifier_patterns"][0]["table"] == "contracts.contract_header"
+    assert {"customer", "contract"} <= {e["id"] for e in pack["canonical_entities"]}
+    assert {"contract_to_party", "version_to_header"} <= {r["id"] for r in pack["relationships"]}
+    assert {"signed_contract_amount"} <= {m["id"] for m in pack["metrics"]}
+    assert {"buyer_city", "seller_city"} <= {d["id"] for d in pack["dimensions"]}
+    assert any(item.get("value") == "香港" for item in pack["ambiguity_cases"])
+    assert any(item.get("table") == "contracts.contract_header" for item in pack["identifier_patterns"])
     assert "src" not in pack["relationships"][0]
 
 
@@ -64,14 +64,15 @@ def test_pack_slice_matches_handwritten_json(json_ontology):
     for item in pack["dimensions"]:
         assert item == dims[item["id"]]
     hk = next(c for c in json_ontology["ambiguity_cases"] if c.get("value") == "香港")
-    assert pack["ambiguity_cases"][0] == hk
+    assert hk in pack["ambiguity_cases"]
     sk = next(p for p in json_ontology["identifier_patterns"] if "SK-" in p["regex"])
-    assert pack["identifier_patterns"][0] == sk
+    assert sk in pack["identifier_patterns"]
 
 
 def test_merge_replaces_by_id_and_keeps_json_rest(json_ontology):
     overlay = load_pack(PACK)
-    overlay["metrics"][0] = dict(overlay["metrics"][0], aliases=["pack-only-alias"])
+    signed = next(item for item in overlay["metrics"] if item["id"] == "signed_contract_amount")
+    signed["aliases"] = ["pack-only-alias"]
     merged = merge_ontology(json_ontology, overlay)
     metrics = _by_id(merged["metrics"])
     assert metrics["signed_contract_amount"]["aliases"] == ["pack-only-alias"]

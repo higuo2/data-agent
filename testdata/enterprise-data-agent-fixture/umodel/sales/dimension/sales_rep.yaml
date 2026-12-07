@@ -1,0 +1,12 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: sales_rep
+  domain: sales
+spec:
+  aliases:
+  - 销售代表
+  - 每个销售代表
+  field: sales.sales_reps.full_name

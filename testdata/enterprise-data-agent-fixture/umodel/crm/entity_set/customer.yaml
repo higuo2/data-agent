@@ -7,6 +7,7 @@ metadata:
   domain: crm
   display_name: 客户
 spec:
+  display_name: 客户
   description: 企业客户统一主实体
   canonical_key: crm.customers.customer_id
   source_keys:

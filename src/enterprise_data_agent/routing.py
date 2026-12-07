@@ -11,6 +11,28 @@ class Route:
     tool: str | None = None
 
 
+def ontology_data_signals(ontology: dict) -> list[str]:
+    """业务词从实体显示名和指标/维别名来，不写进路由配置。"""
+    terms: list[str] = []
+    for entity in ontology.get("canonical_entities") or []:
+        label = str(entity.get("display_name") or "").strip()
+        if label:
+            terms.append(label)
+    for bucket in ("metrics", "dimensions"):
+        for item in ontology.get(bucket) or []:
+            for alias in item.get("aliases") or []:
+                text = str(alias).strip()
+                if text:
+                    terms.append(text)
+    return list(dict.fromkeys(terms))
+
+
+def merged_data_signals(config: dict, ontology: dict | None = None) -> list[str]:
+    generic = [str(item) for item in (config.get("routing") or {}).get("data_signals") or [] if str(item).strip()]
+    extra = ontology_data_signals(ontology or {})
+    return list(dict.fromkeys([*generic, *extra]))
+
+
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
     def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None):

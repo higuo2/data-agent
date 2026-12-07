@@ -1,0 +1,16 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: order_count_by_rep
+  domain: sales
+spec:
+  aliases:
+  - 每个销售代表的订单数
+  - 销售代表订单数
+  model: sales.orders
+  measure: order_id
+  aggregation: count_distinct
+  grain: order
+  authority: certified_for_fixture

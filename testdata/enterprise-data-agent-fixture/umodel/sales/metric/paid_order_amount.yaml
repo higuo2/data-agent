@@ -1,0 +1,17 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: paid_order_amount
+  domain: sales
+spec:
+  aliases:
+  - 已付款订单金额
+  model: sales.orders
+  measure: order_total
+  aggregation: sum
+  grain: order
+  filters:
+  - status IN ('PAID','SHIPPED')
+  authority: certified_for_fixture
