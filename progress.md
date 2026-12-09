@@ -32,17 +32,64 @@
 
 ## 现在到哪
 
-Phase 1 到 Phase 15 已完成，`python -m pytest` → **259 passed**。命令行默认 `model.enabled` 为 false，仍走固定工具顺序：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。`enabled` 为 true 时由模型从这七个工具里选下一步，并提交 `SemanticRequest`（可带 `system_id`）。测试注入 `FakeModel`，不读 `base_url`，不访问网络。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 由 `QueryPlanner` 规划，**JOIN 由对象图计划生成器沿认证边走出**。单表「列出」走 `row_sample`，不算聚合。问句同时命中多个认证指标、又对不上一条口径时，澄清选项就是这些 id。业务库只经包根的只读 `connector.py` 打开。问句本体来自 `models/`。`testdata/fixture/legacy/semantic_model.json` 只给 pack 对拍，CLI 不打开它。
+Phase 1 到 Phase 15 已完成，`python -m pytest` → **311 passed**（2026-12-09，commit `d16517c`）。命令行默认 `model.enabled` 为 false，仍走固定工具顺序：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。`enabled` 为 true 时由模型从这七个工具里选下一步，并提交 `SemanticRequest`（可带 `system_id`）。测试注入 `FakeModel`，不读 `base_url`，不访问网络。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 由 `QueryPlanner` 规划，**JOIN 由对象图计划生成器沿认证边走出**。单表「列出」走 `row_sample`，不算聚合。问句同时命中多个认证指标、又对不上一条口径时，澄清选项就是这些 id。业务库只经包根的只读 `connector.py` 打开。问句本体来自 `models/`。`testdata/fixture/legacy/semantic_model.json` 只给 pack 对拍，CLI 不打开它。
 
 新的 SQLite 库不要手写 `catalog.json`。`cli catalog` 读 `sqlite_master` 和 `PRAGMA`，自己写出系统、表、列、主键和外键。`profile` 再按抽样起草实体、边、维、指标过滤、同值歧义和编号，全部是 `candidate`，写到 `--out`，不进 `models/`。人确认哪一个取值是正式口径、补上库里没有的业务叫法，再 `promote` 后放进 pack。`status: candidate` 的指标不会被拿去汇总；包里没写 `status` 的既有指标仍照常聚合。夹具里那份带说明文字的 `catalog.json` 只服务现有回归，不是接新库的做法。
 
 计划形状已加宽：`COUNT DISTINCT`、同粒度 `divide`、IN+比较+时间+口径过滤可组合，另加单表 `row_sample`。未建模的同比/环比/窗口仍拒绝。默认不调用在线模型。`config/default.json` 的 `model.enabled` 为 false。打开后缺网关地址、模型名或密钥会分别以 `model_base_url_missing`、`model_name_missing`、`model_api_key_missing` 结束，不退回词法，也不猜一家供应商。
 
-**还没有：** MySQL Connector、`rms`、BIRD。MySQL 的目录要等 Connector 能读 `information_schema`，然后走同一条 `catalog` 命令。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。手动 workflow `.github/workflows/model.yml` 只在 `workflow_dispatch` 时检查密钥是否存在，不打印密钥，也不作为 PR 必须通过的检查。本机没有拿真实接口跑过一轮问答。
+**还没有：** MySQL Connector、`rms`、BIRD。MySQL 的目录要等 Connector 能读 `information_schema`，然后走同一条 `catalog` 命令。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。手动 workflow `.github/workflows/model.yml` 只在 `workflow_dispatch` 时检查密钥是否存在，不打印密钥，也不作为 PR 必须通过的检查。真模型 live 已跑过多轮（SiliconFlow Qwen2.5-72B，跑法见「给下一个 session 的第一件事」），逐题结果与各轮修复记录见下方各「live」节。
 
 ### 给下一个 session 的第一件事
 
-评审通过后做 **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**。规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
+**先读本节和下方「live 残留问题（待修）」，再决定做什么。** 当前代码已 push 到 GitHub `main`（commit `d16517c`，CI `test` workflow 绿）。`python -m pytest` → **311 passed**（本节上方早先写的 259 passed 已过时；以本数为准）。live 真模型 40 题已跑过多轮（`python out/run_live.py`，需要 `.env` 里的 SiliconFlow 密钥，`DATA_AGENT_MODEL_ENABLED=true`，约 3 分钟，逐题写 `out/live-questions.json`），最近一轮 36/40 符合冻结矩阵（`tests/test_phase6.py::EXPECTED_BUCKET`）。
+
+待办按优先级：
+
+1. **修 live 残留 4 题**（见下方「live 残留问题（待修）」，含根因分析与建议方案）——这是用户当前关心的事。
+2. **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**——规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
+
+注意：`run_live.py` 目前**不导出每步 `observation.reason`**，复盘模型多次失败的题（如 Q038 七次 submit）时缺少败因细节；分析 live 结果前建议先补这个导出（小改动：`out/run_live.py` 的 record 里把 `result.steps` 的每步 `{tool, reason}` 带出来）。
+
+## live 残留问题（待修，2026-12-09 晚记录）
+
+最近一轮 live（40 题，commit `d16517c` 对应代码）结果 36/40 符合冻结矩阵。前一轮 31/40，本轮修复（system_mismatch 改错恢复、提示词纪律、unknown_value 喂回模型一次，见「live 复核补丁第二轮」节）消灭了全部烧步数波动（Q019/Q021/Q032 已转正且稳定）。残留 4 题：
+
+### Q038「合同金额和已回款金额哪个更高？」—— 期望 execute，实际 refused max_steps
+
+- **现象**：`discover_schema` + 7 次 `submit_semantic_query` 全部未被接受，max_steps 终止，不查库。
+- **已排除**：system_mismatch 改错恢复机制（「live 复核补丁第二轮」①）正常——一次拒绝就终止的旧行为已消失，7 次提交说明循环放行了；修复当天的真模型冒烟中本题 2 次 submit + execute 成功（comparison 分币种三方完整）。
+- **现状判断**：模型反复提交不合法请求且不收敛，属于模型波动，非机制回归。artifact 未记录每步拒绝原因（见上方导出缺口），无法细分是反复同一错误（如同一系统错选）还是两指标交替失败。
+- **建议**：先补 `run_live.py` 的每步 reason 导出再复盘。若确认是「被拒不读 reason、原样重交」，可在 `agent/agent.py` 改错观察里把上一次的 `reason` 显式回显给模型（现在 observation 里有 reason，但提示词压力可能不够）；或接受为模型能力边界。
+
+### Q012「客户 1 的联系人在哪个城市？」—— 期望 clarify，实际 refused insufficient_evidence
+
+- **现象**：`discover_schema` + 1 次 `submit_semantic_query` 被拒即终止。`insufficient_evidence` 不在可改错集合（目前只有 `system_mismatch` 和字段形状 ValueError 放行重试）。
+- **根因**：模型直接提交了不带联系人取值的请求，planner 判证据不足。固定顺序路径这题能产出 dimension_value 澄清（「请说明具体是哪一个联系人」，选项来自 `crm.contacts.full_name` 采样，见 B 类修复记录）；模型路径下模型没走澄清分支。
+- **建议（机制扩展）**：把 `insufficient_evidence` 纳入「喂回模型改错一次」的可恢复集——把拒绝原因作为观察喂回，模型有机会改为 `ask_user` 或补取值重交。参考 `_retry_model_clarification` 的一次性标志模式（有界、每轮一次）。注意别放进来 `fanout_risk`：`fanout_risk` 按 AGENTS.md 必须澄清或停止，不能重试。
+
+### Q029「合同金额在哪些表有？」—— 期望 clarify（候选清单），实际 refused catalog_only
+
+- **现象**：`discover_schema` + 2 次 `locate_value`，以 `catalog_only` 拒绝收场，无 pending 澄清。
+- **根因**：explore 类问句（「在哪些表」）在固定顺序路径下会透出「合同金额」三口径候选澄清（签约额 `contracts.contract_header` / 版本额 `contracts.contract_version` / 报价 `sales.quotes`，见 B 类修复记录，矩阵 pinning 为 clarify）；模型路径下模型自己调了 `locate_value`，绕开了 explore 澄清分支，最后走 `catalog_only` 拒绝。这是模型路径与固定路径的行为分叉。
+- **建议**：同 Q012 的机制扩展——`catalog_only` 也可以喂回模型一次（「这是目录级问题，要么 ask_user 澄清口径、要么停」）；或者从提示词侧强调 explore 问句在 `discover_schema` 后应 `ask_user` 而不是继续定位。两法不冲突。
+
+### Q014「订单 O0001 的商品明细和订单总额是多少？」—— 期望 execute，实际 clarify
+
+- **现象**：`discover_schema` + submit + submit + `ask_user`，澄清文案「订单、商品明细、订单总额不在客户的取值里」。
+- **根因**：模型连续两次把问句措辞（而非真实取值 `O0001`）塞进 `entity_values`；unknown_value 喂回机制（③）按设计工作：第一次被拒 → 清字段喂回 → 第二次仍塞坏值 → 有界转面向用户。机制兜底正确（不查库、5 步内终止），是模型不改正。
+- **建议**：机制已尽，剩下是模型质量。可选：提示词里加一条针对性示例（「订单 O0001」→ `entity_values: ["O0001"]`）；或接受现状（面向用户的澄清文案本身合理）。若要更强约束，注意不能把「过滤问句措辞」写成代码常量——提示词在 `config/default.json` 的 `model.tool_prompt`，示例也应放配置。
+
+### 共同约束（动手前必读）
+
+- 可恢复集合扩展（Q012/Q029 建议）必须**逐个 reason 显式列举**，不开「所有拒绝都可重试」的口子；`fanout_risk`、越权键（`joins`/`sql` 等）、角色歧义永远不可恢复（AGENTS.md 安全约束）。
+- 每类恢复都要有界（一次性标志或 max_steps），并有「反复犯同错 → refused max_steps 不查库」的回归测试。参照 `tests/test_phase15.py` 里 `test_system_mismatch_is_retriable_and_can_recover` / `test_persistent_system_mismatch_stops_bounded` 的写法。
+- 冻结矩阵（`tests/test_phase6.py::EXPECTED_BUCKET`）只在本文件记录决策变更后才动。
+- 修完后真模型冒烟至少覆盖被修题 + Q038/Q015/Q031（恢复机制的对照题），冒烟脚本写到 `out/` 用完即删，再更新本文件。
+
+### 2026-12-09 晚 push 记录
+
+全部未提交工作（Phase 15 模型驱动循环 + live 复核三轮修复）已合为一个 commit `d16517c` 推送 `main`，GitHub Actions `test` workflow 通过（ubuntu + Python 3.12，311 passed）。提交前清理：删除两个 0 字节误建散文件（`testdata/fixture/finance.db`、`finance.sqlite`）；`testdata/fixture/from-db.json`（sqlite 反推 catalog 的实验中间产物）未提交、仍留在本地工作区，可随手删；`.env` 已被 gitignore 未入库。`model.yml` workflow 需要仓库 Secrets 配 `OPENAI_API_KEY`/`OPENAI_BASE_URL`/`OPENAI_MODEL` 才能手动跑通。
 
 只读参考（已 clone，未接入运行时）：`refs/UnifiedModel`（alibaba/UnifiedModel）、`refs/auto-ontology`（NVIDIA/auto-ontology）。目录在 `.gitignore` 里，不是依赖。
 
