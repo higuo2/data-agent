@@ -1,0 +1,17 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: contract_count
+  domain: contracts
+spec:
+  aliases:
+    - 合同数量
+    - 合同份数
+  model: contracts.contract_header
+  measure: contract_id
+  aggregation: count
+  grain: contract
+  description: 全部合同份数，不按状态过滤；要按状态数请先澄清状态口径。
+  authority: certified_for_fixture

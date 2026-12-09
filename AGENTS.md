@@ -93,6 +93,10 @@ cancellation, secret handling, and schema-drift handling.
   and document its owner and reload behavior.
 - Keep algorithms, plan generation, connectors, and invariant enforcement in
   code; keep business vocabulary, mappings, and tuning parameters in data.
+- YAML packs hold noun-level metadata and general relations only: tables,
+  columns, noun synonyms, concepts, and certified filters. Do not put question
+  phrasing into aliases, and do not drop a certified metric filter to make a
+  question run.
 - Configuration must be schema-validated, have safe bounds/default behavior,
   and fail clearly for invalid or conflicting definitions.
 - Add tests proving that configuration or pack changes affect behavior without

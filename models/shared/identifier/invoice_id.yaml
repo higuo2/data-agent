@@ -8,3 +8,5 @@ metadata:
 spec:
   regex: (?<![A-Za-z0-9_-])INV\d{4}(?![A-Za-z0-9_-])
   entity_type: invoice
+  table: finance.invoices
+  column: invoice_id

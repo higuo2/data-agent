@@ -8,3 +8,5 @@ metadata:
 spec:
   regex: (?<![A-Za-z0-9_-])PTY-\d{3}(?:-OLD)?(?![A-Za-z0-9_-])
   entity_type: source_customer_id
+  table: crm.customer_id_map
+  column: source_customer_id

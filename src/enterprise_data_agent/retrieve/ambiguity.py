@@ -4,45 +4,211 @@ import re
 from typing import Any
 
 
+# 分组词不是别名。剥掉之后「每个客户」才对得上名词「客户」。
+_GROUP_MARKS = ("每个", "各个", "按", "各")
+
+
+def _without_group_marks(text: str) -> str:
+    for mark in _GROUP_MARKS:
+        text = text.replace(mark, "")
+    return text
+
+
 def term_in_question(question: str, term: str) -> bool:
     """中文按子串；英文按整词，避免 signed 命中 signed_amount。"""
     folded = str(term or "").casefold()
     if not folded:
         return False
     if not folded.isascii():
-        return folded in question
+        haystack = question if folded in question else _without_group_marks(question)
+        return folded in haystack
     return re.search(r"(?<![A-Za-z0-9_])" + re.escape(folded) + r"(?![A-Za-z0-9_])", question) is not None
 
 
 class AmbiguityDetector:
-    def __init__(self, ontology: dict[str, Any]):
+    def __init__(
+        self,
+        ontology: dict[str, Any],
+        questions: dict[str, str] | None = None,
+        samples: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    ):
         self.cases = ontology.get("ambiguity_cases", [])
         self.dimensions = ontology.get("dimensions", [])
+        self.metrics = {str(m.get("id") or ""): m for m in ontology.get("metrics", [])}
+        self.questions = questions or {}
+        # (field, role_filter) -> 该列在库里的取值。用来发现同一 concept 下撞车的值。
+        self.samples = samples or {}
 
     def detect(self, question: str) -> dict[str, Any] | None:
         q = (question or "").casefold()
         for case in self.cases:
             value = case.get("value")
+            roles = [str(role) for role in case.get("candidate_roles") or []]
             if value and term_in_question(q, str(value)):
-                roles = case.get("candidate_roles", [])
-                role_aliases = {
-                    str(d.get("id")): [str(a).casefold() for a in d.get("aliases", [])]
-                    for d in self.dimensions
-                }
-                explicit_roles = [role for role in roles if any(alias and term_in_question(q, alias) for alias in role_aliases.get(str(role), []))]
-                explicit = len(set(explicit_roles)) == 1
-                if len(roles) > 1 and not explicit:
-                    prompt = str(case.get("clarification_question") or "Please clarify the role for {value}.").format(value=value)
+                if len(roles) > 1 and not _one_explicit_role(q, roles, self.dimensions):
+                    prompt = _clarification_text(case, self.questions, "role_question", value=value)
                     return {"kind": "dimension_role", "value": value, "options": roles, "question": prompt}
             term = case.get("term")
             term_aliases = case.get("terms") or (str(term).split("/") if term else [])
             matched_term = next((str(alias) for alias in term_aliases if term_in_question(q, str(alias))), None)
+            if matched_term and len(roles) > 1 and not _one_explicit_role(q, roles, self.dimensions):
+                prompt = _clarification_text(case, self.questions, "role_question", value=matched_term, term=matched_term)
+                return {"kind": "dimension_role", "term": matched_term, "options": roles, "question": prompt}
             if matched_term:
                 options = case.get("candidate_metrics", [])
                 if len(options) > 1:
                     # Explicit cues are ontology data, not domain rules in code.
                     explicit_terms = [str(term) for term in case.get("disambiguating_terms", [])]
                     if not any(term and term_in_question(q, term) for term in explicit_terms):
-                        prompt = str(case.get("clarification_question") or "Please clarify the metric for {term}.").format(term=matched_term)
-                        return {"kind": "metric", "term": matched_term, "options": options, "question": prompt}
+                        prompt = _clarification_text(case, self.questions, "metric_question", term=matched_term)
+                        return {
+                            "kind": "metric",
+                            "term": matched_term,
+                            "options": options,
+                            "option_labels": self._metric_option_labels(options),
+                            "question": prompt,
+                        }
+        found = _concept_conflict(q, self.dimensions, self.questions)
+        if found:
+            return found
+        return _sampled_value_conflict(q, self.dimensions, self.samples, self.questions)
+
+    def _metric_option_labels(self, options: list) -> list[dict[str, Any]]:
+        """澄清选项带上口径描述和所在模型，用户挑的是业务定义，不是裸 id。"""
+        labels = []
+        for option in options:
+            metric = self.metrics.get(str(option)) or {}
+            label = str(metric.get("display_name") or "")
+            if not label:
+                aliases = [str(a) for a in metric.get("aliases") or [] if a]
+                label = aliases[0] if aliases else str(option)
+            entry = {"id": str(option), "label": label, "model": str(metric.get("model") or "")}
+            description = str(metric.get("description") or "").strip()
+            if description:
+                entry["description"] = description
+            labels.append(entry)
+        return labels
+
+
+def _concept_conflict(
+    question: str,
+    dimensions: list,
+    questions: dict[str, str],
+) -> dict[str, Any] | None:
+    """同一 concept 有多个维，问句点到了它们的共同说法，又没点名一个角色。"""
+    groups: dict[str, list] = {}
+    for dim in dimensions:
+        concept = str(dim.get("concept") or "").strip()
+        if concept:
+            groups.setdefault(concept, []).append(dim)
+    for concept, dims in groups.items():
+        roles = [str(dim.get("id") or "") for dim in dims if dim.get("id")]
+        if len(roles) < 2 or _one_explicit_role(question, roles, dimensions):
+            continue
+        labels = _shared_alias_labels(dims)
+        if term_in_question(question, concept):
+            labels = [concept, *labels]
+        mentioned = [label for label in labels if term_in_question(question, label)]
+        if not mentioned:
+            continue
+        mentioned.sort(key=len, reverse=True)
+        try:
+            prompt = _clarification_text({}, questions, "role_question", value=mentioned[0])
+        except ValueError:
+            return None
+        return {
+            "kind": "dimension_role",
+            "term": mentioned[0],
+            "options": roles,
+            "question": prompt,
+        }
+    return None
+
+
+def _shared_alias_labels(dims: list) -> list[str]:
+    groups = []
+    for dim in dims:
+        aliases = [str(alias) for alias in dim.get("aliases") or [] if len(str(alias)) >= 2]
+        if not aliases:
+            return []
+        groups.append(aliases)
+    found: list[str] = []
+    seen: set[str] = set()
+    for alias in groups[0]:
+        for length in range(len(alias), 1, -1):
+            for start in range(0, len(alias) - length + 1):
+                piece = alias[start:start + length]
+                if piece in seen:
+                    continue
+                if all(any(piece in other for other in group) for group in groups[1:]):
+                    seen.add(piece)
+                    found.append(piece)
+    return found
+
+
+def _sampled_value_conflict(
+    question: str,
+    dimensions: list,
+    samples: dict[tuple[str, str], tuple[str, ...]],
+    questions: dict[str, str],
+) -> dict[str, Any] | None:
+    """问句里的取值落在同一 concept 的多列上，又没点名一个角色。"""
+    if not samples:
         return None
+    groups: dict[str, list] = {}
+    for dim in dimensions:
+        concept = str(dim.get("concept") or "").strip()
+        if concept:
+            groups.setdefault(concept, []).append(dim)
+    for dims in groups.values():
+        roles = [str(dim.get("id") or "") for dim in dims if dim.get("id")]
+        if len(roles) < 2 or _one_explicit_role(question, roles, dimensions):
+            continue
+        hits: dict[str, list[str]] = {}
+        for dim in dims:
+            key = (str(dim.get("field") or ""), str(dim.get("role_filter") or ""))
+            dim_id = str(dim.get("id") or "")
+            for value in samples.get(key, ()):
+                text = str(value).strip()
+                if len(text) >= 2 and term_in_question(question, text):
+                    hits.setdefault(text, []).append(dim_id)
+        mentioned = []
+        for value, found_roles in hits.items():
+            uniq = list(dict.fromkeys(found_roles))
+            if len(uniq) > 1:
+                mentioned.append((value, uniq))
+        if not mentioned:
+            continue
+        mentioned.sort(key=lambda item: (-len(item[0]), question.find(item[0])))
+        value, found_roles = mentioned[0]
+        try:
+            prompt = _clarification_text({}, questions, "role_question", value=value)
+        except ValueError:
+            return None
+        return {
+            "kind": "dimension_role",
+            "value": value,
+            "options": found_roles,
+            "question": prompt,
+        }
+    return None
+
+
+def _one_explicit_role(question: str, roles: list, dimensions: list) -> bool:
+    """问句里恰好一个角色的别名。没有点名，或点了多个，都不能代选。"""
+    aliases = {
+        str(item.get("id")): [str(alias) for alias in item.get("aliases") or []]
+        for item in dimensions
+    }
+    explicit = [
+        role for role in roles
+        if any(alias and term_in_question(question, alias) for alias in aliases.get(str(role), []))
+    ]
+    return len(set(explicit)) == 1
+
+
+def _clarification_text(case: dict[str, Any], questions: dict[str, str], key: str, **fields: str) -> str:
+    text = str(case.get("clarification_question") or "").strip() or str(questions.get(key) or "").strip()
+    if not text:
+        raise ValueError(f"clarification question {key} is required")
+    return text.format(**fields)

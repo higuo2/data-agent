@@ -9,11 +9,13 @@ spec:
   aliases:
   - 回款金额
   - 到账金额
+  - 已收
   - cash collected
   model: finance.payment_allocations
   measure: allocated_amount
   aggregation: sum
   grain: payment-invoice allocation
+  currency_field: finance.payments.currency
   filters:
-  - finance.payments.status='SETTLED'
+    - finance.payments.status='SETTLED'
   warning: do not use full payment amount for invoice attribution

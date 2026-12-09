@@ -76,6 +76,27 @@ def test_sk_identifier_is_not_a_secret():
 def test_local_config_is_gitignored_and_ci_does_not_call_a_model():
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "config/local.json" in ignore
+    assert ".env" in ignore
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assignments = []
+    for line in example.splitlines():
+        body = line.strip()
+        if not body or body.startswith("#") or "=" not in body:
+            continue
+        key, _, value = body.partition("=")
+        assignments.append((key.strip(), value.strip()))
+    assert [key for key, _ in assignments] == [
+        "DATA_AGENT_MODEL_ENABLED",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "OPENAI_API_KEY",
+        "DATA_AGENT_TIMEOUT_SECONDS",
+        "DATA_AGENT_MAX_TOKENS",
+    ]
+    assert all(value == "" for _, value in assignments)
+    committed = (ROOT / "config" / "default.json").read_text(encoding="utf-8")
+    assert "api.openai.com" not in committed
+    assert "gpt-4o" not in committed
     workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
     assert "push" in workflow and "pull_request" in workflow
     assert 'pip install -e ".[dev]"' in workflow

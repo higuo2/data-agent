@@ -44,7 +44,6 @@ def test_pack_loads_phase7_slice():
     assert {"contract_to_party", "version_to_header"} <= {r["id"] for r in pack["relationships"]}
     assert {"signed_contract_amount"} <= {m["id"] for m in pack["metrics"]}
     assert {"buyer_city", "seller_city"} <= {d["id"] for d in pack["dimensions"]}
-    assert any(item.get("value") == "香港" for item in pack["ambiguity_cases"])
     assert any(item.get("table") == "contracts.contract_header" for item in pack["identifier_patterns"])
     assert "src" not in pack["relationships"][0]
 
@@ -63,8 +62,6 @@ def test_pack_slice_matches_handwritten_json(json_ontology):
     dims = _by_id(json_ontology["dimensions"])
     for item in pack["dimensions"]:
         assert item == dims[item["id"]]
-    hk = next(c for c in json_ontology["ambiguity_cases"] if c.get("value") == "香港")
-    assert hk in pack["ambiguity_cases"]
     sk = next(p for p in json_ontology["identifier_patterns"] if "SK-" in p["regex"])
     assert sk in pack["identifier_patterns"]
 

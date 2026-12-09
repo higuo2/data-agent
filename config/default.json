@@ -32,8 +32,12 @@
       "unsupported_tool": 0.95,
       "data_query": 0.72,
       "identifier": 0.85,
-      "needs_classification": 0.45
+      "needs_classification": 0.45,
+      "denied": 0.99
     },
+    "deny_phrases": [
+      "私人电话"
+    ],
     "mutation_verbs": [
       "删除",
       "删掉",
@@ -74,7 +78,16 @@
   },
   "ontology_profile": {
     "sample_rows": 20,
-    "max_distinct_labels": 6
+    "sample_rows_max": 100,
+    "max_distinct_labels": 6,
+    "max_distinct_labels_max": 50,
+    "metric_question": "你说的“{term}”用哪一种取值？",
+    "value_question": "你说的“{value}”是指哪一列？"
+  },
+  "clarification": {
+    "role_question": "请说明“{value}”指哪个角色。",
+    "metric_question": "请说明“{term}”采用哪个指标口径。",
+    "value_question": "请说明具体是哪一个{label}。"
   },
   "sqlite": {
     "query_only": true,
@@ -84,7 +97,12 @@
   "query_plan": {
     "schema_version": 1,
     "aggregate_allowlist": ["SUM", "COUNT", "AVG", "COUNT_DISTINCT"],
-    "query_modes": ["aggregate", "point_lookup", "composite"],
+    "query_modes": ["aggregate", "point_lookup", "composite", "row_sample", "master_detail"],
+    "row_sample_limit": 10,
+    "row_sample_limit_max": 100,
+    "row_sample_phrases": ["列出"],
+    "row_sample_recent_phrases": ["最近"],
+    "metric_guidance_question": "你要看哪一个指标？",
     "composition_ops": ["subtract", "divide"],
     "filter_ops": ["EQ", "NE", "GT", "GTE", "LT", "LTE", "IN"],
     "role_filter_op": "eq",
@@ -106,11 +124,12 @@
     "point_lookup_limit": 1,
     "max_join_hops": 3,
     "default_timezone": "Asia/Hong_Kong",
-    "as_of_date": "2026-11-24",
+    "as_of_date": "today",
     "approved_relationship_statuses": ["known"],
     "time_phrases": [
       {"phrase": "去年", "year_offset": -1},
-      {"phrase": "今年", "year_offset": 0}
+      {"phrase": "今年", "year_offset": 0},
+      {"regex": "(\\d{4})\\s*年", "absolute": true}
     ],
     "currency_mentions": [
       {"phrase": "港币", "code": "HKD"},
@@ -138,9 +157,41 @@
     "top_n_patterns": [
       {"regex": "前\\s*(\\d+)"},
       {"phrase": "前十", "n": 10},
-      {"phrase": "最高", "n": 1}
+      {"phrase": "最高", "n": 1},
+      {"phrase": "最多", "n": 1}
+    ],
+    "count_phrases": ["多少份", "几个", "最多"],
+    "list_phrases": ["查找"],
+    "explore_phrases": ["在哪些表"],
+    "definition_phrases": ["加起来", "就是", "是不是"],
+    "fx_phrases": ["转换成", "折算", "兑换"],
+    "fx_question": "汇率按哪一天计算：订单日、回款日，还是月末？",
+    "expired_mapping_caveat": "编号映射已于 {valid_to} 过期，历史归属 {canonical}；当前无有效映射，不做现属判断。",
+    "unknown_value_question": "“{value}”不在{dimension}的取值里。请换一个已有取值。",
+    "compare_phrases": [
+      {"phrase": "更高", "pick": "max"},
+      {"phrase": "更低", "pick": "min"}
     ],
     "snapshot_date_regex": "\\d{4}-\\d{2}-\\d{2}"
+  },
+  "model": {
+    "enabled": false,
+    "provider": "openai",
+    "enabled_env": "DATA_AGENT_MODEL_ENABLED",
+    "base_url_env": "OPENAI_BASE_URL",
+    "model_env": "OPENAI_MODEL",
+    "timeout_env": "DATA_AGENT_TIMEOUT_SECONDS",
+    "max_tokens_env": "DATA_AGENT_MAX_TOKENS",
+    "api_key_env": "OPENAI_API_KEY",
+    "completions_path": "/chat/completions",
+    "timeout_seconds": 30,
+    "timeout_seconds_min": 1,
+    "timeout_seconds_max": 120,
+    "max_tokens": 800,
+    "max_tokens_min": 1,
+    "max_tokens_max": 4096,
+    "tool_prompt": "只回复一个 JSON 对象 {\"tool\", \"arguments\"}。tool 只能是 route、search_systems、discover_schema、locate_value、ask_user、submit_semantic_query、execute_plan 之一，禁止自造工具名。遇到「你好」等非问数请求时调用 route，arguments 为 {\"question\": \"用户原话\"}。除 execute_plan 外，arguments.question 必须是用户原话。submit_semantic_query 的 arguments 只能含这些 SemanticRequest 字段：question、metric_id、dimension_ids、time_bucket_grain、time_phrases、currency_codes、comparisons、in_values、top_n、entity_values、system_id。time_phrases 是时间短语（如去年），currency_codes 是币种代码（如 HKD）。不要写 SQL、JOIN 或物理列。在调用 submit_semantic_query 之前，必须先调用 discover_schema（或 search_systems）查询当前知识库中已注册的英文 metric_id 和 dimension_ids。严禁在 metric_id 或 dimension_ids 中填写中文名称或自行猜测的 ID，必须使用 discover_schema 返回的真实英文 ID。execute_plan 不接受任何 plan 参数，调用时固定传空对象 {\"tool\": \"execute_plan\", \"arguments\": {}}，它会自动执行上一步编译好的计划。dimension_ids、in_values、entity_values 必须是字符串数组。comparisons 必须是对象数组，例如 [{\"op\":\"gt\",\"value\":100000}]。top_n 必须是正整数，不要填 0、负数或文字。entity_values 和 in_values 只能填数据库里的真实取值（如 C001、香港），严禁把「每个」「各」「订单明细」这类问句措辞填进去；没有真实取值就不填这两个字段。不要调用 ask_user，澄清由 submit_semantic_query 的结果产生。discover_schema、search_systems、locate_value 各只调用一次，拿到结果后不要用相同参数再调。问句里有两个指标时，每个指标各提交一次 submit_semantic_query，都被接受后再 execute_plan。submit_semantic_query 被拒绝时读 observation 里的 reason，改正后再提交，不要用相同参数重复调用，也不要中途再调用 route。",
+    "phrase_prompt": "Rewrite the question. Do not add metric ids."
   },
   "agent": {
     "max_steps": 8,
@@ -155,9 +206,10 @@
     "value_connectors": ["和", "与", "、"],
     "metric_ngram_sizes": [2],
     "min_metric_ngram_overlap": 0.5,
-    "strip_tokens": ["比较", "查找", "统计", "的", "是", "多少", "按", "里", "名", "所有", "趋势"],
+    "strip_tokens": ["比较", "查找", "统计", "的", "是", "多少", "按", "里", "名", "所有", "趋势", "每个"],
     "unsupported_constraint_signals": [
-      {"id": "window", "phrases": ["窗口函数", "同比", "环比"]}
+      {"id": "window", "phrases": ["窗口函数", "同比", "环比"]},
+      {"id": "approval_status_unmodeled", "phrases": ["审批"]}
     ]
   }
 }

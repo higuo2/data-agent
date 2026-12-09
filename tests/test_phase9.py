@@ -173,12 +173,12 @@ def test_count_distinct_allowlist_is_config_driven(catalog, config):
 
 def test_filter_combo_in_comparison_time_and_metric_filter(planner):
     result = planner.plan(
-        "今年每月比较华南和香港的买方签约合同额前 5，金额大于 100000",
+        "今年每月比较上海和香港的买方签约合同额前 5，金额大于 100000",
         execute=True,
     )
     assert result.executable is True
     assert any(f["value"] == "SIGNED" for f in result.plan.filters)
-    assert any(f["op"] == "in" and set(f["value"]) == {"华南", "香港"} for f in result.plan.filters)
+    assert any(f["op"] == "in" and set(f["value"]) == {"上海", "香港"} for f in result.plan.filters)
     assert any(f["op"] == "gt" and f["value"] == 100000 for f in result.plan.filters)
     assert result.plan.time_bucket["grain"] == "month"
     assert result.plan.joins[0]["role_filter"]["value"] == "BUYER"

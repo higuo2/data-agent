@@ -1,0 +1,12 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: status_changed_at
+  domain: contracts
+spec:
+  aliases:
+    - 状态变更时间
+  field: contracts.contract_status_history.changed_at
+  time_role: changed_at

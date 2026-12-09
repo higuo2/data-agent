@@ -13,4 +13,5 @@ spec:
   measure: quote_total
   aggregation: sum
   grain: quote
+  description: 报价单上的报价金额，只是报价，不等于签约合同金额。
   warning: not signed contract amount

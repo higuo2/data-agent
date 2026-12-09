@@ -75,7 +75,9 @@ def _table_dict(connector: Any, name: str) -> dict[str, Any]:
 
 def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, Any]]:
     """候选实体、边、维、按取值拆开的指标、同值歧义和编号形状。全部 status=candidate。"""
-    sample_rows, max_labels = _profile_settings(config)
+    settings = _profile_settings(config)
+    sample_rows = settings["sample_rows"]
+    max_labels = settings["max_labels"]
     docs: list[dict[str, Any]] = []
     value_roles: dict[str, list[str]] = {}
     pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]]]] = []
@@ -109,11 +111,11 @@ def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, 
             name: values for name, values in labels.items()
             if not any(value in shared for value in values)
         }
-        docs.extend(_metric_drafts(table, columns, private))
+        docs.extend(_metric_drafts(table, columns, private, settings["metric_question"]))
     for value, roles in value_roles.items():
         unique = list(dict.fromkeys(roles))
         if len(unique) > 1:
-            docs.append(_value_ambiguity(value, unique))
+            docs.append(_value_ambiguity(value, unique, settings["value_question"]))
     return docs
 
 
@@ -162,20 +164,34 @@ def promote_candidate(path: Path, reviewer: str, *, cardinality: str | None = No
     return obj
 
 
-def _profile_settings(config: dict[str, Any]) -> tuple[int, int]:
+def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
     raw = config.get("ontology_profile")
     if not isinstance(raw, dict):
         raise ValueError("config.ontology_profile is required")
-    for key in ("sample_rows", "max_distinct_labels"):
+    for key in (
+        "sample_rows", "sample_rows_max", "max_distinct_labels", "max_distinct_labels_max",
+        "metric_question", "value_question",
+    ):
         if key not in raw:
             raise ValueError(f"config.ontology_profile.{key} is required")
     sample_rows = int(raw["sample_rows"])
+    sample_max = int(raw["sample_rows_max"])
     max_labels = int(raw["max_distinct_labels"])
-    if not 1 <= sample_rows <= 100:
-        raise ValueError("ontology_profile.sample_rows must be between 1 and 100")
-    if not 1 <= max_labels <= 50:
-        raise ValueError("ontology_profile.max_distinct_labels must be between 1 and 50")
-    return sample_rows, max_labels
+    label_max = int(raw["max_distinct_labels_max"])
+    metric_question = str(raw["metric_question"] or "").strip()
+    value_question = str(raw["value_question"] or "").strip()
+    if sample_max < 1 or not 1 <= sample_rows <= sample_max:
+        raise ValueError("ontology_profile.sample_rows must be between 1 and sample_rows_max")
+    if label_max < 1 or not 1 <= max_labels <= label_max:
+        raise ValueError("ontology_profile.max_distinct_labels must be between 1 and max_distinct_labels_max")
+    if "{term}" not in metric_question or "{value}" not in value_question:
+        raise ValueError("ontology_profile questions must keep their {term} and {value} placeholders")
+    return {
+        "sample_rows": sample_rows,
+        "max_labels": max_labels,
+        "metric_question": metric_question,
+        "value_question": value_question,
+    }
 
 
 def _schema(table: Table, config: dict[str, Any]) -> tuple[list[tuple[str, str, bool]], list[dict[str, str]]]:
@@ -326,6 +342,7 @@ def _metric_drafts(
     table: Table,
     columns: list[tuple[str, str, bool]],
     labels: dict[str, list[str]],
+    metric_question: str,
 ) -> list[dict[str, Any]]:
     """每个数值列配每个少取值文本列的每个值，各写一份候选指标。不挑哪个值才算数。"""
     numeric = [name for name, typ, is_pk in columns if not is_pk and typ.casefold() in _NUMERIC]
@@ -361,7 +378,7 @@ def _metric_drafts(
                     "term": measure,
                     "candidate_metrics": [name for name, _value in grouped],
                     "disambiguating_terms": [value for _name, value in grouped],
-                    "clarification_question": "你说的“{term}”用哪一种取值？",
+                    "clarification_question": metric_question,
                     "status": "candidate",
                     "source": "ontology_profile",
                 },
@@ -369,7 +386,7 @@ def _metric_drafts(
     return drafts
 
 
-def _value_ambiguity(value: str, roles: list[str]) -> dict[str, Any]:
+def _value_ambiguity(value: str, roles: list[str], value_question: str) -> dict[str, Any]:
     return _doc(
         "ambiguity_case",
         _stem(f"value_{value}"),
@@ -377,7 +394,7 @@ def _value_ambiguity(value: str, roles: list[str]) -> dict[str, Any]:
         {
             "value": value,
             "candidate_roles": roles,
-            "clarification_question": "你说的“{value}”是指哪一列？",
+            "clarification_question": value_question,
             "status": "candidate",
             "source": "ontology_profile",
         },

@@ -8,3 +8,5 @@ metadata:
 spec:
   regex: (?<![A-Za-z0-9_-])C\d{3}(?![A-Za-z0-9_-])
   entity_type: canonical_customer
+  table: crm.customers
+  column: customer_id

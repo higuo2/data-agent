@@ -13,3 +13,4 @@ spec:
     - 客户所在城市（合同买方）
   field: contracts.contract_party.city
   role_filter: party_role='BUYER'
+  concept: city

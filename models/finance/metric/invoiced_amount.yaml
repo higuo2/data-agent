@@ -1,0 +1,16 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: invoiced_amount
+  domain: finance
+spec:
+  aliases:
+    - 发票总额
+    - 发票金额
+  model: finance.invoices
+  measure: gross_amount
+  aggregation: sum
+  grain: invoice
+  authority: certified_for_fixture

@@ -105,14 +105,14 @@ def test_exact_linker_parameterizes_injected_suffix(catalog, config):
     assert all(m.rows == 1 for m in matches)
     assert len(matches) == 1
 
-def test_ambiguity_detector_flags_shared_city_without_role(catalog):
-    ambiguity = AmbiguityDetector(catalog.ontology).detect("香港地区的已签合同金额是多少")
+def test_ambiguity_detector_flags_shared_city_without_role(catalog, config):
+    ambiguity = Preflight(catalog, config).ambiguity.detect("香港地区的已签合同金额是多少")
     assert ambiguity is not None
     assert ambiguity["kind"] == "dimension_role"
     assert "buyer_city" in ambiguity["options"] and "seller_city" in ambiguity["options"]
 
-def test_ambiguity_detector_accepts_explicit_buyer_role(catalog):
-    ambiguity = AmbiguityDetector(catalog.ontology).detect("香港买方城市的已签合同金额是多少")
+def test_ambiguity_detector_accepts_explicit_buyer_role(catalog, config):
+    ambiguity = Preflight(catalog, config).ambiguity.detect("香港买方城市的已签合同金额是多少")
     assert ambiguity is None
 
 def test_ambiguity_detector_flags_generic_revenue_metric(catalog):

@@ -7,6 +7,5 @@ metadata:
   domain: sales
 spec:
   aliases:
-  - 销售代表
-  - 每个销售代表
+    - 销售代表
   field: sales.sales_reps.full_name

@@ -1,11 +1,16 @@
 # 预检流水线：先路由，再检索候选表、精确匹配实体、检测歧义，并整理成下一阶段可用的 JSON。
 from __future__ import annotations
+import re
 from typing import Any
 from .ambiguity import AmbiguityDetector
 from ..catalog import Catalog
+from ..connector import ConnectorError, open_sqlite
 from .linking import ExactEntityLinker
 from .retrieval import SemanticRetriever
 from .routing import IntentRouter, merged_data_signals
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EQ = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$")
 
 
 class Preflight:
@@ -16,13 +21,18 @@ class Preflight:
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
         self.retriever = SemanticRetriever(catalog, retrieval)
-        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []))
+        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []))
         self.linker = ExactEntityLinker(
-            catalog, int(sqlite_cfg.get("max_identifier_matches", 10)), config=cfg,
+            catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg,
         )
-        self.ambiguity = AmbiguityDetector(catalog.ontology)
-        self.top_tables = int(retrieval.get("top_tables", 8))
-        self.top_systems = int(retrieval.get("top_systems", 3))
+        clarification = cfg.get("clarification")
+        if not isinstance(clarification, dict):
+            raise ValueError("config.clarification is required")
+        self.ambiguity = AmbiguityDetector(
+            catalog.ontology, clarification, _concept_value_samples(catalog, cfg),
+        )
+        self.top_tables = int(retrieval["top_tables"])
+        self.top_systems = int(retrieval["top_systems"])
 
     def inspect(self, question: str) -> dict[str, Any]:
         route = self.router.classify(question)
@@ -88,3 +98,60 @@ class Preflight:
             "filters": list(metric.get("filters") or []),
             "authority": metric.get("authority"),
         }
+
+
+def _concept_value_samples(
+    catalog: Catalog, config: dict[str, Any],
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """同一 concept 有多个维时，读各列的取值。上限用 ontology_profile.max_distinct_labels。"""
+    profile = config.get("ontology_profile")
+    if not isinstance(profile, dict):
+        return {}
+    limit = profile.get("max_distinct_labels")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        return {}
+    groups: dict[str, list] = {}
+    for dim in catalog.ontology.get("dimensions") or []:
+        concept = str(dim.get("concept") or "").strip()
+        if concept:
+            groups.setdefault(concept, []).append(dim)
+    wanted = []
+    for dims in groups.values():
+        if len(dims) < 2:
+            continue
+        for dim in dims:
+            field = str(dim.get("field") or "")
+            if field:
+                wanted.append((field, str(dim.get("role_filter") or "")))
+    if not wanted:
+        return {}
+    out: dict[tuple[str, str], tuple[str, ...]] = {}
+    for field, predicate in dict.fromkeys(wanted):
+        values = _sample_column(catalog, config, field, predicate, limit)
+        if values:
+            out[(field, predicate)] = tuple(values)
+    return out
+
+
+def _sample_column(
+    catalog: Catalog, config: dict[str, Any], field_id: str, predicate: str, limit: int,
+) -> list[str] | None:
+    table_ref, _, column = str(field_id).rpartition(".")
+    table = next((item for item in catalog.tables if item.ref == table_ref), None)
+    if table is None or not _IDENT.fullmatch(table.name) or not _IDENT.fullmatch(column):
+        return None
+    where = ""
+    params: list[Any] = []
+    parsed = _EQ.fullmatch(str(predicate or "").strip())
+    if parsed:
+        pred = parsed.group(1)
+        if not _IDENT.fullmatch(pred):
+            return None
+        where = f' WHERE "{pred}" = ?'
+        params.append(parsed.group(2))
+    sql = f'SELECT DISTINCT "{column}" FROM "{table.name}"{where} LIMIT {max(int(limit), 1)}'
+    try:
+        _, rows = open_sqlite(table.database_file, config).execute(sql, params)
+    except (ConnectorError, ValueError, OSError):
+        return None
+    return [str(row[0]) for row in rows if row and row[0] is not None]

@@ -94,16 +94,14 @@ def test_q009_month_bucket_on_signed_at_and_currency(planner):
     assert result.execution["ok"] is True
 
 
-def test_q031_in_filter_requires_buyer_role(planner):
+def test_q031_unknown_city_asks_instead_of_filtering(planner):
     result = planner.plan(_questions()["Q031"]["question"], execute=True)
-    assert result.executable is True
-    assert result.plan.dimensions[0]["dimension_id"] == "buyer_city"
-    assert result.plan.joins[0]["role_filter"]["value"] == "BUYER"
-    city_filter = next(f for f in result.plan.filters if f["op"] == "in")
-    assert set(city_filter["value"]) == {"华南", "香港"}
-    assert " IN (" in result.execution["sql"]
-    assert result.execution["ok"] is True
-    assert all(row[1] in {"华南", "香港"} for row in result.execution["rows"])
+    assert result.decision == "clarify"
+    assert result.executable is False
+    assert result.execution is None
+    assert "华南" in result.reason
+    assert "华南" not in (result.session.pending_clarification or {}).get("options", [])
+    assert "上海" in (result.session.pending_clarification or {}).get("options", [])
 
 
 def test_in_values_without_role_still_clarify(planner):
@@ -113,14 +111,17 @@ def test_in_values_without_role_still_clarify(planner):
     assert result.execution is None
 
 
-def test_q033_comparison_on_certified_measure_keeps_currency(planner):
+def test_q033_lookup_lists_rows_without_a_sum(planner):
     result = planner.plan(_questions()["Q033"]["question"], execute=True)
     assert result.executable is True
-    assert result.plan.metrics[0]["metric_id"] == "signed_contract_amount"
+    assert result.plan.query_mode == "row_sample"
+    assert result.plan.metrics == ()
+    assert result.plan.joins == ()
     assert any(f["op"] == "gt" and f["value"] == 100000 for f in result.plan.filters)
     assert any(f["value"] == "SIGNED" for f in result.plan.filters)
-    assert result.plan.currency_policy["mode"] == "group_by_currency"
+    sql = result.execution["sql"].upper()
     assert ">" in result.execution["sql"]
+    assert "SUM(" not in sql and "COUNT(" not in sql
     assert result.execution["ok"] is True
     assert "currency" in result.execution["columns"]
 
@@ -180,7 +181,7 @@ def test_comparison_patterns_are_config_driven(catalog, config):
 def test_metric_ngram_overlap_is_config_driven(catalog, config):
     question = _questions()["Q033"]["question"]
     default = QueryPlanner(catalog, config).plan(question, execute=True)
-    assert default.plan.metrics[0]["metric_id"] == "signed_contract_amount"
+    assert default.plan.query_mode == "row_sample"
     assert "signed_contract_amount" in default.slots.metric_ids
     cfg = json.loads(json.dumps(config))
     cfg["slot_filling"]["min_metric_ngram_overlap"] = 1.0
@@ -202,7 +203,7 @@ def test_top_n_patterns_are_config_driven(catalog, config):
 
 
 def test_in_connectors_are_config_driven(catalog, config):
-    question = _questions()["Q031"]["question"]
+    question = "比较上海和香港的买方签约合同额"
     default = QueryPlanner(catalog, config).plan(question, execute=True)
     assert any(f["op"] == "in" for f in default.plan.filters)
     cfg = json.loads(json.dumps(config))
@@ -265,7 +266,7 @@ def test_extract_slots_reads_operators(catalog, config):
     slots = extract_slots("比较华南和香港的买方签约合同额前 5，金额大于 100000", catalog.ontology, config)
     assert slots.metric_ids == ("signed_contract_amount",)
     assert slots.dimension_ids == ("buyer_city",)
-    assert slots.in_values == ("香港", "华南")
+    assert slots.in_values == ("华南", "香港")
     assert slots.comparisons == ({"op": "gt", "value": 100000},)
     assert slots.top_n == 5
     assert slots.unmatched_constraints == ()

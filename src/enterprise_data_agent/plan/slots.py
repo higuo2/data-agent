@@ -78,6 +78,7 @@ class SessionState:
     resolved_choices: dict[str, str] = field(default_factory=dict)
     partial_plan: dict[str, Any] | None = None
     closed: bool = False
+    semantic_request: dict[str, Any] | None = None
 
     def working_question(self) -> str:
         parts = [self.original_question, *self.answers]
@@ -91,6 +92,7 @@ class SessionState:
             "resolved_choices": dict(self.resolved_choices),
             "partial_plan": dict(self.partial_plan) if self.partial_plan else None,
             "closed": self.closed,
+            "semantic_request": dict(self.semantic_request) if self.semantic_request else None,
         }
 
 
@@ -106,11 +108,7 @@ def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any
         exact, _fuzzy = _partition_hits(q, [item for item in ontology.get("metrics", []) if _is_candidate(item)], cfg)
         metrics = tuple(exact[:1]) if len(exact) == 1 else ()
     dimensions = _all_ids(q, ontology.get("dimensions", []), cfg)
-    time_phrases = tuple(
-        str(item.get("phrase") or "")
-        for item in config.get("planner", {}).get("time_phrases", [])
-        if str(item.get("phrase") or "") and str(item.get("phrase")).casefold() in q
-    )
+    time_phrases = matched_time_phrases(q, config)
     currency_codes = tuple(dict.fromkeys(
         str(item.get("code") or "")
         for item in config.get("planner", {}).get("currency_mentions", [])
@@ -215,9 +213,9 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     abandon = raw.get("abandon_phrases") or []
     if not isinstance(abandon, list):
         raise ValueError("slot_filling.abandon_phrases must be a list")
-    connectors = raw.get("value_connectors") or ["和", "与", "、"]
-    if not isinstance(connectors, list):
+    if "value_connectors" not in raw or not isinstance(raw["value_connectors"], list):
         raise ValueError("slot_filling.value_connectors must be a list")
+    connectors = [str(item) for item in raw["value_connectors"] if str(item).strip()]
     strip_tokens = raw.get("strip_tokens") or []
     if not isinstance(strip_tokens, list):
         raise ValueError("slot_filling.strip_tokens must be a list")
@@ -242,6 +240,24 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _is_candidate(record: dict[str, Any]) -> bool:
     return str(record.get("status") or "").casefold() == "candidate"
+
+
+def matched_time_phrases(text: str, config: dict[str, Any]) -> tuple[str, ...]:
+    """配置里的「去年」，以及绝对年份正则（如 2025 年）在问句里的原文。"""
+    found: list[str] = []
+    haystack = text or ""
+    for item in (config.get("planner") or {}).get("time_phrases") or []:
+        regex = str(item.get("regex") or "").strip()
+        if regex:
+            try:
+                found.extend(match.group(0) for match in re.finditer(regex, haystack))
+            except re.error:
+                continue
+            continue
+        phrase = str(item.get("phrase") or "")
+        if phrase and phrase.casefold() in haystack.casefold():
+            found.append(phrase)
+    return tuple(dict.fromkeys(found))
 
 
 def _ranked_ids(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, ...]:

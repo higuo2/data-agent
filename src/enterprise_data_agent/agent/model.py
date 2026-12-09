@@ -1,0 +1,230 @@
+# 在线模型客户端。只选已注册工具、只润色澄清问句。不写 SQL。
+# provider 表示 HTTP 协议（OpenAI 兼容的 chat/completions），不是供应商。
+# 地址、模型名、密钥由环境变量给出，测试注入 FakeModel，不访问网络。
+from __future__ import annotations
+import json
+import os
+import re
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+class ModelOutputError(ValueError):
+    """模型没有返回工具调用。"""
+
+
+@dataclass(frozen=True)
+class ToolChoice:
+    name: str
+    arguments: dict[str, Any]
+
+
+def model_config(config: dict[str, Any]) -> dict[str, Any]:
+    """校验协议和上限。地址、模型名、密钥、开关从配置点名的环境变量读。"""
+    raw = config.get("model")
+    if not isinstance(raw, dict):
+        raise ValueError("config.model is required")
+    fields = (
+        "enabled", "provider", "enabled_env", "base_url_env", "model_env",
+        "timeout_env", "max_tokens_env", "api_key_env", "completions_path",
+        "timeout_seconds", "max_tokens", "timeout_seconds_min", "timeout_seconds_max",
+        "max_tokens_min", "max_tokens_max", "tool_prompt", "phrase_prompt",
+    )
+    for key in fields:
+        if key not in raw:
+            raise ValueError(f"config.model.{key} is required")
+    if not isinstance(raw["enabled"], bool):
+        raise ValueError("config.model.enabled must be a boolean")
+    if str(raw["provider"]) != "openai":
+        raise ValueError("config.model.provider must be openai")
+    names = {key: _env_name(raw, key) for key in (
+        "enabled_env", "base_url_env", "model_env", "timeout_env", "max_tokens_env", "api_key_env",
+    )}
+    enabled = _env_bool(names["enabled_env"])
+    if enabled is None:
+        enabled = raw["enabled"]
+    timeout_min, timeout_max = _span(raw, "timeout_seconds_min", "timeout_seconds_max")
+    token_min, token_max = _span(raw, "max_tokens_min", "max_tokens_max")
+    timeout = _env_int(names["timeout_env"], int(raw["timeout_seconds"]), timeout_min, timeout_max, "timeout_seconds")
+    tokens = _env_int(names["max_tokens_env"], int(raw["max_tokens"]), token_min, token_max, "max_tokens")
+    path = str(raw["completions_path"] or "").strip()
+    tool_prompt = str(raw["tool_prompt"] or "").strip()
+    phrase_prompt = str(raw["phrase_prompt"] or "").strip()
+    if not path.startswith("/") or any(ch.isspace() for ch in path):
+        raise ValueError("config.model.completions_path must be an absolute path")
+    if not tool_prompt or not phrase_prompt:
+        raise ValueError("config.model tool_prompt and phrase_prompt are required")
+    return {
+        "enabled": enabled,
+        "provider": "openai",
+        "base_url": (_env_text(names["base_url_env"]) or str(raw.get("base_url") or "")).strip().rstrip("/"),
+        "name": _env_text(names["model_env"]) or str(raw.get("name") or "").strip(),
+        "timeout_seconds": timeout,
+        "max_tokens": tokens,
+        "api_key_env": names["api_key_env"],
+        "completions_path": path,
+        "tool_prompt": tool_prompt,
+        "phrase_prompt": phrase_prompt,
+    }
+
+
+def _span(raw: dict[str, Any], low_key: str, high_key: str) -> tuple[int, int]:
+    low = int(raw[low_key])
+    high = int(raw[high_key])
+    if low < 1 or high < low:
+        raise ValueError(f"config.model.{low_key} must be >= 1 and <= {high_key}")
+    return low, high
+
+
+def _env_name(raw: dict[str, Any], key: str) -> str:
+    name = str(raw.get(key) or "").strip()
+    if not _ENV_NAME.fullmatch(name):
+        raise ValueError(f"config.model.{key} must be an environment variable name")
+    return name
+
+
+def _env_text(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def _env_bool(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip().casefold()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise ValueError(f"{name} must be true or false")
+
+
+def _env_int(name: str, default: int, low: int, high: int, label: str) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        value = default
+    else:
+        try:
+            value = int(raw.strip())
+        except ValueError as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+    if not low <= value <= high:
+        raise ValueError(f"config.model.{label} must be between {low} and {high}")
+    return value
+
+
+class FakeModel:
+    """按测试给的顺序吐出工具调用。phrase 只改问句文本。"""
+
+    def __init__(self, choices: list[ToolChoice], phrase: str | None = None):
+        self.choices = list(choices)
+        self.phrase_text = phrase
+
+    def pending(self) -> bool:
+        return bool(self.choices)
+
+    def choose(self, question: str, steps: list[dict[str, Any]]) -> ToolChoice:
+        if not self.choices:
+            raise ModelOutputError("model_output_rejected")
+        return self.choices.pop(0)
+
+    def phrase(self, question: str, options: list[str]) -> str:
+        return self.phrase_text or question
+
+
+class HttpModel:
+    """OpenAI 兼容的 chat/completions。标准库发请求，导入时不联网。"""
+
+    def __init__(self, settings: dict[str, Any], api_key: str):
+        self.settings = settings
+        self.api_key = api_key
+
+    def pending(self) -> bool:
+        return True
+
+    def choose(self, question: str, steps: list[dict[str, Any]]) -> ToolChoice:
+        payload = self._complete(choose_messages(self.settings, question, steps))
+        if not isinstance(payload, dict) or "tool" not in payload:
+            raise ModelOutputError("model_output_rejected")
+        arguments = payload.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            raise ModelOutputError("model_output_rejected")
+        return ToolChoice(str(payload["tool"]), arguments)
+
+    def phrase(self, question: str, options: list[str]) -> str:
+        payload = self._complete(phrase_messages(self.settings, question, options))
+        if isinstance(payload, dict):
+            return str(payload.get("question") or "")
+        return str(payload or "")
+
+    def _complete(self, messages: list[dict[str, str]]) -> Any:
+        body = json.dumps({
+            "model": self.settings["name"],
+            "messages": messages,
+            "max_tokens": self.settings["max_tokens"],
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            self.settings["base_url"] + self.settings["completions_path"],
+            data=body,
+            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=self.settings["timeout_seconds"]) as response:
+            raw = json.loads(response.read().decode("utf-8"))
+        content = str(raw["choices"][0]["message"]["content"])
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ModelOutputError("model_output_rejected") from exc
+
+
+def choose_messages(settings: dict[str, Any], question: str, steps: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": str(settings["tool_prompt"])},
+        {"role": "user", "content": json.dumps({"question": question, "steps": steps}, ensure_ascii=False)},
+    ]
+
+
+def phrase_messages(settings: dict[str, Any], question: str, options: list[str]) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": str(settings["phrase_prompt"])},
+        {"role": "user", "content": json.dumps({"question": question, "options": options}, ensure_ascii=False)},
+    ]
+
+
+def load_env_file(path: Path) -> None:
+    """把 .env 里还没设置的变量放进环境。已有的环境变量保持不变。"""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def open_model(config: dict[str, Any]) -> tuple[HttpModel | None, str | None]:
+    """enabled 为 false 时不连接。缺地址、模型名或密钥时返回原因，不改走词法。"""
+    settings = model_config(config)
+    if not settings["enabled"]:
+        return None, None
+    if not settings["base_url"]:
+        return None, "model_base_url_missing"
+    if not settings["name"]:
+        return None, "model_name_missing"
+    key = _env_text(settings["api_key_env"]) or str(config.get("model", {}).get("api_key") or "").strip()
+    if not key:
+        return None, "model_api_key_missing"
+    return HttpModel(settings, key), None

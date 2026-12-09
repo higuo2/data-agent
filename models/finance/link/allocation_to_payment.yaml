@@ -1,0 +1,12 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: allocation_to_payment
+  domain: finance
+spec:
+  from: finance.payment_allocations.payment_id
+  to: finance.payments.payment_id
+  cardinality: many_to_one
+  status: known

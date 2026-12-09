@@ -1,0 +1,16 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: 转化率
+  domain: shared
+spec:
+  term: 转化率
+  candidate_metrics:
+    - quoted_amount
+    - signed_contract_amount
+  rule: conversion needs a numerator, a denominator cohort window, and a quote-to-contract
+    mapping; none is modeled, so clarify instead of aggregating a look-alike metric
+  disambiguating_terms: []
+  clarification_question: “{term}”的分母、队列窗口和报价到合同的映射都未建模，请说明口径。

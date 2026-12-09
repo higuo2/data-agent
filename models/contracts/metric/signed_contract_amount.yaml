@@ -16,6 +16,7 @@ spec:
   measure: signed_amount_tax_included
   aggregation: sum
   grain: contract
+  description: 已签署合同的含税签约金额（status=SIGNED），不是报价。
   filters:
     - status='SIGNED'
   currency_policy: group_by_currency_or_ask_conversion_policy

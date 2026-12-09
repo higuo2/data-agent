@@ -1,0 +1,20 @@
+name: model
+
+on:
+  workflow_dispatch:
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: confirm connection settings exist without printing them
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL }}
+        run: python -c "import os; names=['OPENAI_API_KEY','OPENAI_BASE_URL','OPENAI_MODEL']; missing=[n for n in names if not os.environ.get(n,'').strip()]; print('missing ' + ', '.join(missing) if missing else 'ok'); raise SystemExit(1 if missing else 0)"

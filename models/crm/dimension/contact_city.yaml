@@ -7,7 +7,10 @@ metadata:
   domain: crm
 spec:
   aliases:
-  - 联系人城市
-  - 联系人所在地
+    - 联系人城市
+    - 联系人所在城市
+    - 联系人
   field: crm.contacts.city
+  label_column: full_name
   role_filter: contact
+  concept: city

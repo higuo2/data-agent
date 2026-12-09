@@ -1,0 +1,12 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: payer_customer
+  domain: finance
+spec:
+  aliases:
+    - 客户
+  field: finance.payments.payer_source_id
+  maps_to_entity: customer

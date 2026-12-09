@@ -13,3 +13,4 @@ spec:
     - 供应方城市（合同卖方）
   field: contracts.contract_party.city
   role_filter: party_role='SELLER'
+  concept: city

@@ -72,8 +72,8 @@ class SemanticRetriever:
         return sizes
 
     def retrieve(self, question: str) -> tuple[list[dict[str, float | str]], list[Candidate]]:
-        top_systems = int(self.settings.get("top_systems") or 3)
-        top_tables = int(self.settings.get("top_tables") or 8)
+        top_systems = int(self.settings["top_systems"])
+        top_tables = int(self.settings["top_tables"])
         systems = self.rank_systems(question, top_systems)
         allowed = {str(item["system_id"]) for item in systems}
         tables = self.search(question, top_tables, allowed)

@@ -21,7 +21,17 @@
         "canonical_key": "canonical_customer_id",
         "valid_from": "valid_from",
         "valid_to": "valid_to"
-      }
+      },
+      "attributes": [
+        {
+          "column": "customer_tier",
+          "aliases": ["等级", "客户等级"]
+        },
+        {
+          "column": "display_name",
+          "aliases": ["客户名", "客户名称"]
+        }
+      ]
     },
     {
       "id": "contract",
@@ -90,6 +100,7 @@
     },
     {
       "id": "order_to_items",
+      "aliases": ["订单明细", "商品明细", "明细行"],
       "from": "sales.orders.order_id",
       "to": "sales.order_items.order_id",
       "cardinality": "one_to_many",
@@ -137,6 +148,13 @@
       "fanout_warning": "payment.amount must not replace allocated_amount for invoice attribution"
     },
     {
+      "id": "allocation_to_payment",
+      "from": "finance.payment_allocations.payment_id",
+      "to": "finance.payments.payment_id",
+      "cardinality": "many_to_one",
+      "status": "known"
+    },
+    {
       "id": "invoice_to_receivable_snapshot",
       "from": "finance.invoices.invoice_id",
       "to": "finance.receivables.invoice_id",
@@ -162,6 +180,47 @@
         "status='SIGNED'"
       ],
       "currency_policy": "group_by_currency_or_ask_conversion_policy",
+      "description": "已签署合同的含税签约金额（status=SIGNED），不是报价。",
+      "authority": "certified_for_fixture"
+    },
+    {
+      "id": "signed_contract_count",
+      "aliases": [
+        "合同签约数",
+        "签约数"
+      ],
+      "model": "contracts.contract_header",
+      "measure": "contract_id",
+      "aggregation": "count",
+      "grain": "contract",
+      "filters": [
+        "status='SIGNED'"
+      ],
+      "authority": "certified_for_fixture"
+    },
+    {
+      "id": "contract_count",
+      "aliases": [
+        "合同数量",
+        "合同份数"
+      ],
+      "model": "contracts.contract_header",
+      "measure": "contract_id",
+      "aggregation": "count",
+      "grain": "contract",
+      "description": "全部合同份数，不按状态过滤；要按状态数请先澄清状态口径。",
+      "authority": "certified_for_fixture"
+    },
+    {
+      "id": "status_change_count",
+      "aliases": [
+        "合同历史状态变更数",
+        "状态变更数"
+      ],
+      "model": "contracts.contract_status_history",
+      "measure": "history_id",
+      "aggregation": "count",
+      "grain": "status transition",
       "authority": "certified_for_fixture"
     },
     {
@@ -191,6 +250,7 @@
       "measure": "quote_total",
       "aggregation": "sum",
       "grain": "quote",
+      "description": "报价单上的报价金额，只是报价，不等于签约合同金额。",
       "warning": "not signed contract amount"
     },
     {
@@ -279,16 +339,30 @@
       "aliases": [
         "回款金额",
         "到账金额",
+        "已收",
         "cash collected"
       ],
       "model": "finance.payment_allocations",
       "measure": "allocated_amount",
       "aggregation": "sum",
       "grain": "payment-invoice allocation",
+      "currency_field": "finance.payments.currency",
       "filters": [
         "finance.payments.status='SETTLED'"
       ],
       "warning": "do not use full payment amount for invoice attribution"
+    },
+    {
+      "id": "invoiced_amount",
+      "aliases": [
+        "发票总额",
+        "发票金额"
+      ],
+      "model": "finance.invoices",
+      "measure": "gross_amount",
+      "aggregation": "sum",
+      "grain": "invoice",
+      "authority": "certified_for_fixture"
     },
     {
       "id": "ar_balance_as_of",
@@ -314,6 +388,22 @@
       "maps_to_entity": "customer"
     },
     {
+      "id": "order_customer",
+      "aliases": ["客户"],
+      "field": "sales.orders.customer_id"
+    },
+    {
+      "id": "payer_customer",
+      "aliases": ["客户"],
+      "field": "finance.payments.payer_source_id",
+      "maps_to_entity": "customer"
+    },
+    {
+      "id": "invoice",
+      "aliases": ["发票"],
+      "field": "finance.payment_allocations.invoice_id"
+    },
+    {
       "id": "as_of_date",
       "aliases": [
         "截至"
@@ -324,8 +414,7 @@
     {
       "id": "sales_rep",
       "aliases": [
-        "销售代表",
-        "每个销售代表"
+        "销售代表"
       ],
       "field": "sales.sales_reps.full_name"
     },
@@ -337,7 +426,8 @@
         "客户所在城市（合同买方）"
       ],
       "field": "contracts.contract_party.city",
-      "role_filter": "party_role='BUYER'"
+      "role_filter": "party_role='BUYER'",
+      "concept": "city"
     },
     {
       "id": "seller_city",
@@ -347,16 +437,20 @@
         "供应方城市（合同卖方）"
       ],
       "field": "contracts.contract_party.city",
-      "role_filter": "party_role='SELLER'"
+      "role_filter": "party_role='SELLER'",
+      "concept": "city"
     },
     {
       "id": "contact_city",
       "aliases": [
         "联系人城市",
-        "联系人所在地"
+        "联系人所在城市",
+        "联系人"
       ],
       "field": "crm.contacts.city",
-      "role_filter": "contact"
+      "label_column": "full_name",
+      "role_filter": "contact",
+      "concept": "city"
     },
     {
       "id": "contract_signed_month",
@@ -367,6 +461,14 @@
       "field": "contracts.contract_header.signed_at",
       "time_role": "signed_at",
       "bucket_grain": "month"
+    },
+    {
+      "id": "status_changed_at",
+      "aliases": [
+        "状态变更时间"
+      ],
+      "field": "contracts.contract_status_history.changed_at",
+      "time_role": "changed_at"
     },
     {
       "id": "invoice_month",
@@ -380,16 +482,6 @@
     }
   ],
   "ambiguity_cases": [
-    {
-      "value": "香港",
-      "candidate_roles": [
-        "buyer_city",
-        "seller_city",
-        "contact_city"
-      ],
-      "rule": "if question does not state the role and result differs, ask clarification",
-      "clarification_question": "你说的“{value}”是指哪种角色？"
-    },
     {
       "term": "收入/销售额",
       "candidate_metrics": [
@@ -412,6 +504,16 @@
       "rule": "prefer signed contract only if wording/context indicates signed; otherwise clarify",
       "disambiguating_terms": ["签约", "已签", "含税", "报价", "版本"],
       "clarification_question": "你这里的“{term}”采用哪一种口径？"
+    },
+    {
+      "term": "转化率",
+      "candidate_metrics": [
+        "quoted_amount",
+        "signed_contract_amount"
+      ],
+      "rule": "conversion needs a numerator, a denominator cohort window, and a quote-to-contract mapping; none is modeled, so clarify instead of aggregating a look-alike metric",
+      "disambiguating_terms": [],
+      "clarification_question": "“{term}”的分母、队列窗口和报价到合同的映射都未建模，请说明口径。"
     }
   ],
   "security_fixture": {
@@ -454,11 +556,15 @@
     },
     {
       "regex": "(?<![A-Za-z0-9_-])C\\d{3}(?![A-Za-z0-9_-])",
-      "entity_type": "canonical_customer"
+      "entity_type": "canonical_customer",
+      "table": "crm.customers",
+      "column": "customer_id"
     },
     {
       "regex": "(?<![A-Za-z0-9_-])PTY-\\d{3}(?:-OLD)?(?![A-Za-z0-9_-])",
-      "entity_type": "source_customer_id"
+      "entity_type": "source_customer_id",
+      "table": "crm.customer_id_map",
+      "column": "source_customer_id"
     },
     {
       "regex": "(?<![A-Za-z0-9_-])FIN-\\d{3}(?![A-Za-z0-9_-])",
@@ -466,11 +572,15 @@
     },
     {
       "regex": "(?<![A-Za-z0-9_-])O\\d{4}(?![A-Za-z0-9_-])",
-      "entity_type": "order"
+      "entity_type": "order",
+      "table": "sales.orders",
+      "column": "order_id"
     },
     {
       "regex": "(?<![A-Za-z0-9_-])INV\\d{4}(?![A-Za-z0-9_-])",
-      "entity_type": "invoice"
+      "entity_type": "invoice",
+      "table": "finance.invoices",
+      "column": "invoice_id"
     }
   ]
 }

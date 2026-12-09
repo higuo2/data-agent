@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+from datetime import date
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
@@ -144,12 +145,15 @@ def test_q006_maps_through_validity_window_not_sql_join(planner):
     result = planner.plan(_questions()["Q006"]["question"], execute=True)
     assert result.executable is True
     assert result.plan.entity_mapping["entity_id"] == "customer"
-    assert result.plan.entity_mapping["as_of"] == "2026-11-24"
+    assert result.plan.entity_mapping["as_of"] == date.today().isoformat()
     sql = result.execution["sql"]
     assert "customer_id_map" not in sql
     assert "crm" not in sql.lower()
     assert result.execution["ok"] is True
-    assert result.execution["row_count"] == 1
+    # 跨币种 top-1：每个币种各出一名（HKD/CNY/USD），不按原始数值跨币种排名。
+    assert result.execution["row_count"] == 3
+    currencies = {row[2] for row in result.execution["rows"]}
+    assert currencies == {"HKD", "CNY", "USD"}
     assert result.plan.order_by == ()
 
 

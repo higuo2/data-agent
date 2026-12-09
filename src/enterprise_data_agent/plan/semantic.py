@@ -14,6 +14,11 @@ _FORBIDDEN = frozenset({
 })
 
 
+def forbidden_keys(raw: dict[str, Any]) -> frozenset:
+    """请求里命中的禁止键。命中即越权（在选物理路径），不是字段格式错误。"""
+    return _FORBIDDEN.intersection(raw)
+
+
 @dataclass(frozen=True)
 class SemanticRequest:
     """认证名 + 约束。frozen：构造后不能再塞 JOIN。"""
@@ -28,6 +33,11 @@ class SemanticRequest:
     top_n: int | None = None
     # 已解析的实体字面量（如 SK-0001），供规划器做成等值过滤。
     entity_values: tuple[str, ...] = ()
+    # 模型提交的时间短语和币种代码。转回槽位时必须保留，不能只留在问句文本里。
+    time_phrases: tuple[str, ...] = ()
+    currency_codes: tuple[str, ...] = ()
+    # 可选。只能是目录里的系统 id，并且要和指标事实表同一个系统。
+    system_id: str | None = None
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> "SemanticRequest":
@@ -35,22 +45,25 @@ class SemanticRequest:
         extra = _FORBIDDEN.intersection(raw)
         if extra:
             raise ValueError(f"semantic request cannot include {sorted(extra)}")
-        top_n = raw.get("top_n")
-        if top_n is not None:
-            top_n = int(top_n)
-            if top_n < 1:
-                raise ValueError("top_n must be a positive integer")
+        top_n = _top_n(raw.get("top_n"))
         grain = raw.get("time_bucket_grain")
-        metric_id = raw.get("metric_id")
+        metric_id = _metric_id(raw.get("metric_id"))
+        system_id = raw.get("system_id")
+        currency = raw.get("currency_codes")
+        if not currency and raw.get("currency") not in (None, ""):
+            currency = raw.get("currency")
         return cls(
             question=str(raw.get("question") or ""),
-            metric_id=str(metric_id) if metric_id else None,
-            dimension_ids=_string_tuple(raw.get("dimension_ids")),
+            metric_id=metric_id,
+            dimension_ids=_optional_strings(raw.get("dimension_ids")),
             time_bucket_grain=str(grain) if grain else None,
             comparisons=_comparison_tuple(raw.get("comparisons")),
-            in_values=_string_tuple(raw.get("in_values")),
+            in_values=_optional_strings(raw.get("in_values")),
             top_n=top_n,
-            entity_values=_string_tuple(raw.get("entity_values")),
+            entity_values=_optional_strings(raw.get("entity_values")),
+            time_phrases=_optional_strings(raw.get("time_phrases")),
+            currency_codes=_optional_strings(currency),
+            system_id=str(system_id) if system_id else None,
         )
 
     @classmethod
@@ -77,6 +90,28 @@ class SemanticRequest:
             in_values=tuple(getattr(slots, "in_values", ()) or ()),
             top_n=getattr(slots, "top_n", None),
             entity_values=entities,
+            time_phrases=tuple(getattr(slots, "time_phrases", ()) or ()),
+            currency_codes=tuple(getattr(slots, "currency_codes", ()) or ()),
+        )
+
+    def overlay(self, newer: "SemanticRequest") -> "SemanticRequest":
+        """新请求里空着的字段保留旧值，不能用空值把已提交的指标或时间清掉。"""
+        def pick(new: Any, old: Any) -> Any:
+            if new is None or new == () or new == "":
+                return old
+            return new
+        return SemanticRequest(
+            question=newer.question or self.question,
+            metric_id=pick(newer.metric_id, self.metric_id),
+            dimension_ids=pick(newer.dimension_ids, self.dimension_ids),
+            time_bucket_grain=pick(newer.time_bucket_grain, self.time_bucket_grain),
+            comparisons=pick(newer.comparisons, self.comparisons),
+            in_values=pick(newer.in_values, self.in_values),
+            top_n=pick(newer.top_n, self.top_n),
+            entity_values=pick(newer.entity_values, self.entity_values),
+            time_phrases=pick(newer.time_phrases, self.time_phrases),
+            currency_codes=pick(newer.currency_codes, self.currency_codes),
+            system_id=pick(newer.system_id, self.system_id),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -89,7 +124,51 @@ class SemanticRequest:
             "in_values": list(self.in_values),
             "top_n": self.top_n,
             "entity_values": list(self.entity_values),
+            "time_phrases": list(self.time_phrases),
+            "currency_codes": list(self.currency_codes),
+            "system_id": self.system_id,
         }
+
+
+def _metric_id(value: Any) -> str | None:
+    """一项的数组解开。两项及以上是两个口径，不能收成一个字符串。"""
+    if isinstance(value, (list, tuple)):
+        items = [str(item).strip() for item in value if str(item).strip()]
+        if len(items) > 1:
+            raise ValueError("unresolved_ambiguity")
+        return items[0] if items else None
+    if value is None or value == "":
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _top_n(value: Any) -> int | None:
+    """空字符串、0 和 "0" 表示没填。负数和其他非法值仍拒绝。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if value == "" or value == "0":
+            return None
+    elif value == 0:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("top_n must be a positive integer")
+    if number < 1:
+        raise ValueError("top_n must be a positive integer")
+    return number
+
+
+def _optional_strings(value: Any) -> tuple[str, ...]:
+    """时间短语和币种：模型可能给数组，也可能给单个字符串。空则丢弃。"""
+    if value is None or value == "":
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    return _string_tuple(value)
 
 
 def _string_tuple(value: Any) -> tuple[str, ...]:
@@ -105,18 +184,21 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
 
 def _comparison_tuple(value: Any) -> tuple[dict[str, Any], ...]:
     # 只保留 op/value。field_id 会让模型指定物理列，这里单独再拦一次。
+    # 字符串或缺 op 的项丢掉，不因此拒绝整张请求。问句里的「大于」由规划器词法补回。
     if not value:
         return ()
+    if isinstance(value, dict):
+        value = [value]
     if not isinstance(value, list):
-        raise ValueError("comparisons must be an array")
+        return ()
     items = []
     for item in value:
         if not isinstance(item, dict):
-            raise ValueError("each comparison must be an object")
+            continue
         if "field_id" in item:
             raise ValueError("semantic request cannot include field_id")
         op = str(item.get("op") or "").casefold()
         if not op:
-            raise ValueError("comparison requires op")
+            continue
         items.append({"op": op, "value": item.get("value")})
     return tuple(items)

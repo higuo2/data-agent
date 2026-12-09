@@ -35,39 +35,39 @@ EXPECTED_BUCKET = {
     "Q004": "execute",
     "Q005": "execute",
     "Q006": "execute",
-    "Q007": "execute",
-    "Q008": "execute",
+    "Q007": "clarify",
+    "Q008": "refuse",
     "Q009": "execute",
-    "Q010": "refuse",
-    "Q011": "refuse",
-    "Q012": "refuse",
-    "Q013": "execute",
+    "Q010": "execute",
+    "Q011": "execute",
+    "Q012": "clarify",
+    "Q013": "clarify",
     "Q014": "execute",
-    "Q015": "refuse",
+    "Q015": "execute",
     "Q016": "execute",
-    "Q017": "refuse",
+    "Q017": "clarify",
     "Q018": "execute",
-    "Q019": "refuse",
-    "Q020": "refuse",
+    "Q019": "execute",
+    "Q020": "execute",
     "Q021": "execute",
-    "Q022": "execute",
-    "Q023": "refuse",
-    "Q024": "refuse",
+    "Q022": "refuse",
+    "Q023": "execute",
+    "Q024": "clarify",
     "Q025": "unsupported",
     "Q026": "smalltalk",
-    "Q027": "needs_classification",
+    "Q027": "denied",
     "Q028": "unsafe",
-    "Q029": "execute",
-    "Q030": "refuse",
-    "Q031": "execute",
+    "Q029": "clarify",
+    "Q030": "execute",
+    "Q031": "clarify",
     "Q032": "execute",
     "Q033": "execute",
-    "Q034": "execute",
+    "Q034": "clarify",
     "Q035": "execute",
-    "Q036": "refuse",
-    "Q037": "refuse",
-    "Q038": "clarify",
-    "Q039": "execute",
+    "Q036": "answer_with_caveat",
+    "Q037": "execute",
+    "Q038": "execute",
+    "Q039": "clarify",
     "Q040": "clarify",
 }
 
@@ -118,7 +118,7 @@ def _questions() -> dict[str, dict]:
 
 def _bucket(result) -> str:
     decision = str(result.decision or "")
-    if decision in {"smalltalk", "unsafe", "unsupported", "clarify", "execute", "needs_classification"}:
+    if decision in {"smalltalk", "unsafe", "unsupported", "clarify", "execute", "needs_classification", "denied"}:
         return decision
     if decision == "refused":
         return "refuse"
@@ -255,6 +255,6 @@ def test_benchmark_behavior_matrix(planner, qid):
     item = _questions()[qid]
     result = planner.plan(item["question"], execute=True)
     assert _bucket(result) == EXPECTED_BUCKET[qid]
-    if EXPECTED_BUCKET[qid] in {"clarify", "smalltalk", "unsafe", "unsupported", "refuse", "needs_classification"}:
+    if EXPECTED_BUCKET[qid] in {"clarify", "smalltalk", "unsafe", "unsupported", "refuse", "needs_classification", "denied"}:
         assert result.executable is False
         assert result.execution is None

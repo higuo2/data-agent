@@ -33,7 +33,8 @@ class ExactEntityLinker:
 
     def link(self, question: str, candidate_refs: set[str]) -> list[EntityMatch]:
         patterns = self.catalog.ontology.get("identifier_patterns", [])
-        values: list[tuple[str, str]] = []
+        values: list[tuple[str, str, dict]] = []
+        seen: set[tuple[str, str]] = set()
         for item in patterns:
             try:
                 pattern = re.compile(str(item["regex"]), re.I)
@@ -41,14 +42,22 @@ class ExactEntityLinker:
                 continue
             for match in pattern.finditer(question or ""):
                 pair = (match.group(0), str(item.get("entity_type") or "unknown"))
-                if pair not in values:
-                    values.append(pair)
-        matches: list[EntityMatch] = []
-        for value, entity_type in values:
-            binding = next((p for p in patterns if str(p.get("entity_type") or "unknown") == entity_type and p.get("table") and p.get("column")), None)
-            for table in self.catalog.tables:
-                if table.ref not in candidate_refs:
+                if pair in seen:
                     continue
+                seen.add(pair)
+                values.append((pair[0], pair[1], item))
+        matches: list[EntityMatch] = []
+        for value, entity_type, item in values:
+            # 这条模式自己声明了表和列，就只查那一列，不扫候选表上的其它文本列。
+            binding = item if item.get("table") and item.get("column") else None
+            if binding:
+                bound_table = str(binding["table"])
+                if "." not in bound_table:
+                    bound_table = f"{binding.get('system_id', '')}.{bound_table}".strip(".")
+                tables = [table for table in self.catalog.tables if table.ref == bound_table and table.ref in candidate_refs]
+            else:
+                tables = [table for table in self.catalog.tables if table.ref in candidate_refs]
+            for table in tables:
                 for column in table.columns:
                     if binding:
                         bound_table = str(binding["table"])

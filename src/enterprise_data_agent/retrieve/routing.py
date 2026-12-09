@@ -36,7 +36,7 @@ def merged_data_signals(config: dict, ontology: dict | None = None) -> list[str]
 
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
-    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None):
+    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None):
         self.external_tools = set(supported_external_tools or [])
         self.mutation_verbs = [v.casefold() for v in (mutation_verbs or [])]
         self.greetings = [v.casefold() for v in (greetings or [])]
@@ -45,6 +45,7 @@ class IntentRouter:
             for tool, signals in (external_tool_signals or {}).items()
         }
         self.data_signals = [v.casefold() for v in (data_signals or [])]
+        self.deny_phrases = [v.casefold() for v in (deny_phrases or []) if str(v).strip()]
         self.confidence = confidence or {}
         self.identifier_patterns = []
         for item in identifier_patterns or []:
@@ -73,6 +74,8 @@ class IntentRouter:
                 if tool in self.external_tools:
                     return Route("external_tool", self._confidence("external_tool"), "external tool signal detected", tool)
                 return Route("unsupported", self._confidence("unsupported_tool"), "required external tool is not configured")
+        if any(term in low for term in self.deny_phrases):
+            return Route("denied", self._confidence("denied"), "sensitive request denied")
         if any(x in low for x in self.data_signals):
             return Route("data_query", self._confidence("data_query"), "business/data signal detected")
         if any(pattern.search(q) for pattern in self.identifier_patterns):

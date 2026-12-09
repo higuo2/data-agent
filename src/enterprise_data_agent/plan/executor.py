@@ -10,9 +10,10 @@ rejects.
 """
 from __future__ import annotations
 import re
+from dataclasses import replace
 from typing import Any, Callable
 from ..catalog import Catalog, Table
-from ..connector import SqliteConnector, open_sqlite
+from ..connector import ConnectorError, SqliteConnector, open_sqlite
 from .queryplan import QueryPlan, QueryPlanValidator
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -121,6 +122,8 @@ class SqlRenderer:
         mode = str(plan.query_mode or "").casefold()
         if mode == "point_lookup":
             return self._render_point_lookup(plan)
+        if mode == "row_sample":
+            return self._render_row_sample(plan, catalog)
         return self._render_aggregate(plan, catalog)
 
     # -- helpers -----------------------------------------------------------
@@ -238,12 +241,48 @@ class SqlRenderer:
 
     # -- point lookup ------------------------------------------------------
 
+    def _render_row_sample(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+        fact_ref = str(plan.fact.get("model_id") or "")
+        fact = next((table for table in catalog.tables if table.ref == fact_ref), None)
+        if fact is None:
+            raise ValueError(f"unknown fact model {fact_ref!r}")
+        columns = ", ".join(f"f.{_quote(column.name)}" for column in fact.columns)
+        params: list[Any] = []
+        where = self._build_where(list(plan.filters), plan, params)
+        sql = f"SELECT {columns} FROM {_quote(fact.name)} AS f"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        if plan.order_by:
+            orders = []
+            for item in plan.order_by:
+                target = str(item.get("target") or "")
+                if not _IDENT_RE.fullmatch(target):
+                    raise ValueError(f"identifier not allowed: {target!r}")
+                direction = "DESC" if item.get("descending") else "ASC"
+                orders.append(f"f.{_quote(target)} {direction}")
+            sql += " ORDER BY " + ", ".join(orders)
+        sql += f" LIMIT {int(plan.limit)}"
+        return sql, params
+
     def _render_point_lookup(self, plan: QueryPlan) -> tuple[str, list[Any]]:
         params: list[Any] = []
         fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
         where = self._build_where(plan.filters, plan, params)
         where.extend(self._time_clauses(plan, params))
-        sql = f"SELECT * FROM {_quote(fact_table)} AS f"
+        validity = plan.validity or {}
+        valid_from = str(validity.get("valid_from") or "")
+        valid_to = str(validity.get("valid_to") or "")
+        as_of = str(validity.get("as_of") or "")
+        if valid_from and valid_to and as_of:
+            where.append(f"f.{_quote(valid_from)} <= ?")
+            params.append(as_of)
+            where.append(f"(f.{_quote(valid_to)} IS NULL OR f.{_quote(valid_to)} >= ?)")
+            params.append(as_of)
+        if plan.projection:
+            selected = ", ".join(f"f.{_quote(name)}" for name in plan.projection)
+        else:
+            selected = "*"
+        sql = f"SELECT {selected} FROM {_quote(fact_table)} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
@@ -329,6 +368,8 @@ class QueryExecutor:
             }
         if str(plan.query_mode or "").casefold() == "composite":
             return self._execute_composite(plan)
+        if str(plan.query_mode or "").casefold() == "master_detail":
+            return self._execute_master_detail(plan)
         if plan.unique_key:
             probe = self._probe_unique_key(plan)
             if probe is not None:
@@ -336,9 +377,67 @@ class QueryExecutor:
         sql, params = self.renderer.render(plan, self.catalog)
         table = self._fact_table(plan)
         cols, rows = self._query(table.database_file, sql, params)
+        if str(plan.query_mode or "").casefold() == "point_lookup" and plan.validity and not rows:
+            expired = self._expired_mapping(plan)
+            if expired:
+                return {
+                    "ok": False,
+                    "issues": ["mapping_expired"],
+                    "expired": expired,
+                    "sql": sql,
+                    "params": params,
+                    "columns": [],
+                    "rows": [],
+                    "row_count": 0,
+                }
+        if plan.label and rows:
+            cols, rows = self._attach_label(plan, cols, rows)
         if plan.entity_mapping:
             return self._apply_mapping(plan, sql, params, cols, rows)
         return {"ok": True, "sql": sql, "params": params, "columns": cols, "rows": rows, "row_count": len(rows)}
+
+    def lookup_values(
+        self,
+        field_id: str,
+        wanted: tuple[str, ...],
+        sample_limit: int,
+    ) -> tuple[list[str], list[str]] | None:
+        """(不在列里的值, 列上的取值样本)。列读不到时返回 None，调用方不要据此澄清。"""
+        table_ref, _, column = str(field_id).rpartition(".")
+        table = next((item for item in self.catalog.tables if item.ref == table_ref), None)
+        if table is None or not _IDENT_RE.fullmatch(table.name) or not _IDENT_RE.fullmatch(column):
+            return None
+        limit = max(int(sample_limit), 1)
+        try:
+            _, sampled = self._query(
+                table.database_file,
+                f'SELECT DISTINCT {_quote(column)} FROM {_quote(table.name)} LIMIT {limit + 1}',
+                [],
+            )
+        except (ConnectorError, ValueError, OSError):
+            return None
+        values = [str(row[0]) for row in sampled if row and row[0] is not None]
+        truncated = len(values) > limit
+        sample = values[:limit]
+        missing: list[str] = []
+        for value in wanted:
+            text = str(value)
+            if text in sample:
+                continue
+            if not truncated:
+                missing.append(text)
+                continue
+            try:
+                _, found = self._query(
+                    table.database_file,
+                    f'SELECT 1 FROM {_quote(table.name)} WHERE CAST({_quote(column)} AS TEXT) = ? LIMIT 1',
+                    [text],
+                )
+            except (ConnectorError, ValueError, OSError):
+                return None
+            if not found:
+                missing.append(text)
+        return missing, sample
 
     def _query(self, database_file, sql: str, params: list[Any]) -> tuple[list[str], list[tuple]]:
         return self._connector_for(database_file).execute(sql, params)
@@ -354,6 +453,34 @@ class QueryExecutor:
                 "details": [f"unique_key {plan.unique_key!r} is not unique after filters"],
             }
         return None
+
+    def _execute_master_detail(self, plan: QueryPlan) -> dict[str, Any]:
+        """两条独立只读查询：主表点查 + 从表按外键过滤的行样本。不 JOIN，从表永不聚合。
+        从表多探一行（limit+1）来给出准确的 truncated 标志，返回时仍按配置的 limit 截断。"""
+        master = replace(plan, query_mode="point_lookup", detail=None)
+        master_result = self.execute(master)
+        if not master_result.get("ok"):
+            return master_result
+        detail = QueryPlan.from_json(plan.detail or {})
+        detail_result = self.execute(replace(detail, limit=int(detail.limit) + 1))
+        if not detail_result.get("ok"):
+            return detail_result
+        limit = int(detail.limit)
+        rows = list(detail_result.get("rows") or [])
+        truncated = len(rows) > limit
+        kept = rows[:limit]
+        out = dict(master_result)
+        out["sql"] = f"{master_result.get('sql')}; {detail_result.get('sql')}"
+        out["params"] = list(master_result.get("params") or []) + list(detail_result.get("params") or [])
+        out["detail"] = {
+            "sql": detail_result.get("sql"),
+            "params": detail_result.get("params"),
+            "columns": detail_result.get("columns"),
+            "rows": kept,
+            "row_count": len(kept),
+            "truncated": truncated,
+        }
+        return out
 
     def _execute_composite(self, plan: QueryPlan) -> dict[str, Any]:
         spec = plan.composition or {}
@@ -451,10 +578,14 @@ class QueryExecutor:
             else:
                 current[metric_idx] = (current[metric_idx] or 0) + (new_row[metric_idx] or 0)
         aligned = list(grouped.values())
+        canonical_filter = str(mapping.get("canonical_filter") or "")
+        if canonical_filter:
+            # 规范实体过滤在映射合并之后做：源 id 分组已并到 canonical，直接等值比。
+            aligned = [row for row in aligned if str(row[dim_idx]) == canonical_filter]
         aligned.sort(key=lambda item: item[metric_idx] or 0, reverse=True)
         top_n = mapping.get("top_n")
         if top_n:
-            aligned = aligned[: int(top_n)]
+            aligned = self._top_n_per_currency(aligned, columns, int(top_n))
         if entity.get("label_field") and aligned:
             aligned = self._relabel(entity, dim_idx, aligned)
         out_rows = [tuple(item) for item in aligned]
@@ -466,6 +597,23 @@ class QueryExecutor:
             "rows": out_rows,
             "row_count": len(out_rows),
         }
+
+    @staticmethod
+    def _top_n_per_currency(rows: list[list], columns: list[str], top_n: int) -> list[list]:
+        """top_n 按币种分组取：跨币种按原始数值排名在方法学上不成立（汇率政策未建模），
+        每个币种各出 top_n 名。行已按指标降序，分组过滤保序。"""
+        if "currency" not in columns:
+            return rows[:top_n]
+        cidx = columns.index("currency")
+        kept: dict[str, int] = {}
+        out = []
+        for row in rows:
+            currency = str(row[cidx])
+            if kept.get(currency, 0) >= top_n:
+                continue
+            kept[currency] = kept.get(currency, 0) + 1
+            out.append(row)
+        return out
 
     def _relabel(self, entity: dict[str, Any], dim_idx: int, rows: list[list]) -> list[list]:
         label_field = str(entity.get("label_field") or "")
@@ -487,6 +635,47 @@ class QueryExecutor:
         for row in rows:
             row[dim_idx] = names.get(str(row[dim_idx]), row[dim_idx])
         return rows
+
+    def _expired_mapping(self, plan: QueryPlan) -> dict[str, Any] | None:
+        validity = plan.validity or {}
+        canonical = str(validity.get("canonical") or "")
+        valid_to = str(validity.get("valid_to") or "")
+        if not canonical or not valid_to:
+            return None
+        probe = replace(plan, validity=None, projection=(canonical, valid_to), label=None)
+        sql, params = self.renderer.render(probe, self.catalog)
+        table = self._fact_table(probe)
+        _, rows = self._query(table.database_file, sql, params)
+        if not rows:
+            return None
+        return {"canonical": rows[0][0], "valid_to": rows[0][1]}
+
+    def _attach_label(
+        self,
+        plan: QueryPlan,
+        columns: list[str],
+        rows: list[tuple],
+    ) -> tuple[list[str], list[tuple]]:
+        spec = plan.label or {}
+        table = next((item for item in self.catalog.tables if item.ref == str(spec.get("table") or "")), None)
+        key = str(spec.get("key") or "")
+        column = str(spec.get("column") or "")
+        source = str(spec.get("from_column") or "")
+        if table is None or source not in columns:
+            return columns, rows
+        if not all(_IDENT_RE.fullmatch(name) for name in (table.name, key, column)):
+            return columns, rows
+        index = columns.index(source)
+        ids = [row[index] for row in rows]
+        marks = ", ".join("?" for _ in ids)
+        label_sql = (
+            f"SELECT {_quote(key)}, {_quote(column)} FROM {_quote(table.name)} "
+            f"WHERE {_quote(key)} IN ({marks})"
+        )
+        _, labels = self._query(table.database_file, label_sql, ids)
+        names = {str(ident): label for ident, label in labels}
+        attached = [tuple(row) + (names.get(str(row[index])),) for row in rows]
+        return [*columns, column], attached
 
     def _fact_table(self, plan: QueryPlan) -> Table:
         model_id = str(plan.fact.get("model_id") or "")

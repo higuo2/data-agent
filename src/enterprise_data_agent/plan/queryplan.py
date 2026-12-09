@@ -19,8 +19,14 @@ from dataclasses import dataclass
 from typing import Any
 from ..catalog import Catalog
 
-_EQ_FILTER = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'([^']*)'|(\d+))\s*$")
-_IN_FILTER = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s+IN\s*\((.*)\)\s*$", re.I)
+_PATH = r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*"
+_EQ_FILTER = re.compile(rf"^({_PATH})\s*=\s*(?:'([^']*)'|(\d+))\s*$")
+_IN_FILTER = re.compile(rf"^({_PATH})\s+IN\s*\((.*)\)\s*$", re.I)
+
+
+def _filter_names(path: str, op: str, value: Any) -> dict[str, Any]:
+    """column 是最后一段，给 role/current 用。field 保留 system.table.column。"""
+    return {"column": path.rsplit(".", 1)[-1], "field": path, "op": op, "value": value}
 
 
 def parse_declared_filter(raw: str) -> dict[str, Any] | None:
@@ -28,13 +34,13 @@ def parse_declared_filter(raw: str) -> dict[str, Any] | None:
     matched = _EQ_FILTER.fullmatch(text)
     if matched:
         value: Any = matched.group(2) if matched.group(2) is not None else int(matched.group(3))
-        return {"column": matched.group(1), "op": "eq", "value": value}
+        return _filter_names(matched.group(1), "eq", value)
     matched = _IN_FILTER.fullmatch(text)
     if matched:
         values = re.findall(r"'([^']*)'", matched.group(2))
         if not values:
             return None
-        return {"column": matched.group(1), "op": "in", "value": values}
+        return _filter_names(matched.group(1), "in", values)
     return None
 
 # Issue vocabulary (protocol invariants from the Phase 2 contract).
@@ -97,6 +103,10 @@ class QueryPlan:
     composition: dict[str, Any] | None = None
     entity_mapping: dict[str, Any] | None = None
     unique_key: str | None = None
+    projection: tuple[str, ...] = ()
+    validity: dict[str, Any] | None = None
+    label: dict[str, Any] | None = None
+    detail: dict[str, Any] | None = None
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> "QueryPlan":
@@ -113,16 +123,20 @@ class QueryPlan:
             currency_policy=dict(raw["currency_policy"]) if raw.get("currency_policy") else None,
             resolved_slots=dict(raw.get("resolved_slots") or {}),
             ambiguity_status=str(raw.get("ambiguity_status") or "not_checked"),
-            limit=int(raw.get("limit") or 100),
+            limit=int(raw["limit"]),
             time_bucket=dict(raw["time_bucket"]) if raw.get("time_bucket") else None,
             order_by=tuple(raw.get("order_by") or []),
             composition=dict(raw["composition"]) if raw.get("composition") else None,
             entity_mapping=dict(raw["entity_mapping"]) if raw.get("entity_mapping") else None,
             unique_key=str(raw["unique_key"]) if raw.get("unique_key") else None,
+            projection=tuple(str(name) for name in (raw.get("projection") or []) if name),
+            validity=dict(raw["validity"]) if raw.get("validity") else None,
+            label=dict(raw["label"]) if raw.get("label") else None,
+            detail=dict(raw["detail"]) if raw.get("detail") else None,
         )
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload = {
             "version": self.version,
             "source_id": self.source_id,
             "query_mode": self.query_mode,
@@ -142,6 +156,15 @@ class QueryPlan:
             "entity_mapping": dict(self.entity_mapping) if self.entity_mapping else None,
             "unique_key": self.unique_key,
         }
+        if self.projection:
+            payload["projection"] = list(self.projection)
+        if self.validity:
+            payload["validity"] = dict(self.validity)
+        if self.label:
+            payload["label"] = dict(self.label)
+        if self.detail:
+            payload["detail"] = dict(self.detail)
+        return payload
 
 
 def _table_of(model_id: str) -> str:
@@ -297,6 +320,8 @@ class QueryPlanValidator:
         self._validate_ambiguity(plan, issues)
         self._validate_unique_key(plan, issues)
         self._validate_entity_mapping(plan, issues)
+        if plan.query_mode.casefold() == "master_detail":
+            self._validate_detail(plan, issues)
         self._validate_limit(plan, issues)
         cross_source = any(i.issue_type == ISSUE_CROSS_SOURCE_PLAN for i in issues)
         fanout = any(i.issue_type == ISSUE_FANOUT_RISK for i in issues)
@@ -311,7 +336,7 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "query_mode",
                                     f"query_mode {plan.query_mode!r} not allowed"))
             return
-        if mode == "point_lookup":
+        if mode in {"point_lookup", "master_detail"}:
             self._validate_point_lookup(plan, issues)
 
     def _validate_composition(self, plan: QueryPlan, issues: list[PlanIssue]):
@@ -423,6 +448,80 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_POINT_LOOKUP_REQUIRES_EXACT_FILTER, "filters",
                                     "point_lookup requires an exact equality filter on a "
                                     "primary-key, *_id, or ontology identifier-pattern column"))
+        names = {col.name for col in fact.columns}
+        for name in plan.projection:
+            if name not in names:
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, "projection",
+                                        f"unknown column {name!r}"))
+        validity = plan.validity or {}
+        for key in ("valid_from", "valid_to", "canonical"):
+            column = str(validity.get(key) or "")
+            if column and column not in names:
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"validity.{key}",
+                                        f"unknown column {column!r}"))
+
+    def _validate_detail(self, plan: QueryPlan, issues: list[PlanIssue]):
+        """master_detail: the detail side must be a row_sample sub-plan pinned by equality
+        on the `to` column of an approved relationship whose `from` column the master pins
+        with the same value. No JOIN anywhere, so a fanout-warning edge is safe here; the
+        detail side can never aggregate, so a measure cannot be multiplied."""
+        raw = plan.detail
+        if not isinstance(raw, dict) or not raw:
+            issues.append(PlanIssue(ISSUE_EMPTY_METRIC_SET, "detail",
+                                    "master_detail requires a detail sub-plan"))
+            return
+        detail = QueryPlan.from_json(raw)
+        if detail.query_mode.casefold() != "row_sample":
+            issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "detail.query_mode",
+                                    "detail sub-plan must be row_sample (no join, no aggregate)"))
+            return
+        if detail.joins or detail.metrics or detail.composition or detail.detail:
+            issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "detail",
+                                    "detail sub-plan cannot join, aggregate, or nest plans"))
+            return
+        nested = self.validate(detail)
+        for issue in nested.issues:
+            issues.append(PlanIssue(issue.issue_type, f"detail.{issue.path}", issue.detail))
+        if nested.issues:
+            return
+        master_ref = str(plan.fact.get("model_id") or "")
+        detail_ref = str(detail.fact.get("model_id") or "")
+        rel = None
+        for candidate in self.ontology.get("relationships", []):
+            status = str(candidate.get("status") or "").casefold()
+            if status not in self.approved_relationship_statuses:
+                continue
+            if str(candidate.get("from") or "").rpartition(".")[0] != master_ref:
+                continue
+            if str(candidate.get("to") or "").rpartition(".")[0] != detail_ref:
+                continue
+            rel = candidate
+            break
+        if rel is None:
+            issues.append(PlanIssue(ISSUE_RELATIONSHIP_NOT_APPROVED, "detail",
+                                    f"no approved relationship from {master_ref!r} to {detail_ref!r}"))
+            return
+        from_field = str(rel.get("from") or "")
+        to_field = str(rel.get("to") or "")
+        master_value = next(
+            (f.get("value") for f in plan.filters
+             if str(f.get("field_id") or "") == from_field
+             and str(f.get("op") or "").casefold() == "eq" and f.get("value") not in (None, "")),
+            None,
+        )
+        if master_value is None:
+            issues.append(PlanIssue(ISSUE_POINT_LOOKUP_REQUIRES_EXACT_FILTER, "filters",
+                                    f"master must pin relationship key {from_field!r} by equality"))
+            return
+        pinned = any(
+            str(f.get("field_id") or "") == to_field
+            and str(f.get("op") or "").casefold() == "eq"
+            and f.get("value") == master_value
+            for f in detail.filters
+        )
+        if not pinned:
+            issues.append(PlanIssue(ISSUE_POINT_LOOKUP_REQUIRES_EXACT_FILTER, "detail.filters",
+                                    f"detail must pin relationship key {to_field!r} to the master value"))
 
     def _validate_fact(self, plan: QueryPlan, issues: list[PlanIssue]):
         fact = self._table(plan.fact.get("model_id") or "")
@@ -729,6 +828,18 @@ class QueryPlanValidator:
 
     def _validate_order_by(self, plan: QueryPlan, issues: list[PlanIssue]):
         if not plan.order_by:
+            return
+        if plan.query_mode == "row_sample":
+            fact = self._table(plan.fact.get("model_id") or "")
+            names = {col.name for col in fact.columns} if fact is not None else set()
+            if plan.joins or plan.metrics:
+                issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "query_mode",
+                                        "row_sample cannot join or aggregate"))
+            for i, item in enumerate(plan.order_by):
+                target = str(item.get("target") or "")
+                if target not in names:
+                    issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"order_by[{i}].target",
+                                            f"order_by target {target!r} is not a column of the fact table"))
             return
         if plan.query_mode != "aggregate":
             issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "order_by",

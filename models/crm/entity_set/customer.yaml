@@ -24,3 +24,8 @@ spec:
     canonical_key: canonical_customer_id
     valid_from: valid_from
     valid_to: valid_to
+  attributes:
+    - column: customer_tier
+      aliases: [等级, 客户等级]
+    - column: display_name
+      aliases: [客户名, 客户名称]

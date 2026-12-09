@@ -1,0 +1,11 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: invoice
+  domain: finance
+spec:
+  aliases:
+    - 发票
+  field: finance.payment_allocations.invoice_id

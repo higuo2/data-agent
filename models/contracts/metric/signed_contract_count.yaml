@@ -1,0 +1,18 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: signed_contract_count
+  domain: contracts
+spec:
+  aliases:
+    - 合同签约数
+    - 签约数
+  model: contracts.contract_header
+  measure: contract_id
+  aggregation: count
+  grain: contract
+  filters:
+    - status='SIGNED'
+  authority: certified_for_fixture

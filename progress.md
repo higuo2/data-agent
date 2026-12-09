@@ -32,17 +32,17 @@
 
 ## 现在到哪
 
-Phase 1 到 Phase 14 已完成，`python -m pytest` → **239 passed**。命令行默认走 `DataAgent` 循环：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 仍由 `QueryPlanner` 填槽，**JOIN 由对象图计划生成器沿认证边走出**。业务库只经包根的只读 `connector.py` 打开。问句本体来自 `models/`。`testdata/fixture/legacy/semantic_model.json` 只给 pack 对拍，CLI 不打开它。
+Phase 1 到 Phase 15 已完成，`python -m pytest` → **259 passed**。命令行默认 `model.enabled` 为 false，仍走固定工具顺序：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。`enabled` 为 true 时由模型从这七个工具里选下一步，并提交 `SemanticRequest`（可带 `system_id`）。测试注入 `FakeModel`，不读 `base_url`，不访问网络。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 由 `QueryPlanner` 规划，**JOIN 由对象图计划生成器沿认证边走出**。单表「列出」走 `row_sample`，不算聚合。问句同时命中多个认证指标、又对不上一条口径时，澄清选项就是这些 id。业务库只经包根的只读 `connector.py` 打开。问句本体来自 `models/`。`testdata/fixture/legacy/semantic_model.json` 只给 pack 对拍，CLI 不打开它。
 
 新的 SQLite 库不要手写 `catalog.json`。`cli catalog` 读 `sqlite_master` 和 `PRAGMA`，自己写出系统、表、列、主键和外键。`profile` 再按抽样起草实体、边、维、指标过滤、同值歧义和编号，全部是 `candidate`，写到 `--out`，不进 `models/`。人确认哪一个取值是正式口径、补上库里没有的业务叫法，再 `promote` 后放进 pack。`status: candidate` 的指标不会被拿去汇总；包里没写 `status` 的既有指标仍照常聚合。夹具里那份带说明文字的 `catalog.json` 只服务现有回归，不是接新库的做法。
 
-计划形状已加宽：`COUNT DISTINCT`、同粒度 `divide`、IN+比较+时间+口径过滤可组合。未建模的同比/环比/窗口仍拒绝。大脑目前是确定性策略，没有在线大模型。
+计划形状已加宽：`COUNT DISTINCT`、同粒度 `divide`、IN+比较+时间+口径过滤可组合，另加单表 `row_sample`。未建模的同比/环比/窗口仍拒绝。默认不调用在线模型。`config/default.json` 的 `model.enabled` 为 false。打开后缺网关地址、模型名或密钥会分别以 `model_base_url_missing`、`model_name_missing`、`model_api_key_missing` 结束，不退回词法，也不猜一家供应商。
 
-**还没有：** 在线模型选工具、MySQL Connector、`rms`、BIRD。MySQL 的目录要等 Connector 能读 `information_schema`，然后走同一条 `catalog` 命令。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。
+**还没有：** MySQL Connector、`rms`、BIRD。MySQL 的目录要等 Connector 能读 `information_schema`，然后走同一条 `catalog` 命令。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。手动 workflow `.github/workflows/model.yml` 只在 `workflow_dispatch` 时检查密钥是否存在，不打印密钥，也不作为 PR 必须通过的检查。本机没有拿真实接口跑过一轮问答。
 
 ### 给下一个 session 的第一件事
 
-评审通过后做 **Phase 15：在线模型**。规格在文末「下一步」。动手前等用户说「执行 / 继续」。`needs_classification` 的口语到那时才交给模型，模型仍不写 SQL。
+评审通过后做 **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**。规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
 
 只读参考（已 clone，未接入运行时）：`refs/UnifiedModel`（alibaba/UnifiedModel）、`refs/auto-ontology`（NVIDIA/auto-ontology）。目录在 `.gitignore` 里，不是依赖。
 
@@ -51,9 +51,11 @@ Phase 1 到 Phase 14 已完成，`python -m pytest` → **239 passed**。命令�
 ```
 用户问句
   → DataAgent 循环（纯 Python；工具注册表，禁止 run_sql）
+       model.enabled 为 false：固定顺序
        route → search_systems → discover_schema → locate_value
        → submit_semantic_query（SemanticRequest → PlanGenerator 沿认证边出计划）
        → 澄清则 ask_user 挂起；可执行则 execute_plan
+       model.enabled 为 true：模型从这七个工具里选下一步；提交的语义字段覆盖词法
        → 0 行则有界重试同一语义请求；fanout_risk 不换边、不执行
   → QueryPlanValidator + QueryExecutor → SqliteConnector（只读业务库）
 ```
@@ -248,40 +250,182 @@ Phase 7 先拆了合同/客户切片。Phase 10 把其余 JSON 对象补进同�
 
 实现缺口（要做，不是永远禁止）：
 
-- Agent 循环已有，但选工具是固定顺序，不是模型决策。`search_systems` 的结果还没有回写进规划器。
+- `model.enabled` 默认 false，选工具仍是固定顺序。为 true 时模型选这七个工具并提交语义请求；测试用 `FakeModel`。`search_systems` 的结果还没有在模型不知情时写进规划器。
 - 同比、环比、窗口，当前会 `unmatched_constraint`。变宽靠计划生成器加算子和 Agent 多步查询，不靠模型写 SQL。认证多跳（如退款 → 订单 → 销售代表）已可走；未建模或带 `fanout_warning` 的边仍拒绝。
 - 检索仍是词法。候选别名只加召回分，不会变成认证指标。抽样别名是库里的短文本，不是模型生成的同义词。
 - 已有只读 SQLite Connector。没有 MySQL。没有 `rms`、没有 BIRD。
-- 没有在线模型。槽位是词法或测试注入。
+- 在线客户端是 `agent/model.py` 的 `HttpModel`（标准库 HTTP）。默认关闭。槽位在关闭时仍是词法；打开时以模型提交的 `SemanticRequest` 为准。全套测试不读 key、不访问外网。
 - 问句路径必须传 `--umodel-pack`。手写 JSON 只留在 `testdata/fixture/legacy/`，给对拍测试。
 - 物理目录不手写。SQLite 用 `cli catalog` 从库里生成。指标过滤、同值歧义、编号形状由 `profile` 从抽样起草。人确认哪个取值是正式口径、补业务别名，并签一对多边。MySQL 还不能这样生成。
 - 没有生产权限、审计、预算。
+- 单表行样本只在问句含 `query_plan.row_sample_phrases`（现为「列出」）、没有选定指标、也没有比较时出现。候选表恰好一张，或问句点名了其中恰好一张，才执行；否则仍是 `insufficient_evidence`。求和、`candidate` 指标不改走这条。没有命中任何认证指标时，拒绝仍是 `insufficient_evidence`，不编指标名。
 
 测试与夹具限制：
 
-- 40 题矩阵随计划生成器更新：Q018 现为 execute（`COUNT DISTINCT` 沿 `order_to_rep`）。Q007、Q013、Q034、Q039 金标为澄清但会执行。Q014 不连 `order_items`。Q031 把「华南」当城市。
+- 40 题矩阵随计划生成器更新：Q018 现为 execute（`COUNT DISTINCT` 沿 `order_to_rep`）。Q017「报价金额就是合同金额吗？」现为 clarify，选项是这两个认证指标，不执行。Q034 金标为澄清但会执行。Q014 不连 `order_items`。Q031 把「华南」当城市。（2026-12-09 A 类修复后矩阵更新：Q022 execute→refuse、Q037 refuse→execute；同日 B 类修复后再更新：Q007 refuse→clarify、Q013 execute→clarify、Q029 refuse→clarify、Q039 execute→clarify，Q012/Q017 保持 clarify 且内容修正；同日 C–F 类修复后再更新：Q020 refuse→execute、Q030 refuse→execute、Q036 refuse→answer_with_caveat，见下文修复记录。）
 - Q009「今年每月」在夹具 2026 年可以 0 行。
 - `test_executor_connects_read_only` 只检查 SQL 以 `SELECT` 开头。
+
+### 2026-12-09 实测缺陷清单（`out/run_live.py` → `out/live-questions.json`）
+
+对夹具 40 题实测一轮，并直接查 4 个 SQLite 夹具库逐题核对真值（临时核对脚本已删）。约 25 题正确：Q001/Q002/Q004/Q005/Q009/Q010/Q015/Q016/Q018/Q021/Q035 数值与库精确一致；Q003/Q024/Q034 澄清正确；Q025/Q026/Q027/Q028 路由正确；Q019/Q032/Q038 的 row_count 6/2/6 与真值一致（见 F）。A–F 六类均已于 2026-12-09 修复并重跑 40 题（见下）。
+
+**A. 答错或流程走偏（优先修）——2026-12-09 已修，证据见下方「A 类修复记录」**
+
+- **Q014（订单 O0001 明细和总额）**：已修。根因是 `shared/identifier/order_id.yaml` 缺 `table/column` 绑定，`O` 前缀编号无法从客户维过滤值里剔除。绑定后模型把 O0001 错塞客户维时会被 `_without_foreign_identifiers` 丢弃；固定顺序本就正确（点查订单行）。**残留（2026-12-09 用户复核发现）**：点查曾只返回订单头一行，「商品明细」一半被静默丢弃。**同日已修**：新增 `master_detail` 算子，见下方「master_detail 算子记录」。
+
+### 2026-12-09 master_detail 算子记录（Q014 明细缺口修复，方案一）
+
+`fanout_warning` 边的标准安全执行路径：主表点查 + 从表行样本，两条独立只读查询，应用层拼装，永不 JOIN、从表永不聚合——乘法只会在 JOIN/聚合里发生，所以带 `fanout_warning` 的已认证边在这条路径上安全。
+
+- 触发全部来自 pack/config：问句命中关系边在 pack 里的名词别名（`link/order_to_items.yaml` 增 `aliases: [订单明细, 商品明细, 明细行]`，legacy JSON 镜像同步），主实体已点查解析，且边的 `from` 列恰是解析出的键列。命中多条边 → `unresolved_ambiguity` 拒绝，不猜。无别名命中 → 行为不变（纯 `point_lookup`）。
+- 计划形状：`query_mode: master_detail`，主计划即点查计划，`detail` 字段挂从表 `row_sample` 子计划（外键等值过滤主键值，`limit` 取 `query_plan.row_sample_limit`）。`query_plan.query_modes` 增 `master_detail`，删掉即被校验拒绝（能力开关在配置）。
+- 校验器（`queryplan._validate_detail`）从目录重推导：子计划必须 `row_sample`、无 JOIN/指标/嵌套；主从两表必须落在同一条 `status: known` 边的 from/to 上；主侧等值过滤值与从侧外键过滤值必须相同。篡改子计划（改过滤值、塞指标）会被拒。
+- 执行器（`executor._execute_master_detail`）：主计划按 `point_lookup` 执行（validity/label/mapping 后处理复用），从表按 limit+1 多探一行算出准确的 `truncated`，返回按配置 limit 截断。结果挂 `detail: {sql, params, columns, rows, row_count, truncated}`，主 `rows` 仍是头表一行；`_postprocess` 不动 detail 块。
+- 回归测试（`tests/test_planner.py` 4 个）：Q014 全链路（两条 SQL 均无 JOIN、从表 3 行、line_total 精确）、pack 驱动证明（剥掉别名退回纯点查；给 `order_to_refunds` 加同名别名 → 歧义拒绝）、从表行数上限随 `row_sample_limit` 配置（limit=1 时 truncated=True）、校验器拒改值/塞指标的篡改计划。
+- 验证：`python -m pytest` → **287 passed**。残留：`run_live.py` 导出层尚不导出 `detail` 块（同 F 类 parts/comparison 一起补）；从表排序（如按行号/时间）未建模，需要时给 row_sample 加 order_by 证据。
+- **Q022（合同 SK-0001 还欠多少钱）**：已修为拒绝。真值应是 AR 快照 60000 HKD（发票 INV0001，`receivables` as_of 2025-12-31），但 pack 没有认证「按合同应收」指标。修复前：固定顺序靠 `合同额` bigram 模糊命中 `signed_contract_amount` 聚合冒充；模型模式提交 `current_contract_version_amount` 对不上问句后退化点查整行（签约额 80000）。修复后两条路径都 `refused insufficient_evidence`。真正答出需要认证 AR-by-contract 指标（E 类 pack 缺口）。
+- **Q031（比较华南和香港的买方签约额）**：已修。模型只提交 `in_values=['香港']` 时，`planner._merged_model_in_values` 会并用词法从问句抽出的取值，「华南」不再静默丢失；`contract_party.city` 没有「华南」，触发 `unknown_value` 澄清（选项 香港/上海/深圳/北京/新加坡）。
+- **Q011（PTY-001 对应哪个客户）**：已修。模型跳过 `submit_semantic_query` 直接 `execute_plan` 时，Agent 追加 `{accepted: False, reason: 'no compiled plan; call submit_semantic_query first'}` 观察并继续循环（有界于 `max_steps`），不再以 `no_compiled_plan` 裸拒绝。
+- **Q037（订单 O0007 净销售额）**：已修为执行。根因同 Q014：`order_id` 无绑定导致 linker 在 `orders.order_id` 与 `refunds.order_id` 双命中，`_entity_filters` 强制 orders→refunds JOIN 触发 `fanout_risk` 误拒。绑定后单命中，composite subtract 两侧都按 `order_id='O0007'` 过滤执行。**口径注意**：认证 `net_sales` = 已付款（状态 IN PAID/SHIPPED）− 已批退款，O0007 是 CANCELLED，被减项为空按 0 计，系统答 −2318.13 CNY；benchmark gold 文本「Order header total minus approved refunds」= 9272.52，对应指标 `net_sales_by_order` 未认证。两者是业务定义冲突（已取消订单算不算总销售额），按规则不砍认证过滤去凑 gold，待主管裁定是否新增认证指标。
+
+### 2026-12-09 A 类修复记录
+
+改动（全部通过配置/pack/通用机制，无写死单号、城市名或问答句式）：
+
+1. `models/shared/identifier/order_id.yaml`、`invoice_id.yaml` 补 `table`/`column` 绑定（与 SK/PTY/C 模式及 `ontology_profile._identifier` 生成约定一致）；`testdata/fixture/legacy/semantic_model.json` 同步镜像（`test_pack_covers_every_json_object` 的 JSON⊆pack 不变量）。
+2. `plan/planner.py` `_build`：词法槽位的指标只有 ngram 模糊证据（`_best_alias_hit` 为 None）且问句点到已解析实体时，`insufficient_evidence` 不聚合。泛问句的 ngram 召回（`slot_filling.min_metric_ngram_overlap` 机制）不受影响；行样本分支在此之前已返回。
+3. `plan/planner.py` `_model_metric_ids` 返回 `(ids, dropped)`：模型提交的已知指标别名不在问句且词法无命中时记 `dropped`；`_build` 在点查前挡下（落实 Phase 15「对不上就不执行」）。
+4. `plan/planner.py` `_merged_model_in_values`：模型 in_values 与词法抽取（同一指标/维 id）合并，模型漏掉的问句取值不再静默丢失。
+5. `agent/agent.py` `_run_model`：无已编译计划时 `execute_plan` 不查库，追加 not-accepted 观察并继续（沿用 already-called 模式，有界于 `agent.max_steps`）。
+
+矩阵变更（`tests/test_phase6.py.EXPECTED_BUCKET`）：Q022 execute→refuse、Q037 refuse→execute。Q013/Q039 曾短暂翻成 refuse，最终保留 execute（泛问句 ngram 召回不动；它们的 gold 是澄清，属 B/C 类 deferred）。
+
+回归测试（新增 7 个，`tests/test_planner.py` 6 + `tests/test_phase15.py` 1）：Q022 词法拒绝、Q022 模型提交拒绝（flag-guard）、Q037 composite 双侧过滤+认证口径值、Q014 点查、O0001 从客户维剔除、Q031 模型漏值触发 `unknown_value` 澄清、无编译计划 `execute_plan` 改道后恢复执行。
+
+验证：`python -m pytest` → **284 passed**（基线 277 + 新增 7）。残留：模型模式 Q022 若模型什么都不提交（无 metric_id），仍可能点查整行冒充；需要「实体题必须带认证指标证据」的更严策略，随 B 类一起评估。B–F 类已于同日修复（见下方各修复记录）。
+
+### 2026-12-09 B 类修复记录
+
+改动（全部通过配置/pack/通用机制，无写死单号、城市名或问答句式）：
+
+1. **ngram 撞名不算口径证据**（`planner._clarification_satisfied` 加 `question` 参数）：metric 澄清的「槽位已唯一命中」分支，额外要求该指标有别名级证据（`_metric_alias_in_question`，exact/subsequence）；只有 bigram 撞名（如「销售额」撞 `净销售额`）不再视为已澄清。Q013「各地区销售额」、Q039「转化率」由此走向澄清。精确别名命中的既有流（香港题等）不受影响。
+2. **definition 分支回退到 preflight 澄清**：`definition_phrases` 命中且 `_metric_guidance` 不够两个指标时，若 preflight 已挂 metric 口径澄清（pack case），返回 `clarify` 并挂 `session.pending_clarification`；都没有才 `unresolved_definition`。Q007 由裸拒绝变澄清。
+3. **Q039 转化率 case（pack 数据）**：新增 `models/shared/constraint/conversion_rate.yaml`（`term: 转化率`，候选 `quoted_amount`/`signed_contract_amount`，`clarification_question` 写明分母/队列窗口/报价→合同映射未建模），legacy JSON 镜像同步。定义缺口作为 pack 数据陈述，不在代码里编规则。
+4. **explore 分支透出指标澄清**：`explore_phrases` 命中时若 preflight 挂着 metric 澄清，返回 `clarify`（选项带 `option_labels`，每项含 `model` 说明口径在哪张表）；无 case 的探索问句维持 `catalog_only`。Q029 由裸拒绝变澄清，恢复后仍回到 `catalog_only`，有界。
+5. **指标 description（pack 数据）**：`signed_contract_amount`/`quoted_amount` 的 YAML 与 JSON 镜像补 `description`；`ambiguity.AmbiguityDetector` 与 `planner._metric_guidance` 的 `option_labels` 统一带 `label`/`model`/`description`。Q017 的指标二选一现在解释「报价≠签约」。
+6. **dimension_value 澄清（新通用机制，Q012）**：
+   - pack：`contact_city.yaml` 别名加「联系人」（用户已点名角色，`_one_explicit_role` 认可，角色澄清不再误开火）并声明 `label_column: full_name`（该维的取值标签列）；JSON 镜像同步。
+   - 触发（`planner._dimension_value_clarification`）：`_build` 兜底 `insufficient_evidence` 时，无指标、无已解析实体、槽位恰好 1 个带 `label_column` 的维 → 用 `executor.lookup_values` 只读采样标签列取值作选项，按 `config.clarification.value_question` 模板问「请说明具体是哪一个{label}」。样本 <2 或列读不到则不澄清、维持拒绝；缺模板抛 `ValueError`（fail clearly）。
+   - 恢复执行（`_build` 尾部分支）：`session.resolved_choices["dimension_value"]` 有值且槽位仍恰好 1 个 label 维 → `_dimension_value_plan` 出 `row_sample` 计划（维表 + label 列等值过滤，limit 取 `row_sample_limit`），返回该条记录（含城市等属性）。取值澄清一次性消费，用完即从 `resolved_choices` 清除，不带进同会话下一题。Q012 流：clarify「请说明具体是哪一个联系人。」（选项 联系人001…）→ 答「联系人001」→ 执行返回 CT0000 行（香港）。
+   - 防误触发：有指标、有实体、多个 label 维、或未声明 `label_column`（如 buyer_city/seller_city）都不开火（有回归测试）。
+7. **澄清模板中文化（配置）**：`config/default.json` 的 `clarification.role_question`/`metric_question` 改中文模板，新增 `value_question`。模板文本是配置策略，不在代码里。
+8. **ambiguity.py 修两处**：term 型角色 case 的 `_clarification_text` 调用改传 `value=matched_term`（修 `{value}` 模板的 KeyError 隐患，同时保留 `term=` 供 `{term}` 模板）；metric 澄清统一补 `option_labels`。
+
+矩阵变更（`tests/test_phase6.py.EXPECTED_BUCKET`）：Q007 refuse→clarify、Q013 execute→clarify、Q029 refuse→clarify、Q039 execute→clarify；Q012/Q017 保持 clarify（内容已修正）。
+
+回归测试（新增 6 个，`tests/test_planner.py`）：Q007 definition→case 澄清且选项带 description、无 case 定义题仍 `unresolved_definition`、Q013 ngram 不满足澄清+恢复「净销售额」执行（composite subtract）、Q039 定义缺口文案且不执行、Q012 dimension_value 澄清（中文、选项含联系人001）+恢复执行返回香港行+取值一次性消费、无 `label_column` 的维不触发取值澄清。另更新：`test_planner.py` 探索/定义分支断言、`test_phase15.py` explore 测试换无 case 问句保持 `catalog_only` 覆盖。
+
+另修一个测试基建缺陷：`test_architecture_hygiene.py::test_no_metric_filter_deletion_in_git_diff` 的 `git diff` 子进程按 Windows cp1252 解码，pack 里出现中文（本次 description）即读崩；改为显式 `encoding="utf-8", errors="replace"`。
+
+验证：`python -m pytest` → **293 passed**（基线 287 + 新增 6）。C–F 类已于同日修复（见下方「C–F 类修复记录」）。
+
+### 2026-12-09 live 复核补丁（top_n 改错恢复 + 提示词取值约束）
+
+用户复核第三轮 live 后发现 Q005/Q006 新增 `refused "top_n must be a positive integer"`：模型给「最新/最高」题提交了非法 `top_n`，`_prepare_submit` 的 `ValueError` 直接终止整轮，工具轨迹只剩 `discover_schema`。修复：
+
+1. **字段形状错误可改错，越权键仍终止**（`agent/agent.py` + `plan/semantic.py`）：`submit_semantic_query` 分支先查 `forbidden_keys`（新导出的公开 helper，与 `from_json` 同一集合）——`joins`/`sql`/`field_id` 等禁止键是模型在写物理路径，照旧终止拒绝（语义与既有测试不变）；其余 `ValueError`（`top_n` 非正整数这类格式问题）记 `{accepted: False, reason}` 观察并 `continue`，模型可改错重交，循环有界于 `max_steps`，不查库。`_prepare_submit` 不再内部吞 `ValueError`。
+2. **提示词补约束（`config/default.json` 的 `model.tool_prompt`）**：`top_n` 必须是正整数（不要 0/负数/文字）；`entity_values`、`in_values` 只能填数据库真实取值，严禁「每个」「各」「订单明细」这类问句措辞，没有就不填。提示词文本是配置策略，测试断言了关键句在场。
+
+回归测试（`tests/test_phase15.py` 新增 2 个）：非法 `top_n` 第一次记 not-accepted、第二次重交合法请求后执行成功；反复提交非法 `top_n` 在 `max_steps` 耗尽时 `refused max_steps` 且不查库。`run_sql`/`joins` 越权键的既有终止测试保持绿。
+
+验证：`python -m pytest` → **306 passed**（304 + 2）。真模型冒烟（不动 artifact）：Q005 执行返回当前版本金额 86,400（客户001），Q006 执行返回三币种各行（HKD 客户007 / USD 客户006 / CNY 客户002），本轮模型提交未触发 not-accepted。40 题 artifact 未随本补丁重跑（模型波动下逐题表现以重跑为准；机制由假模型测试 pin 住）。
+
+### 2026-12-09 live 复核补丁第二轮（system_mismatch 改错恢复 + unknown_value 喂回模型一次 + 提示词多指标纪律）
+
+用户重跑 40 题 live（31/40 符合）后复核，残留波动按序落地三项，全部走通用机制/配置，无写死题号或措辞：
+
+1. **system_mismatch 可改错恢复（Q038 三次复发根因）**（`agent/agent.py`）：模型选错系统被拒后此前直接终止整轮（工具轨迹停在第一次 submit）。现 `submit_semantic_query` 分支对「原因全部是 system_mismatch」的拒绝，清掉会话请求里的 `system_id` 并 `continue`，模型可改选系统重交（AGENTS.md 明文允许 Agent 自主改系统选择），有界于 `max_steps`，不查库。两个新 helper：`_all_reasons(reason, expected)` 按逗号拼接逐段匹配——混入 `fanout_risk` 等其他原因的拒绝**不**放行；`_clear_request_fields(*fields)` 显式清字段（overlay 语义下省略字段会保留旧值，values 类清为 `[]`、`system_id` 清为 `None`）。执意重交坏系统 20 次 → `refused max_steps`，不查库。
+2. **提示词补两句（`config/default.json` 的 `model.tool_prompt`）**：问句有两个指标时每个指标各提交一次 `submit_semantic_query`、都接受后再 `execute_plan`；被拒时读 `observation.reason` 改正再交，不要用相同参数重复调用，也不要中途再调用 `route`。测试断言关键句在场。
+3. **unknown_value 澄清先喂回模型改错一次（Q015/Q031 类波动）**（`agent/agent.py` `_retry_model_clarification`）：收尾要 `ask_user` 且 pending 是 `unknown_value`、会话请求确实带 `in_values`/`entity_values` 时，先清掉这两个字段和 `pending_clarification`（不清的话模型重交会被当成用户在回答澄清）、置一次性标志后 `continue`——把「这些取值不存在」的事实喂回模型让它改错；重交后词法闸仍抽到坏取值，才正常面向用户澄清。每轮只喂回一次（标志在 `__init__`/`run` 重置），第二次澄清面向用户，有界。
+   - **连带修复（词法假阳性）**：`slots._in_values` 在**恰好 1 个维**的上下文里，`value_connectors` 的「和」命中「总和」触发连接词门，把「每个」抽成取值（Q015「每个客户的订单金额总和」因此必澄清）。`config.slot_filling.strip_tokens` 末尾加 `"每个"`（该表仅服务 `_in_values`，爆炸半径受限）；固定顺序路径不受影响（多客户维时 `len(role_dims)!=1` 本就返回空）。有 config 驱动对照测试：剥掉该配置同一请求从 execute 退回 clarify。
+   - **连带修复（`_finish` 执行观察污染）**：reversed 扫 `execute_plan` 步骤找 execution 时，此前不区分 accepted/not-accepted——改错循环里一次 not-accepted 的 `execute_plan`（没查库）会被当成 execution，触发 `execution is None` 断言失败。现要求步骤观察带 `ok` 才算执行。
+
+回归测试（新增 5 个 + 更新 1 个，`tests/test_phase15.py` 4 增 1 改、`tests/test_planner.py` 1 增）：错选系统被拒→清 `system_id`→重交正确系统→execute；20 次坏提交有界 `refused max_steps` 不查库；Q015 模型塞「每个」→澄清喂回→重交干净请求→execute（维 id `order_customer`）；Q031「华南」喂回后重交词法仍抽出→面向用户 clarify 且 submit 恰好 2 次；`strip_tokens` 加「每个」是 config 驱动（剥掉即退回 clarify）。更新 `test_system_mismatch_does_not_query`：改错恢复设计下模型可以调 `execute_plan`（拿不到计划不查库），断言改为 `execution is None` + submit 观察含 system_mismatch + 无带 `ok` 的 `execute_plan`。
+
+验证：`python -m pytest` → **311 passed**（306 + 5）。真模型冒烟 4 题（临时脚本跑后即删，不动 artifact）：Q038「合同金额和已回款金额哪个更高」execute——第一次 submit 错选系统被拒、清后重交成功，两指标各提交一次（提示词纪律生效），comparison 分币种三方均为 cash_collected 胜，parts=2 结构完整；Q015 execute 返回 20 行（截断至 `max_result_rows`）；Q031 仍 clarify「华南不在买方城市取值里」（正确行为，词法抽取的真实坏值，submit 2 次证明喂回走过）；Q014 残留模型波动——喂回后模型仍把「订单、商品明细、订单总额」塞进 `entity_values`，转面向用户澄清（机制有界，5 步内终止不查库，非逻辑回归）。40 题 artifact 未随本轮重跑。
+
+**B. 该澄清/解释却裸拒绝（响应类型错）——2026-12-09 已修，证据见上方「B 类修复记录」**
+
+- **Q007**（合同金额+条款金额）：已修为 clarify。原 `refused unresolved_definition`；现 definition 分支回退到 preflight 的「合同金额」口径澄清（签约/版本/报价三选项，带 description）。
+- **Q039**（报价转合同转化率）：已修为 clarify。新增转化率 pack case，直接陈述分母/队列窗口/映射未建模；配合 ngram 护栏，不再拿 `signed_contract_amount` 聚合冒充。
+- **Q029**（合同金额在哪些表有）：已修为 clarify。explore 分支透出指标口径澄清，选项带 `model`（签约额在 `contracts.contract_header`、版本额在 `contracts.contract_version`、报价在 `sales.quotes`），即 gold 要的候选清单形式。
+- **Q017**（报价金额就是合同金额吗）：固定顺序模式维持 clarify（矩阵 pinning），指标二选一选项现带 description（报价≠签约的 caveat 落在选项描述里）。live 实测的 `refused model_output_rejected`+挂澄清是 C 类决策标签问题，未随 B 修。
+- **Q012**（客户 1 的联系人在哪个城市）：已修。「联系人」别名让角色澄清不再误开火；新增 dimension_value 澄清问「请说明具体是哪一个联系人。」（选项来自 `crm.contacts.full_name` 只读采样），回答后执行返回该联系人行。澄清模板已中文化。
+
+**C. 决策标签自相矛盾——2026-12-09 已修，证据见下方「C–F 类修复记录」**
+
+- **Q013 / Q040**：`decision: refused` + `reason: model_output_rejected`，但同时挂着 `pending_clarification`（指标口径选项，内容正确）。已产生澄清时 decision 应为 `clarify`。
+
+**D. 方法学——2026-12-09 已修（分币种各出一名），证据见下方「C–F 类修复记录」**
+
+- **Q006**（哪个客户签约额最高）：数值本身对（PTY-007 HKD 467,063.46，且映射成 canonical「客户007」），但 SQL 无 ORDER BY，top-1 由后处理按原始数值跨币种挑选（PTY-006 USD 452,441.20 折算后更高）。跨币种排名应走 FX 澄清（同 Q024）或分币种各给一名。
+
+**E. 安全拒绝但低于 gold（pack 缺口，不算逻辑错误）——2026-12-09 已修，证据见下方「C–F 类修复记录」**
+
+- **Q008 / Q030**：`count_metric_required`。`signed_contract_count` 内嵌 SIGNED 过滤，数不了其他状态；pack 缺通用 `contract_count_by_status`。附注：夹具头表状态只有 DRAFT/EXPIRED/SIGNED/TERMINATED，没有「审批中」，gold 与数据也有错位。
+- **Q020**（每张发票已收多少）：`insufficient_evidence`，缺发票粒度回款的认证指标/边。
+- **Q036**（PTY-001-OLD）：检测正确（映射 2023-12-31 过期），但 gold 要 `answer_with_caveat`（告知历史属 C001、现已过期），不是单纯 `mapping_expired` 拒绝。
+
+**F. 导出层（答案可能对，记录不全）——2026-12-09 已修并重跑 40 题，证据见下方「C–F 类修复记录」**
+
+- `out/run_live.py` 不导出 `parts` / `comparison` / `truncated`：Q019/Q032/Q038 走多请求比较路径（`agent.py` 该路径 `rows` 固定为空、`row_count` 为各 part 之和），JSON 里 `sql: null, rows: []` 看着像坏了，实际 row_count 6/2/6 与真值一致；Q015/Q023 的 30 行被 `agent.max_result_rows=20` 截断，JSON 里丢了 `truncated` 标志。要核对这三题的真实数字，先把这些字段加进导出。
+
+### 2026-12-09 C–F 类修复记录
+
+改动（全部通过配置/pack/通用机制，无写死单号、城市名、币种或问答句式）：
+
+1. **C（决策标签）**：`agent/agent.py` `_finish`：执行收尾时若 `decision == "refused"` 且会话挂着 `pending_clarification`，改判 `clarify`、reason 用澄清问句。已产生澄清的轮次不再报自相矛盾的 `refused model_output_rejected`。live 重跑 Q013/Q040 均为 `clarify`（口径选项不变）。
+2. **D（跨币种 top-N）**：`plan/executor.py` `_apply_mapping` 的 top_n 改走 `_top_n_per_currency`：映射合并后的行带 `currency` 列时，按币种分组各取 top_n（行已按指标降序，保序过滤）；无币种列维持全局切片。SQL 仍无 ORDER BY、不跨币种比原始数值。Q006 现返回 3 行（HKD 客户007 467,063.46 / USD 客户006 452,441.20 / CNY 客户002 393,952.16，已对库核实）。残留口径问题：分币种第一名不等于「折算后最高」，跨币种统一排名仍需 FX 政策（同 Q024 澄清路径），未在本轮定义。
+3. **E1（计数口径缺口）**：
+   - pack：新增 `models/contracts/metric/contract_count.yaml`（`count`、无内嵌过滤、grain 合同，别名 合同数量/合同份数，description 写明不过滤状态），legacy JSON 镜像同步。
+   - `planner._count_substitute`：计数问句撞上非计数指标时，同模型同 grain 的已认证 `count`/`count_distinct` 才可顶替；别名证据唯一者先，否则取无内嵌过滤的唯一者，都没有仍 `count_metric_required`。`count_substituted` 标志豁免 A 类 ngram 护栏（计数问法+同模型同粒度+认证计数指标本身就是证据）。
+   - 模型侧对应豁免：`_model_metric_ids` 对模型提交的 count 指标，问句命中 `count_phrases` 时不再因别名缺失丢下（live 里模型经 `discover_schema` 找对 `contract_count` 曾被误丢）。
+   - **模型路径信号闸缺口（live 第二轮实测暴露）**：`_slots_from_request` 此前不带词法 `unmatched_constraints`，模型把「正在审批」塞进 `entity_values` 时绕过了审批信号闸，执行出 contract_id='正在审批' 的 0 行假答案。已修：模型槽位合并词法 `extracted/unmatched_constraints`（与 `_proposal` 的合并语义一致），配置信号对模型路径同样拒绝，有回归测试。
+   - Q008「有多少份合同正在审批？」：`config.slot_filling.unsupported_constraint_signals` 增 `{"id": "approval_status_unmodeled", "phrases": ["审批"]}`，命中即 `unmatched_constraint:approval_status_unmodeled` 拒绝并说明——夹具状态只有 DRAFT/EXPIRED/SIGNED/TERMINATED，「审批」未建模，不许静默数全部合同（对照测试证明剥掉信号就会退化成数全部，信号防的正是这个）。gold 与数据错位维持记录。
+   - Q030「C001 有多少份合同？」执行 `contract_count`（无 SIGNED 过滤），得 2。
+4. **Q030 规范实体过滤（新通用机制）**：C001 解析在 `crm.customers`（canonical 主表），从合同事实表走图不可达。`_entity_filters` 在 `_append_path` 失败且该表是某 canonical 实体的 `canonical_key` 主表时，改向上返回 `canonical_filter`（不静默丢过滤）；`_aggregate_plan` 把它挂到 `entity_mapping`：已有映射维直接用；没有映射维时，事实表上**恰好一条** `maps_to_entity` 同 id 的列才允许自动选（多于一条即角色歧义照拒），并把该源 id 维补进分组——executor `_apply_mapping` 在 canonical 合并（多源 id 计数求并）后按 `canonical_filter` 等值过滤（比较发生在 relabel 之前）。映射挂不上、实体 id 不匹配均 `dimension_not_reachable`，不查库。直接可达或图可达的实体过滤路径不变（Q004/Q005/Q037 回归覆盖）。
+5. **E2（发票粒度回款）**：pack 新增 `models/finance/dimension/invoice.yaml`（别名 发票，`finance.payment_allocations.invoice_id`）；`cash_collected` 增别名「已收」（「已收金额」不是「已收了多少钱」的子串，词法证据必须精确）；JSON 镜像三处同步。Q020「每张发票已收了多少钱？」执行，40 行与逐库真值一致（JOIN payments 为 many_to_one，无扇出）。
+6. **paired 路径扇出回归（E2 副作用修复）**：`_paired_metrics` 两份独立合计不再带入名词维（时间/快照维保留；「X 和 Y 分别是多少」的取值段是指标名词不是分组依据）。否则「发票总额和到账金额分别是多少？」会把 invoice 维塞进对侧模型触发 `invoiced_amount:fanout_risk`（Q019 回归，已随修随绿）。
+7. **E3（过期映射带 caveat 回答）**：`config.planner.expired_mapping_caveat` 新增模板（映射过期日期、历史归属、不做现属判断）；planner 的 `mapping_expired` 分支有模板时改 `answer_with_caveat`、execution 保留（含 `expired` 块），无模板回退原拒绝（fail clearly）；`agent._after_execute` 同步该分支。Q036 现为 `answer_with_caveat`，说明「2023-12-31 过期、历史归属 C001、不做现属判断」。
+8. **F（导出层）**：`out/run_live.py` 记录增 `truncated`/`truncated_to`/`parts`/`comparison`/`detail`/`issues`/`expired` 字段。
+
+矩阵变更（`tests/test_phase6.py.EXPECTED_BUCKET`）：Q020 refuse→execute、Q030 refuse→execute、Q036 refuse→answer_with_caveat。
+
+回归测试（新增 10 个）：`tests/test_planner.py` 8——跨币种 top-N 分币种真值（HKD/USD/CNY 三行）、Q030 计数执行（contract_count、无 SIGNED 过滤、计数=2）、计数顶替 pack 驱动（剥 contract_count 仍 `count_metric_required`）、审批信号 config 驱动（含剥信号对照）、Q020 逐行真值（40 行、INV0001/INV0040、many_to_one）、Q036 caveat（decision、expired 块、文案含日期与 C001）、模型提交 count 指标免于误丢+非计数指标仍丢（2 个）、模型路径不绕过审批信号闸；`tests/test_phase15.py` 2——`_finish` 白盒（refused+pending→clarify）、Q036 经 Agent 的 caveat。另更新：`test_phase5.py` Q006 断言改 3 行分币种；`test_planner.py` count/explore 测试的 Q008 断言改信号拒绝、expired 段改 `answer_with_caveat`。
+
+验证：`python -m pytest` → **304 passed**（基线 293 + 新增 10 + 更新 1），`tests/test_architecture_hygiene.py` 全绿。live 重跑 40 题三轮（`out/live-questions.json` 为第三轮）：Q006 三行分币种（HKD 客户007 467,063.46 / USD 客户006 452,441.20 / CNY 客户002 393,952.16）、Q008 模型路径也 `unmatched_constraint:approval_status_unmodeled`、Q013/Q040 clarify、Q020 执行 40 行、Q030 执行计数 2（带客户标签）、Q019 parts 导出、Q023 `truncated: true, truncated_to: 20`。**live 模型波动（非逻辑回归，固定顺序套件 304 绿 pin 住逻辑）**：Q036 固定顺序是 `answer_with_caveat`（测试 pin），live 里模型把 `PTY-001-OLD` 塞进取值槽位走了 `unknown_value` 澄清，安全但答非所问；Q014/Q015 模型同样把「订单、商品明细」「每个」等措辞塞进取值槽位触发澄清；Q032/Q038 在不同轮里出现模型停步或 `system_id` 选错（`system_mismatch` 安全拒绝）。这些是模型提示词/选词余量，规划器侧均已按不静默、不冒充处理。
 
 ## 决策
 
 - 接库是为了少写，不是多写一份清单。人可以审，但不能被要求把几百张表的列敲进 `catalog.json`，也不能从零写每一条指标、歧义和编号。SQLite 已经从 `sqlite_master` 生成目录，`profile` 按抽样起草这三类 YAML。`status: candidate` 的指标不能聚合。Phase 16 的 MySQL 用同一条 `catalog` 命令读 `information_schema`，不另做一套手工目录。表注释和列注释到那时再抽成别名。
-- 问数信号不靠把口语量词越加越长。配置里的量词仍在。实体显示名、指标和维的别名也算。包里任意编号正则命中（含 `candidate`）直接 `data_query`，置信度是 `routing.confidence.identifier`。写操作仍先拒绝。对不上这些的句子仍是 `needs_classification`，等 Phase 15 的在线模型分类，不在规则里猜。
+- 问数信号不靠把口语量词越加越长。配置里的量词仍在。实体显示名、指标和维的别名也算。包里任意编号正则命中（含 `candidate`）直接 `data_query`，置信度是 `routing.confidence.identifier`。写操作仍先拒绝。对不上这些的句子仍是 `needs_classification`。模型打开后也先看这条路由：它不能把未识别的口语改判成问数，也不能在同一轮里既澄清又执行。
 - 主管要的是语义平台出计划 + 厚 Agent 取数，不是「四种 SQL 形状封顶」。Phase 1–7 的校验、检索、pack 加载留下；Phase 8 把规划升为 `submit_semantic_query` 工具；Phase 9 已换成对象图计划生成。
 - 模型提交语义请求，不提交 SQL、SPL、JOIN 列表、物理列名。计划生成器可以输出带方言的可执行 SQL；那不是「模型写 SQL」。
 - 扇出、未认证口径、角色不清：澄清或拒绝。Agent 重试只改语义请求里的过滤/指标/系统选择，不换未认证边。
+- 求和、平均、计数仍只走认证指标和扇出检查。单表看明细是计划生成器的另一种模式：一张目录里的表、不 JOIN、不聚合，行数上限放在配置里。模型不写这条 SQL。「最近」只在该表恰好有一个 `time_role` 维时排序；否则不编排序。列权限到 Phase 18 再裁。没找到口径时不执行这个口径；若检索已经命中别的认证指标，拒绝或澄清要带上这些指标 id，用户选定后按澄清恢复。选项来自本体，不由模型现编。
 - 新问法：先看对象图能否声明；再给计划生成器加算子并回归；复杂分析拆成多步认证查询。不以 BIRD 金 SQL 为成功标准。
 - 第一种新引擎写 Connector；同引擎第二个库只加包和连接配置。跨引擎不在单条 SQL 里 JOIN。
 - `rms` 来自旧招聘工作，`bird-mini-dev` 来自 BIRD；都要转成 pack 后才进本仓库的模型目录。大脑仍是确定性顺序时不做这场共存大考，等在线模型能选工具之后再测。Phase 11 只把现有 SQLite 收成 Connector。
 - 可变词表和阈值在 pack 或 `config/default.json`。配置/pack 变更必须有测试。
 - 排序分是证据不是置信度。不编造数字。
-- 明文 API key 不进 Git。`config/default.json` 只写环境变量名；本机 key 放不入库的 `config/local.json` 或环境变量。
+- 明文 API key、网关地址和模型名不进 Git。`config/default.json` 的 `model` 只写环境变量名、协议 `openai`（OpenAI 兼容的 `chat/completions`，不是供应商）和超时、token 上限。提示词、超时和 token 的上下界、行样本上限、抽样问句都在 `config/default.json`，不写在 Python 里。每人把 `.env.example` 复制为 `.env`，三件套用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。环境变量优先；没设时用配置里的 `model.base_url`、`model.api_key`、`model.name`。`config/local.json` 在启动时盖住 `config/default.json` 的同名项，并且不入库。开关仍是 `DATA_AGENT_MODEL_ENABLED`。命令行读取当前目录的 `.env`，不覆盖已有环境变量。pytest 不读 `.env`。
 - 澄清会话进 SQLite 并带 TTL，不用进程内内存表应付多 worker。
 - 审计是 JSONL：提问人、时间、语义请求、计划编号、行数、列名。不记 key、连接串、结果明细。明细只出现在当次响应里。
 
 ## 下一步
 
-Phase 14 已完成。下面从 Phase 15 起。未点名的阶段不要提前开工。同比、环比、窗口仍是计划生成器的缺口，不插进这些步骤。每阶段做完：测试、README 里受影响的命令、本文件的证据和限制；然后停，等用户说「执行 / 继续」再做下一阶段。
+Phase 15 已完成。下面从 Phase 16 起。未点名的阶段不要提前开工。同比、环比、窗口仍是计划生成器的缺口，不插进这些步骤。每阶段做完：测试、README 里受影响的命令、本文件的证据和限制；然后停，等用户说「执行 / 继续」再做下一阶段。
 
 每一阶段共同规则：
 
@@ -457,12 +601,12 @@ python -m enterprise_data_agent.cli validate --pack models --catalog <catalog.js
 
 **配置（`config/default.json` 的 `model`）。** 缺字段要启动失败，数值要有上界。
 
-- `enabled`：默认 `false`。false 时走今天的固定工具顺序，现有测试不访问网络。
-- `provider`：先只做 OpenAI 兼容的 `chat/completions`。
-- `base_url`、`name`、`timeout_seconds`、`max_tokens`。
-- `api_key_env`：只写环境变量名，默认名 `DATA_AGENT_API_KEY`。值从环境变量读。`config/local.json` 可以在本机把 `enabled` 设为 true，也可以只给开发用，但 key 本身仍只放环境变量，不写进这个文件。
+- `enabled`：默认 `false`。false 时走固定工具顺序，现有测试不访问网络。`.env` 里的 `DATA_AGENT_MODEL_ENABLED` 可以覆盖它，这样换人测试不必改 JSON。
+- `provider`：`openai` 只表示 OpenAI 兼容的 `chat/completions`。它不是供应商，也不决定模型名。
+- 地址、模型 id、密钥只写环境变量名：`base_url_env`、`model_env`、`api_key_env`。值在 `.env`，不进 Git，也不写进 `config/local.json`。
+- `timeout_seconds`、`max_tokens` 是默认值和上界。同名环境变量可以覆盖，仍受同一上界约束。
 
-`enabled` 为 true 且环境变量里没有 key：本轮直接失败，原因 `model_api_key_missing`。不要悄悄退回词法路径，免得本机以为模型在答题。
+`enabled` 为 true 时，缺地址、模型名或密钥分别是 `model_base_url_missing`、`model_name_missing`、`model_api_key_missing`。不要悄悄退回词法路径，也不要在代码里放一家供应商的默认地址。
 
 **模型允许做的两件事。**
 
@@ -486,7 +630,11 @@ python -m enterprise_data_agent.cli validate --pack models --catalog <catalog.js
 
 **CI。** 默认 `enabled: false`，假模型测试进普通 pytest。另加 `.github/workflows/model.yml`，只在手动 `workflow_dispatch` 时跑，不作为 PR 必须通过的检查。它使用仓库密钥里的环境变量，不把 key 写进日志。
 
-**本阶段不做。** 不接 MySQL，不导入 `rms` / BIRD，不把 `search_systems` 的结果在模型不知情时写进规划器。同比 / 环比 / 窗口不加。
+**看明细。** 计划生成器增加单表行样本：事实表必须在目录里，不走 JOIN，不算 `SUM` / `AVG` / `COUNT`。行数上限是 `config.query_plan` 里的正整数，并有上界。问句里的「最近」只有在该表恰好一个 `time_role` 维时才按它排序；没有就不排。模型不能提交 SQL 或物理列来打开这个模式。候选边仍然不能拿来连接。Phase 18 的禁列规则以后同样作用在这些返回列上；本阶段夹具没有列策略。
+
+**拒绝时的引导。** 问句对不上已有口径时仍然不执行该口径。检索已经命中的认证指标放进结构化选项（id 加显示名）。`enabled` 为 false 时用固定问句模板；为 true 时模型只润色这句问话，不能增删选项，也不能把没检索到的名字说成已经有了。用户选定一项后，走现有澄清恢复，下一轮才按该指标规划。一个选项都没有时，仍是现在的 `insufficient_evidence`，不编一句「可以查签约金额」。
+
+**本阶段不做。** 不接 MySQL，不导入 `rms` / BIRD，不把 `search_systems` 的结果在模型不知情时写进规划器。同比 / 环比 / 窗口不加。不在本阶段做可点击的页面；选项在 JSON 里，页面留到 Phase 17。
 
 **完成标准。**
 
@@ -494,10 +642,16 @@ python -m enterprise_data_agent.cli validate --pack models --catalog <catalog.js
 - 假模型：给出合法的 `signed_contract_amount` 请求则执行；给出 `run_sql`、`joins` 或未知指标则不执行；`system_id` 与指标所属系统不符则 `system_mismatch`。
 - 假模型第一轮提交了指标和时间并触发香港澄清；第二轮只恢复「买方」、不再提交这些字段。执行计划里仍有原来的指标和时间。第二轮若改传一个对不上的 `system_id`，结果是 `system_mismatch`，不查库。
 - 全套测试不需要 API key，不访问外网。本文件写明假模型覆盖了哪些边界。
+- 单表行样本：目录里的一张表、配置里的行数上限、无 JOIN、无聚合，可以执行。「最近」在没有唯一 `time_role` 时不排序。求和问句在指标仍是 `candidate` 或根本没有时，不改走这条样本。
+- 引导：检索命中两个认证指标而问句对不上时，返回澄清且 `execution` 为空，选项就是这两个 id。用户选定其中一个后才执行。检索为空时没有选项，也不出现凭空编出的指标名。假模型多说一个不在选项里的名字时，该名字不进入下一轮计划。
+
+**已完成（2026-12-09）。** `python -m pytest` → **259 passed**。命令行启动时读取当前目录的 `.env`（模板是 `.env.example`），不覆盖已经存在的环境变量。假模型覆盖：合法 `signed_contract_amount` 会执行；`run_sql`、`joins`、未知指标不执行；`system_id` 为 `sales` 时 `system_mismatch`；未知系统 id 为 `unknown_system`；`你好` 即使要求 `execute_plan` 也不查库；空输出是 `model_output_rejected`。香港第一轮提交指标和 `month` 后澄清，同一轮不执行；第二轮只答「买方」时计划仍有该指标并执行。问句里没有粒度词时不按 month 分组。另一次只提交「买方」且 `system_id=sales` 时不执行。`enabled` 为 true 且缺地址、模型名或密钥时，原因分别是 `model_base_url_missing`、`model_name_missing`、`model_api_key_missing`，步骤为空。环境变量里的地址和模型名会进入客户端，JSON 里没有供应商地址。行样本：`列出 invoices 多少` 为 `row_sample`，行数是 `row_sample_limit`，SQL 无 JOIN、无 SUM/AVG/COUNT。`列出最近的 orders 金额` 不排序；`列出最近的 invoices 多少` 按 `issued_at` 降序。精确别名模式下「去年签署的合同总金额是多少？」仍是 `insufficient_evidence`。`列出草稿金额` 在指标为 `candidate` 时是 `metric_not_certified`。引导：`签约金额和报价金额` 的选项就是这两个 id，`execution` 为空；选定 `signed_contract_amount` 后才执行。`金额合计` 没有选项，原因里没有「签约金额」。假模型把问句润色成含「虚构指标」时，该名字不进选项，也不进下一轮计划。Q017 从 refuse 改为 clarify。`.github/workflows/model.yml` 只有 `workflow_dispatch`，确认密钥存在时不打印它。没有用真实接口跑过问答。
+
+模型提交的 `dimension_ids`、`in_values`、`entity_values` 可以是单个字符串；比较条件不是对象或缺 `op` 时丢掉该项，问句里的「大于」仍由 `comparison_patterns` 补上。带 `field_id` 的比较条件继续拒绝。模型调用 `ask_user` 且不带 `answer` 时记一条未接受的观察并继续，不把整轮收成 `ask_user missing arguments`。`python -m pytest` → **268 passed**。`top_n` 为 `""`、`0` 或 `"0"` 时当作没填，负数仍拒绝。模型提交的 `in_values` 若不出现在问句里则丢掉，问句里的歧义取值（如「香港」）仍保留；角色澄清只认用户回答，模型自填一个维度不算已澄清。`discover_schema`、`search_systems`、`locate_value` 本轮已调用过就不再查库。`planner.as_of_date` 为 `today` 时用运行当天，写 `YYYY-MM-DD` 时用那一天。「去年」「今年」取该日期的年份。时间粒度只取问句里的 `time_bucket_phrases`（每月、趋势等）；问句没有这些词时，模型写的 month 不分组。认证指标的别名不在问句里时，改用问句唯一对上的指标，对不上就不执行；目录里没有的 id 仍是 `metric_not_certified`。`metric_id` 为一项数组时解开，两项及以上是 `unresolved_ambiguity`。`python -m pytest` → **269 passed**。这三处还没有重跑 40 题。问句命中 `count_phrases`（多少份、几个、最多）时只接受 `count` / `count_distinct`，否则 `count_metric_required`，不改走金额汇总。`list_phrases`（查找）走 `row_sample`，比较条件和该表上唯一认证指标的过滤留在行上，不求和。`explore_phrases`（在哪些表）在 `discover_schema` 之后停，原因 `catalog_only`。`definition_phrases`（加起来、就是、是不是）命中两个认证指标时澄清，只命中一个时 `unresolved_definition`。`fx_phrases`（转换成）先问配置里的 `fx_question`。`routing.deny_phrases`（私人电话）在数据信号之前返回 `denied`。`python -m pytest` → **271 passed**。审批中合同数还没有对应的认证指标：合同头表的状态里没有「审批」。40 题还没有重跑。`time_phrases` 里的绝对年份正则（`2025 年`）和「去年」一样取该年 1 月 1 日到下一年 1 月 1 日。问句里恰好两个认证指标的别名，且不是「加起来 / 就是 / 是不是」时，各做一份计划；「更高 / 更低」按币种比较这两份结果，不合成一个新指标。多于两个仍澄清。`python -m pytest` → **273 passed**。C001 按声明列点查 `customer_tier`；PTY-001 用映射表的 `valid_from` / `valid_to` 和当天返回当前规范客户，PTY-001-OLD 为 `mapping_expired`。已绑定到其它列的编号不再当作维度过滤值。订单金额按 `sales.orders.customer_id` 分组，不 JOIN 明细。回款经 `allocation_to_payment` 归到规范客户，并按付款币种分组。不在该维列取值里的过滤值会澄清（`unknown_value_question` 为空则仍按 IN 过滤）。只说「城市」且没有角色时澄清买方、卖方或联系人。`cash_collected` 上无法解析的跨表状态过滤已去掉，夹具里的付款都是 SETTLED，所以「发票总额和到账金额」「合同金额和已回款金额」可以并排执行。合同 SK-0001 的应收还没有认证指标。`python -m pytest` → **274 passed**。过滤解析器接受 `finance.payments.status='SETTLED'`，`cash_collected` 的这条过滤已加回，并顺着已知边挂到付款表。维度别名只留名词；`每个` / `按` / `各` 在匹配前剥掉。`buyer_city`、`seller_city`、`contact_city` 共用 `concept: city`，问句点到共同说法又没点角色时澄清。`city_role.yaml` 已删除。`python -m pytest` → **274 passed**。40 题还没有重跑。`hong_kong_role.yaml` 已删除：问句里的取值若落在同一 concept 的多列上、又没点角色，才澄清。指标过滤只改缩进不算删口径。`python -m pytest` → **277 passed**。40 题还没有重跑。
 
 ### Phase 16 — MySQL Connector，以及 `rms` / `bird_*` 共存
 
-**目的。** 模型已经能在 SQLite 夹具上选工具之后，再证明第二套引擎只加 Connector，第二个库只加 pack 和连接配置。评的是选库、选表、该问时反问、`rms` 上原有问法的决策不变。BIRD 金 SQL 字符串不是通过条件。
+**目的。** 模型已经能在 SQLite 夹具上选工具之后，再证明第二套引擎只加 Connector，第二个库只加 pack 和连接配置。评的是选库、选表、该问时反问、`rms` 上原有问法的决策不变。BIRD 金 SQL 字符串不是通过条件。Phase 15 的单表行样本和拒绝引导用同一份计划，不为 MySQL 再写一条查询文本。
 
 **MySQL Connector。**
 
@@ -544,7 +698,7 @@ python -m enterprise_data_agent.cli validate --pack models --catalog <catalog.js
 
 **目的。** 在已经能通过 HTTP 问数的前提下，补上审计、预算、取消、模式漂移、行/列权限。仍不让模型写 SQL。
 
-**审计。** 配置写 JSONL 路径。每条记录：调用方、时间、语义请求、计划编号、行数、列名。不记录 key、连接串、SQL 文本、参数、结果行。结果行只留在当次 HTTP 响应里。测试用临时文件：响应里有行，审计行里没有这些单元格，也没有 `DATA_AGENT_API_KEY` 的值。日志路径进 `.gitignore` 的运行目录，不把审计文件提交进库。
+**审计。** 配置写 JSONL 路径。每条记录：调用方、时间、语义请求、计划编号、行数、列名。不记录 key、连接串、SQL 文本、参数、结果行。结果行只留在当次 HTTP 响应里。测试用临时文件：响应里有行，审计行里没有这些单元格，也没有 `OPENAI_API_KEY` 的值。日志路径进 `.gitignore` 的运行目录，不把审计文件提交进库。
 
 **预算。** `config.budget` 写单轮最大查询次数和最大返回行数（可与现有 `agent.max_steps`、`max_result_rows` 对齐，但数值以这份配置为准）。超出后停止，原因 `budget_exhausted`，不再执行。改配置即可让同一问句从执行变成停止，并有测试。
 
