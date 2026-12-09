@@ -452,6 +452,46 @@ def test_run_sql_joins_and_unknown_metric_do_not_execute(catalog, config):
     assert "execute_plan" not in _names(unknown)
 
 
+def test_rejected_metric_keeps_an_earlier_compiled_plan(catalog, config):
+    question = "去年签署的合同总金额是多少？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": question, "metric_id": "signed_contract_amount"}),
+        ToolChoice("submit_semantic_query", {"question": question, "metric_id": "not_a_metric"}),
+        ToolChoice("execute_plan", {}),
+    ])).run(question)
+    assert result.decision == "execute"
+    assert result.execution is not None and result.execution["ok"] is True
+    assert result.plan["metrics"][0]["metric_id"] == "signed_contract_amount"
+    assert result.session.semantic_request["metric_id"] == "signed_contract_amount"
+    refused = next(
+        step for step in result.steps
+        if step["tool"] == "submit_semantic_query" and step["observation"].get("reason") == "metric_not_certified"
+    )
+    assert refused["observation"]["decision"] == "refused"
+
+
+def test_fanout_refusal_does_not_execute_the_previous_plan(catalog, config):
+    safe = "每个客户的订单金额总和是多少？"
+    unsafe = "各个商品（SKU）分别贡献了多少订单金额？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": safe,
+            "metric_id": "booked_order_amount",
+            "dimension_ids": ["order_customer"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": unsafe,
+            "metric_id": "booked_order_amount",
+            "dimension_ids": ["order_customer"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(safe)
+    assert result.decision == "refused"
+    assert result.reason == "fanout_risk"
+    assert result.execution is None
+    assert "execute_plan" not in _names(result)
+
+
 def test_system_mismatch_does_not_query(catalog, config):
     # 选错系统：不查库。现行为可改错（见上两个测试），模型执意 execute_plan 也拿不到计划。
     question = "去年签署的合同总金额是多少？"
@@ -584,7 +624,8 @@ def test_sum_questions_do_not_fall_through_to_a_row_sample(catalog, config):
     assert missing.reason == "insufficient_evidence"
     assert missing.plan is None
     listed = QueryPlanner(catalog, config).plan("列出合同金额", execute=True)
-    assert listed.plan is not None and listed.plan.query_mode == "aggregate"
+    assert listed.decision == "clarify"
+    assert listed.session.pending_clarification["kind"] == "metric"
 
     own = Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
     own.ontology["metrics"].append({

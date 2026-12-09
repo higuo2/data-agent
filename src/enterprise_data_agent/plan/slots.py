@@ -219,6 +219,9 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     strip_tokens = raw.get("strip_tokens") or []
     if not isinstance(strip_tokens, list):
         raise ValueError("slot_filling.strip_tokens must be a list")
+    reject_markers = raw.get("value_reject_markers") or []
+    if not isinstance(reject_markers, list):
+        raise ValueError("slot_filling.value_reject_markers must be a list")
     ngram_sizes = tuple(int(v) for v in (raw.get("metric_ngram_sizes") or []))
     if any(size < 1 for size in ngram_sizes):
         raise ValueError("slot_filling.metric_ngram_sizes must contain positive integers")
@@ -233,6 +236,7 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
         "abandon_phrases": abandon,
         "value_connectors": connectors,
         "strip_tokens": strip_tokens,
+        "value_reject_markers": [str(item) for item in reject_markers if str(item).strip()],
         "metric_ngram_sizes": ngram_sizes,
         "min_metric_ngram_overlap": overlap,
     }
@@ -473,8 +477,12 @@ def _in_values(
     leftover = re.sub(r"\d+(?:\.\d+)?", " ", leftover)
     split_pat = "|".join(re.escape(c) for c in cfg["value_connectors"] + [" ", ",", "，"])
     parts = [part.strip() for part in re.split(split_pat, leftover) if part.strip()]
+    markers = [str(item) for item in cfg["value_reject_markers"] if item]
     for part in parts:
         if len(part) < 2 or part in values:
+            continue
+        folded = part.casefold()
+        if any(marker.casefold() in folded for marker in markers):
             continue
         if any(
             alias.casefold().startswith(part.casefold()) or part.casefold() in alias.casefold()

@@ -215,6 +215,22 @@ def test_definition_question_falls_back_to_metric_case_clarification(planner):
     assert described["quoted_amount"]
 
 
+def test_two_source_ids_resolve_to_the_same_customer(planner):
+    question = "财务单据上的 FIN-002 和合同上的 PTY-002，是不是同一个客户？如果是，是哪个客户？"
+    result = planner.plan(question, execute=True)
+    assert result.decision == "execute"
+    assert result.plan.query_mode == "point_lookup"
+    assert result.plan.filters[0]["op"] == "in"
+    assert set(result.plan.filters[0]["value"]) == {"FIN-002", "PTY-002"}
+    columns = result.execution["columns"]
+    rows = {
+        row[columns.index("source_customer_id")]: row[columns.index("canonical_customer_id")]
+        for row in result.execution["rows"]
+    }
+    assert rows == {"FIN-002": "C002", "PTY-002": "C002"}
+    assert {row[columns.index("display_name")] for row in result.execution["rows"]} == {"客户002"}
+
+
 def test_definition_question_without_case_still_refuses(planner):
     # 定义类问句没挂 case、也不够多指标：维持 unresolved_definition。
     result = planner.plan("订单金额就是最终成交价吗？", execute=True)
@@ -809,3 +825,58 @@ def test_attribute_lookup_mapping_window_and_city_role(catalog, config):
     restored = QueryPlanner(catalog, cfg).plan("比较华南和香港的买方签约合同额", execute=True)
     assert restored.executable is True
     assert set(next(item["value"] for item in restored.plan.filters if item["op"] == "in")) == {"华南", "香港"}
+
+
+def test_sku_breakdown_of_order_amount_is_fanout(planner):
+    question = "各个商品（SKU）分别贡献了多少订单金额？"
+    result = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "booked_order_amount",
+        "dimension_ids": ["order_customer"],
+    }))
+    assert result.decision == "refused"
+    assert result.reason == "fanout_risk"
+    assert result.execution is None
+    assert result.slots.dimension_ids == ()
+
+
+def test_currency_column_id_is_not_an_unknown_field(planner):
+    question = "按币种分别统计已签合同金额？"
+    result = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["currency"],
+    }))
+    assert result.decision == "execute"
+    assert result.plan.currency_policy["mode"] == "group_by_currency"
+    assert result.plan.dimensions == ()
+    assert "currency" in result.execution["columns"]
+
+
+def test_bare_contract_amount_stays_ambiguous_when_model_names_one_metric(planner):
+    question = "客户 C007 的合同金额是多少？"
+    result = planner.plan(question, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["source_customer"],
+        "entity_values": ["C007"],
+    }))
+    assert result.decision == "clarify"
+    assert result.session.pending_clarification["kind"] == "metric"
+    assert "signed_contract_amount" in result.session.pending_clarification["options"]
+    assert result.execution is None
+
+
+def test_question_clauses_are_not_dimension_values(planner):
+    question = "订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？"
+    result = planner.plan(question, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "booked_order_amount",
+        "dimension_ids": ["order_customer"],
+        "entity_values": ["O0055"],
+    }))
+    values = result.slots.in_values if result.slots is not None else ()
+    assert not any("谁" in value or "什么" in value or "时候" in value for value in values)
+    assert result.decision != "clarify" or "unknown_value" not in str(
+        (result.session.pending_clarification or {}).get("kind") or ""
+    )

@@ -122,6 +122,7 @@
   "planner": {
     "default_limit": 100,
     "point_lookup_limit": 1,
+    "identity_lookup_limit": 10,
     "max_join_hops": 3,
     "default_timezone": "Asia/Hong_Kong",
     "as_of_date": "today",
@@ -197,13 +198,15 @@
     "max_steps": 8,
     "max_retries": 1,
     "max_result_rows": 20,
-    "data_intents": ["data_query", "data_exploration"]
+    "data_intents": ["data_query", "data_exploration"],
+    "retain_plan_reasons": ["metric_not_certified"]
   },
   "slot_filling": {
     "alias_match": "subsequence",
     "min_alias_length": 2,
     "abandon_phrases": ["放弃", "取消", "close"],
     "value_connectors": ["和", "与", "、"],
+    "value_reject_markers": ["什么", "谁", "哪", "怎么", "如何", "分别", "时候"],
     "metric_ngram_sizes": [2],
     "min_metric_ngram_overlap": 0.5,
     "strip_tokens": ["比较", "查找", "统计", "的", "是", "多少", "按", "里", "名", "所有", "趋势", "每个"],

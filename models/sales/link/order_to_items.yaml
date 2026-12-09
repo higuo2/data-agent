@@ -10,6 +10,8 @@ spec:
   - 订单明细
   - 商品明细
   - 明细行
+  - 商品
+  - SKU
   from: sales.orders.order_id
   to: sales.order_items.order_id
   cardinality: one_to_many

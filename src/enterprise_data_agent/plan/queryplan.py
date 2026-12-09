@@ -437,7 +437,14 @@ class QueryPlanValidator:
         for f in plan.filters:
             field_ref = str(f.get("field_id") or "")
             op = str(f.get("op") or "").casefold()
-            if op != "eq" or f.get("value") in (None, ""):
+            value = f.get("value")
+            if op == "eq":
+                pinned = value not in (None, "")
+            elif op == "in":
+                pinned = isinstance(value, list) and len(value) > 0 and all(item not in (None, "") for item in value)
+            else:
+                continue
+            if not pinned:
                 continue
             table, col = self._column(field_ref)
             if col is not None and table is not None and table.ref == fact.ref \

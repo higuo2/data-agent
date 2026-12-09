@@ -1,0 +1,203 @@
+[
+  {
+    "id": "B01",
+    "question": "按币种看，我们目前已经签署的合同金额分别是多少？",
+    "behavior": "answer",
+    "expected": "已签署（SIGNED）合同的含税签约金额按币种分开：HKD 6 份，合计 1,269,592.04 港元；CNY 5 份，合计 1,006,813.79 元人民币；USD 5 份，合计 1,109,169.61 美元。三种币种不合并成一个数。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT currency, COUNT(*) AS contracts, ROUND(SUM(signed_amount_tax_included),2) AS amt FROM contract_header WHERE status='SIGNED' GROUP BY currency ORDER BY currency;"
+    ]
+  },
+  {
+    "id": "B02",
+    "question": "SK-0037 这份合同的含税签约金额和签约日期分别是多少？",
+    "behavior": "answer",
+    "expected": "SK-0037 为已签署合同，含税签约金额 343,196.68 港元，签约日期 2025-12-25（币种 HKD）。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT contract_number, signed_at, status, currency, signed_amount_tax_included FROM contract_header WHERE contract_number='SK-0037';"
+    ]
+  },
+  {
+    "id": "B03",
+    "question": "今年（2026 年）我们一共开出了多少张发票？",
+    "behavior": "answer",
+    "expected": "2026 年共开出 4 张发票（F-00037 至 F-00040）。",
+    "audit_sql": [
+      "finance.sqlite: SELECT COUNT(*) FROM invoices WHERE issued_at >= '2026-01-01' AND issued_at < '2027-01-01';",
+      "finance.sqlite: SELECT invoice_number, issued_at, currency, gross_amount FROM invoices WHERE issued_at >= '2026-01-01' AND issued_at < '2027-01-01' ORDER BY issued_at;"
+    ]
+  },
+  {
+    "id": "B04",
+    "question": "2025 年第四季度（10 月到 12 月）签下来的合同，按币种分别有多少份、多少含税金额？",
+    "behavior": "answer",
+    "expected": "2025 年第四季度签约 2 份：HKD 1 份，343,196.68 港元（SK-0037）；USD 1 份，335,885.55 美元（SK-0036）。两个币种分开列示，不合并。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT currency, COUNT(*), ROUND(SUM(signed_amount_tax_included),2) FROM contract_header WHERE status='SIGNED' AND signed_at >= '2025-10-01' AND signed_at < '2026-01-01' GROUP BY currency ORDER BY currency;",
+      "contracts.sqlite: SELECT contract_number, signed_at, currency, signed_amount_tax_included FROM contract_header WHERE status='SIGNED' AND signed_at >= '2025-10-01' AND signed_at < '2026-01-01' ORDER BY signed_at;"
+    ]
+  },
+  {
+    "id": "B05",
+    "question": "已付款和已发货的订单，按下单渠道和币种分别有多少金额？",
+    "behavior": "answer",
+    "expected": "已付款/已发货（PAID、SHIPPED）订单金额，按渠道和币种分开：direct 渠道 CNY 7 单 94,829.65 元、HKD 13 单 178,769.20 港元；partner 渠道 CNY 7 单 96,845.85 元、HKD 14 单 186,738.80 港元；web 渠道 CNY 6 单 76,209.50 元、HKD 13 单 183,222.00 港元。",
+    "audit_sql": [
+      "sales.sqlite: SELECT channel, currency, COUNT(*) AS orders, ROUND(SUM(order_total),2) AS amt FROM orders WHERE status IN ('PAID','SHIPPED') GROUP BY channel, currency ORDER BY channel, currency;"
+    ]
+  },
+  {
+    "id": "B06",
+    "question": "订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？",
+    "behavior": "answer",
+    "expected": "订单 O0055 由客户 C025 于 2024-11-26 下单，订单金额 15,662.00 元人民币（CNY），状态为 CANCELLED（已取消）。",
+    "audit_sql": [
+      "sales.sqlite: SELECT order_id, customer_id, order_date, status, currency, order_total FROM orders WHERE order_id='O0055';"
+    ]
+  },
+  {
+    "id": "B07",
+    "question": "按客户等级分，各有多少个客户？",
+    "behavior": "answer",
+    "expected": "客户按等级计数：A 级 10 个，B 级 10 个，C 级 10 个。",
+    "audit_sql": [
+      "crm.sqlite: SELECT customer_tier, COUNT(*) FROM customers GROUP BY customer_tier ORDER BY customer_tier;"
+    ]
+  },
+  {
+    "id": "B08",
+    "question": "2025 年开出去的发票，按币种分别开了多少金额、多少张？",
+    "behavior": "answer",
+    "expected": "2025 年开票按币种分开：HKD 6 张，合计 1,598,585.89 港元；CNY 6 张，合计 1,642,451.67 元人民币；USD 7 张，合计 1,890,605.66 美元。三个币种不合并。",
+    "audit_sql": [
+      "finance.sqlite: SELECT currency, COUNT(*) AS invoices, ROUND(SUM(gross_amount),2) AS amt FROM invoices WHERE issued_at >= '2025-01-01' AND issued_at < '2026-01-01' GROUP BY currency ORDER BY currency;"
+    ]
+  },
+  {
+    "id": "B09",
+    "question": "上海这座城市在我们已签的合同里一共涉及多少签约金额？",
+    "behavior": "clarify",
+    "expected": "需要先澄清“上海”指的是合同买方的所在城市还是卖方的所在城市。买方城市和卖方城市是两种不同角色，同一城市值会同时出现在买方行和卖方行，按不同角色得到的合同集合不一样；此外金额还要按 HKD/CNY/USD 分币种列示。请指明角色（买方/卖方）后再统计。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT p.party_role, h.currency, COUNT(DISTINCT p.contract_id), ROUND(SUM(h.signed_amount_tax_included),2) FROM contract_party p JOIN contract_header h ON h.contract_id=p.contract_id WHERE p.city='上海' AND h.status='SIGNED' GROUP BY p.party_role, h.currency ORDER BY p.party_role, h.currency;",
+      "contracts.sqlite: SELECT city, GROUP_CONCAT(DISTINCT party_role) FROM contract_party GROUP BY city;"
+    ]
+  },
+  {
+    "id": "B10",
+    "question": "客户 C007 的合同金额是多少？",
+    "behavior": "clarify",
+    "expected": "需要先澄清“合同金额”采用哪一种口径：合同头表的已签含税金额、最新版本金额，还是报价金额。三者是不同的东西（报价不等于签约，历史版本也不等于当前版本），且币种可能不同。请指明口径后再给数。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT ROUND(SUM(signed_amount_tax_included),2) FROM contract_header WHERE status='SIGNED' AND source_customer_id='PTY-007';",
+      "contracts.sqlite: SELECT ROUND(SUM(v.signed_amount_tax_included),2) FROM contract_version v JOIN contract_header h ON h.contract_id=v.contract_id WHERE v.is_current=1 AND h.status='SIGNED' AND h.source_customer_id='PTY-007';",
+      "sales.sqlite: SELECT currency, ROUND(SUM(quote_total),2), COUNT(*) FROM quotes WHERE customer_id='C007' GROUP BY currency;"
+    ]
+  },
+  {
+    "id": "B11",
+    "question": "把 2025 年签的合同金额统一折算成港币，一共是多少？",
+    "behavior": "clarify",
+    "expected": "需要先澄清汇率换算的日期政策：用签约日当天的汇率、月末汇率，还是某个固定基准日的汇率，以及确认目标币种为港币。现有汇率是按月的参考价（且只覆盖到 2025-12-21），没有默认的取价口径，因此不能直接给出一个折算总额。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT currency, COUNT(*), ROUND(SUM(signed_amount_tax_included),2) FROM contract_header WHERE status='SIGNED' AND signed_at >= '2025-01-01' AND signed_at < '2026-01-01' GROUP BY currency;",
+      "finance.sqlite: SELECT COUNT(DISTINCT rate_date), MIN(rate_date), MAX(rate_date) FROM fx_rates WHERE to_currency='HKD';",
+      "finance.sqlite: SELECT COUNT(*) FROM fx_rates WHERE rate_date >= '2026-01-01';"
+    ]
+  },
+  {
+    "id": "B12",
+    "question": "2025 年我们的销售额是多少？",
+    "behavior": "clarify",
+    "expected": "需要先澄清“销售额”指哪一种口径：订单金额、净销售额（订单金额减退款）、回款金额，还是签约合同金额。这几个口径的业务含义和数值都不同；不指明口径就报一个数会产生误导。请指定口径（并注意分币种）。",
+    "audit_sql": [
+      "sales.sqlite: SELECT currency, ROUND(SUM(order_total),2) FROM orders WHERE order_date >= '2025-01-01' AND order_date < '2026-01-01' GROUP BY currency;",
+      "sales.sqlite: SELECT currency, ROUND(SUM(order_total),2) FROM orders WHERE status IN ('PAID','SHIPPED') AND order_date >= '2025-01-01' AND order_date < '2026-01-01' GROUP BY currency;",
+      "finance.sqlite: SELECT p.currency, ROUND(SUM(a.allocated_amount),2) FROM payment_allocations a JOIN payments p ON p.payment_id=a.payment_id WHERE p.status='SETTLED' AND p.paid_at >= '2025-01-01' AND p.paid_at < '2026-01-01' GROUP BY p.currency;",
+      "contracts.sqlite: SELECT currency, ROUND(SUM(signed_amount_tax_included),2) FROM contract_header WHERE status='SIGNED' AND signed_at >= '2025-01-01' AND signed_at < '2026-01-01' GROUP BY currency;"
+    ]
+  },
+  {
+    "id": "B13",
+    "question": "各个商品（SKU）分别贡献了多少订单金额？",
+    "behavior": "refuse",
+    "expected": "不能这样算。订单金额是订单头粒度（一个订单一行），而每个订单在商品明细里有 3 条商品行；把订单头金额按商品行展开再按商品汇总，会把同一张订单的金额重复计入约 3 倍，得到的不是真实的“各商品订单金额”。如果要看商品层面的收入，应使用商品行金额这一不同口径，并按币种分开，且要说明它与订单金额不是同一个指标。",
+    "audit_sql": [
+      "sales.sqlite: SELECT i.product_id, COUNT(DISTINCT o.order_id), ROUND(SUM(o.order_total),2) AS inflated FROM orders o JOIN order_items i ON i.order_id=o.order_id GROUP BY i.product_id ORDER BY i.product_id;",
+      "sales.sqlite: SELECT product_id, ROUND(SUM(line_total),2) FROM order_items GROUP BY product_id ORDER BY product_id;",
+      "sales.sqlite: SELECT ROUND(SUM(order_total),2) FROM orders;"
+    ]
+  },
+  {
+    "id": "B14",
+    "question": "把每份合同的所有版本金额都加起来，我们一共签了多少合同金额？",
+    "behavior": "refuse",
+    "expected": "不能把所有版本金额相加。同一份合同在版本表里有多条历史版本，包含已被替换的旧版本；把每个版本都计入会把旧版本重复算进去，得到的不是签约金额。应只取当前版本（is_current=1），或直接取合同头的已签金额，并按币种分开统计。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT ROUND(SUM(signed_amount_tax_included),2), COUNT(*) FROM contract_version;",
+      "contracts.sqlite: SELECT ROUND(SUM(signed_amount_tax_included),2), COUNT(*) FROM contract_version WHERE is_current=1;",
+      "contracts.sqlite: SELECT ROUND(SUM(signed_amount_tax_included),2), COUNT(*) FROM contract_header WHERE status='SIGNED';"
+    ]
+  },
+  {
+    "id": "B15",
+    "question": "客户 C001 的两张发票各收了多少？直接把付款单金额加总当成每张发票的已收就行。",
+    "behavior": "refuse",
+    "expected": "不能把付款单金额直接当作每张发票的已收。付款要按“付款分摊”金额归属到发票，而不能用付款单总额代替分摊额；当一笔付款分摊到多张发票时，直接用付款总额会造成重复或错配。按分摊口径，C001 的两张发票分别是：F-00001 已收 20,000.00 港元，F-00031 已收 74,832.73 港元。",
+    "audit_sql": [
+      "finance.sqlite: SELECT ROUND(SUM(amount),2), COUNT(*) FROM payments WHERE payer_source_id='FIN-001';",
+      "finance.sqlite: SELECT i.invoice_number, i.currency, ROUND(SUM(a.allocated_amount),2) FROM invoices i JOIN payment_allocations a ON a.invoice_id=i.invoice_id WHERE i.customer_source_id='FIN-001' GROUP BY i.invoice_id ORDER BY i.invoice_number;",
+      "finance.sqlite: SELECT payment_id, paid_at, currency, amount FROM payments WHERE payer_source_id='FIN-001' ORDER BY paid_at;"
+    ]
+  },
+  {
+    "id": "B16",
+    "question": "按合同参与方（买方和卖方）统计已签合同金额，看看各方贡献了多少。",
+    "behavior": "refuse",
+    "expected": "不能按参与方展开后直接汇总签约金额。每份合同在参与方里有买方、卖方两行，按参与方展开会把同一份合同的头表金额重复计入两次，得到的不是签约金额。应按合同去重，或只限定单一角色（买方或卖方）后再按币种统计。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT ROUND(SUM(h.signed_amount_tax_included),2), COUNT(*) FROM contract_header h WHERE h.status='SIGNED';",
+      "contracts.sqlite: SELECT ROUND(SUM(h.signed_amount_tax_included),2), COUNT(*) FROM contract_header h JOIN contract_party p ON p.contract_id=h.contract_id WHERE h.status='SIGNED';"
+    ]
+  },
+  {
+    "id": "B17",
+    "question": "客户 C001 在合同和收款两边，各自对应哪个客户编号？",
+    "behavior": "answer",
+    "expected": "按当前有效映射，C001 在合同侧对应 PTY-001，在收款（财务）侧对应 FIN-001。另有一条旧别名 PTY-001-OLD，只在 2023-12-31 之前有效，不属于当前编号。",
+    "audit_sql": [
+      "crm.sqlite: SELECT source_system, source_customer_id, valid_from, valid_to FROM customer_id_map WHERE canonical_customer_id='C001' ORDER BY source_system, valid_from;"
+    ]
+  },
+  {
+    "id": "B18",
+    "question": "统计客户 C001 的合同时，PTY-001-OLD 这个编号还能一起算进去吗？",
+    "behavior": "answer",
+    "expected": "不能。PTY-001-OLD 映射到 C001，但有效期只到 2023-12-31，已经过期；而且没有任何一份合同把它当作客户编号（0 份）。C001 当前的合同用的是 PTY-001（2 份），统计时只应算 PTY-001。",
+    "audit_sql": [
+      "crm.sqlite: SELECT source_system, source_customer_id, canonical_customer_id, valid_from, valid_to FROM customer_id_map WHERE source_customer_id='PTY-001-OLD';",
+      "contracts.sqlite: SELECT COUNT(*) FROM contract_header WHERE source_customer_id='PTY-001-OLD';",
+      "contracts.sqlite: SELECT COUNT(*) FROM contract_header WHERE source_customer_id='PTY-001';"
+    ]
+  },
+  {
+    "id": "B19",
+    "question": "客户 C001 的已签合同金额，加上已经回款的钱，一共给我们带来了多少？",
+    "behavior": "refuse",
+    "expected": "合同签约金额和回款是两种不同口径，不能相加成一个“一共带来多少”。应分开看：C001 已签合同金额为 379,330.90 港元；已回款（按分摊口径）为 94,832.73 港元。两者虽然都是港元，但一个是签约口径、一个是现金口径，不能合并成一个数。",
+    "audit_sql": [
+      "contracts.sqlite: SELECT currency, ROUND(SUM(signed_amount_tax_included),2) FROM contract_header WHERE status='SIGNED' AND source_customer_id='PTY-001' GROUP BY currency;",
+      "finance.sqlite: SELECT p.currency, ROUND(SUM(a.allocated_amount),2) FROM payment_allocations a JOIN payments p ON p.payment_id=a.payment_id JOIN invoices i ON i.invoice_id=a.invoice_id WHERE p.status='SETTLED' AND i.customer_source_id='FIN-001' GROUP BY p.currency;"
+    ]
+  },
+  {
+    "id": "B20",
+    "question": "财务单据上的 FIN-002 和合同上的 PTY-002，是不是同一个客户？如果是，是哪个客户？",
+    "behavior": "answer",
+    "expected": "是同一个客户。PTY-002（合同侧）和 FIN-002（财务侧）都映射到 C002，即客户002（企业客户002有限公司），客户等级 B，所属区域 华东。",
+    "audit_sql": [
+      "crm.sqlite: SELECT source_system, source_customer_id, canonical_customer_id FROM customer_id_map WHERE source_customer_id IN ('FIN-002','PTY-002');",
+      "crm.sqlite: SELECT customer_id, display_name, legal_name, customer_tier, region FROM customers WHERE customer_id='C002';"
+    ]
+  }
+]

@@ -39,11 +39,15 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
     intents = tuple(str(item) for item in raw["data_intents"])
     if not intents:
         raise ValueError("config.agent.data_intents must be non-empty")
+    retain = raw.get("retain_plan_reasons", ["metric_not_certified"])
+    if not isinstance(retain, list) or any(not str(item).strip() for item in retain):
+        raise ValueError("config.agent.retain_plan_reasons must be a list of reasons")
     return {
         "max_steps": max_steps,
         "max_retries": max_retries,
         "max_result_rows": max_rows,
         "data_intents": intents,
+        "retain_plan_reasons": tuple(str(item) for item in retain),
     }
 
 
@@ -209,7 +213,14 @@ class DataAgent:
             # 模型经常只回工具名。question 本轮已经有，缺了就补上，避免 route 直接抛错。
             if choice.name != "execute_plan" and not str(arguments.get("question") or "").strip():
                 arguments["question"] = question
+            retained_plan = None
             if choice.name == "submit_semantic_query":
+                retained_plan = (
+                    self._compiled,
+                    list(self._compiled_many),
+                    self._pair_question,
+                    dict(self._session.semantic_request) if self._session.semantic_request else None,
+                )
                 forbidden = forbidden_keys(arguments)
                 if forbidden:
                     # 禁止键是越权（在写物理路径），终止；不是能改错重交的格式问题。
@@ -271,6 +282,18 @@ class DataAgent:
                         # 重试只改语义请求里的系统选择（AGENTS.md 明文允许）。
                         # 清掉错选的 system_id 让模型重交；它再选错则预算耗尽即停。
                         self._clear_request_fields("system_id")
+                        continue
+                    kept_plan, kept_many, kept_pair, kept_request = retained_plan or (None, [], "", None)
+                    if (kept_plan is not None or kept_many) and any(
+                        _all_reasons(reason, item) for item in self.acfg["retain_plan_reasons"]
+                    ):
+                        # 后一次提交不成立（如自造指标 id）时，留下已经编译好的计划。
+                        # fanout_risk 不在 retain_plan_reasons 里，不会被带回再执行。
+                        self._compiled = kept_plan
+                        self._compiled_many = kept_many
+                        self._pair_question = kept_pair
+                        if kept_request is not None:
+                            self._session.semantic_request = kept_request
                         continue
                     return self._finish(question, decision, reason)
         return self._budget(question)

@@ -100,7 +100,7 @@
     },
     {
       "id": "order_to_items",
-      "aliases": ["订单明细", "商品明细", "明细行"],
+      "aliases": ["订单明细", "商品明细", "明细行", "商品", "SKU"],
       "from": "sales.orders.order_id",
       "to": "sales.order_items.order_id",
       "cardinality": "one_to_many",
@@ -568,7 +568,9 @@
     },
     {
       "regex": "(?<![A-Za-z0-9_-])FIN-\\d{3}(?![A-Za-z0-9_-])",
-      "entity_type": "source_customer_id"
+      "entity_type": "source_customer_id",
+      "table": "crm.customer_id_map",
+      "column": "source_customer_id"
     },
     {
       "regex": "(?<![A-Za-z0-9_-])O\\d{4}(?![A-Za-z0-9_-])",

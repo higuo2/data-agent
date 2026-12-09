@@ -38,6 +38,18 @@ Phase 1 到 Phase 15 已完成，`python -m pytest` → **311 passed**（2026-12
 
 计划形状已加宽：`COUNT DISTINCT`、同粒度 `divide`、IN+比较+时间+口径过滤可组合，另加单表 `row_sample`。未建模的同比/环比/窗口仍拒绝。默认不调用在线模型。`config/default.json` 的 `model.enabled` 为 false。打开后缺网关地址、模型名或密钥会分别以 `model_base_url_missing`、`model_name_missing`、`model_api_key_missing` 结束，不退回词法，也不猜一家供应商。
 
+2026-12-09 黑盒 `testdata/blackbox_questions_2026-11-24.json`（评测日 2026-11-24）行为对上 7/20。已修：
+
+- B10：问句里只有「合同金额」、没有消歧词时，模型点名 `signed_contract_amount` 不再当成已经澄清。
+- B06：顿号切开的「谁 / 什么时候 / 分别」不再当成维度取值（`slot_filling.value_reject_markers`）。
+- B08：后一次 `metric_not_certified` 不再清掉已经编译好的计划（`agent.retain_plan_reasons`）。`fanout_risk` 不在这张表里，仍直接停止。
+- B13：问句点名 `order_to_items` 的别名（含「商品」「SKU」）时，不允许改按别的维去汇总订单金额，返回 `fanout_risk`。模型提交的维，别名不在问句里就丢掉。
+- B04 的 `dimension_ids: ["currency"]` 不再报 `unknown_field`；币种分组仍走 `currency_policy`。
+
+还没改：发票张数、客户等级计数、下单渠道是包里没有对应认证指标或维度。B16–B19 当时是网关 429。
+
+B20：问句里的「是不是」不再挡住两个来源编号的对照。`FIN-` 编号绑到 `crm.customer_id_map.source_customer_id` 之后，FIN-002 和 PTY-002 走一次映射表 IN 点查，两条当前映射都指向 C002。上限是 `planner.identity_lookup_limit`。没有两个同源编号的定义问句仍是 `unresolved_definition`。
+
 **还没有：** MySQL Connector、`rms`、BIRD。MySQL 的目录要等 Connector 能读 `information_schema`，然后走同一条 `catalog` 命令。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。手动 workflow `.github/workflows/model.yml` 只在 `workflow_dispatch` 时检查密钥是否存在，不打印密钥，也不作为 PR 必须通过的检查。真模型 live 已跑过多轮（SiliconFlow Qwen2.5-72B，跑法见「给下一个 session 的第一件事」），逐题结果与各轮修复记录见下方各「live」节。
 
 ### 给下一个 session 的第一件事

@@ -306,6 +306,10 @@ class QueryPlanner:
                     str(clarification.get("question") or "clarification required"),
                     session=session,
                 )
+            # 「是不是」也可能是在问两个来源编号是否同一规范实体，而不是在问指标口径。
+            identity = self._identity_lookup_plan(question, inspected)
+            if identity is not None:
+                return self._emit(question, inspected, identity, session, execute)
             return PlanningResult(question, inspected, "refused", "unresolved_definition", session=session)
         paired = self._paired_metrics(question, inspected, session, execute)
         if paired is not None:
@@ -367,6 +371,18 @@ class QueryPlanner:
                 question, inspected, "refused", reason,
                 session=session, slots=proposal, request=request,
             )
+        return self._emit(question, inspected, built, session, execute, proposal, request)
+
+    def _emit(
+        self,
+        question: str,
+        inspected: dict[str, Any],
+        built: QueryPlan,
+        session: SessionState,
+        execute: bool,
+        slots: SlotProposal | None = None,
+        request: SemanticRequest | None = None,
+    ) -> PlanningResult:
         validation = self.validator.validate(built)
         execution = None
         if validation.valid and execute:
@@ -378,7 +394,7 @@ class QueryPlanner:
             if not template:
                 return PlanningResult(
                     question, noted, "refused", "mapping_expired",
-                    built, validation, False, None, session, proposal, request,
+                    built, validation, False, None, session, slots, request,
                 )
             # 映射过期不是没数据：历史归属和过期日就在映射表里，带告诫答出，不做现属判断。
             expired = execution.get("expired") or {}
@@ -388,13 +404,13 @@ class QueryPlanner:
             )
             return PlanningResult(
                 question, noted, "answer_with_caveat", reason,
-                built, validation, False, execution, session, proposal, request,
+                built, validation, False, execution, session, slots, request,
             )
         return PlanningResult(
             question, inspected,
             "execute" if validation.valid else "refused",
             "ready" if validation.valid else ",".join(validation.reasons),
-            built, validation, validation.valid, execution, session, proposal, request,
+            built, validation, validation.valid, execution, session, slots, request,
         )
 
     # -- plan construction -------------------------------------------------
@@ -466,12 +482,44 @@ class QueryPlanner:
             if len(slots.metric_ids) != 1 or str(slots.metric_ids[0]) not in options:
                 return False
             # ngram 撞名不算证据：口径澄清只认问句里精确出现的别名。
+            # 歧义词本身（如「合同金额」）不算用户已经选定某一个候选指标。
             metric = self.metrics_by_id.get(str(slots.metric_ids[0])) or {}
-            return self._metric_alias_in_question(question, metric)
+            if not self._metric_alias_in_question(question, metric):
+                return False
+            return self._disambiguating_term_present(question, clarification, str(slots.metric_ids[0]))
         if kind == "dimension_value":
             chosen = session.resolved_choices.get(kind)
             return bool(chosen and chosen in options)
         return False
+
+    def _disambiguating_term_present(
+        self,
+        question: str,
+        clarification: dict[str, Any],
+        metric_id: str,
+    ) -> bool:
+        """口径 case 要求问句里出现消歧词，模型点名某一个候选也不算选定。"""
+        term = str(clarification.get("term") or "").strip().casefold()
+        if not term:
+            return True
+        for case in self.catalog.ontology.get("ambiguity_cases") or []:
+            pieces = [str(case.get("term") or "").strip().casefold()]
+            pieces.extend(str(item).strip().casefold() for item in (case.get("terms") or []))
+            pieces.extend(
+                part.strip().casefold()
+                for part in str(case.get("term") or "").split("/")
+                if part.strip()
+            )
+            if term not in pieces:
+                continue
+            options = {str(item) for item in case.get("candidate_metrics") or []}
+            if metric_id not in options:
+                continue
+            explicit = [str(item) for item in case.get("disambiguating_terms") or [] if str(item).strip()]
+            if not explicit:
+                return True
+            return any(term_in_question(question, item) for item in explicit)
+        return True
 
     def _build(
         self,
@@ -580,7 +628,7 @@ class QueryPlanner:
         self._model_metric_dropped = dropped
         return SlotProposal(
             metric_ids=metric_ids,
-            dimension_ids=request.dimension_ids,
+            dimension_ids=self._grounded_dimension_ids(request.question, request.dimension_ids),
             time_phrases=request.time_phrases,
             currency_codes=request.currency_codes,
             extracted_constraints=lexical.extracted_constraints,
@@ -600,6 +648,22 @@ class QueryPlanner:
             metric_ids, request.dimension_ids,
         )
         return tuple(dict.fromkeys([*kept, *lexical]))
+
+    def _grounded_dimension_ids(self, question: str, dimension_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """模型填的维，别名必须出现在问句里。目录里没有的 id 留下来，交给 _build 报 unknown_field。"""
+        text = (question or "").casefold()
+        cfg = _slot_config(self.config)
+        kept: list[str] = []
+        for ident in dimension_ids:
+            dim = self.dimensions_by_id.get(ident)
+            if dim is None:
+                kept.append(ident)
+                continue
+            aliases = [str(alias) for alias in dim.get("aliases") or [] if alias]
+            if aliases and _best_alias_hit(text, aliases, cfg) is None:
+                continue
+            kept.append(ident)
+        return tuple(kept)
 
     def _model_metric_ids(self, question: str, metric_id: str | None) -> tuple[tuple[str, ...], str | None]:
         """模型给的指标，别名必须出现在问句里。否则改用问句唯一对上的认证指标。对不上就不执行。
@@ -800,6 +864,9 @@ class QueryPlanner:
         fact = self.tables.get(fact_ref)
         if fact is None:
             return None, "unknown_model"
+        if self._named_parent_fanout(question, fact_ref):
+            # 问句点名了会把事实行乘开的从表，不能改按别的维汇总来冒充。
+            return None, "fanout_risk"
         if metric.get("required_dimension") and not self.dimensions_by_id.get(str(metric.get("required_dimension"))):
             return None, "unsupported_metric_shape"
         measure = str(metric.get("measure") or "")
@@ -1178,6 +1245,103 @@ class QueryPlanner:
                 found.append(column)
         return found
 
+    def _identity_lookup_plan(self, question: str, inspected: dict[str, Any]) -> QueryPlan | None:
+        """两个及以上来源编号落在同一规范实体的映射键上：一次 IN 点查。"""
+        grouped = self._mapping_source_group(inspected)
+        if grouped is None:
+            return None
+        canonical, table_ref, column, values = grouped
+        fact = self.tables.get(table_ref)
+        if fact is None or not self._is_exact_column(fact, column):
+            return None
+        columns = canonical.get("mapping_columns") or {}
+        canonical_column = str(columns.get("canonical_key") or "")
+        valid_from = str(columns.get("valid_from") or "")
+        valid_to = str(columns.get("valid_to") or "")
+        if not (canonical_column and valid_from and valid_to):
+            return None
+        asked = self._attribute_columns(question, canonical)
+        fact_columns = {item.name for item in fact.columns}
+        projection = [name for name in asked if name in fact_columns]
+        if column not in projection:
+            projection.insert(0, column)
+        if canonical_column not in projection:
+            projection.append(canonical_column)
+        label = None
+        label_field = str(canonical.get("label_field") or "")
+        label_table, _, label_column = label_field.rpartition(".")
+        key = str(canonical.get("canonical_key") or "").rpartition(".")[2]
+        if label_column and label_table and label_table != fact.ref and key:
+            label = {
+                "table": label_table,
+                "key": key,
+                "column": label_column,
+                "from_column": canonical_column,
+            }
+        cap = int(self.pcfg.get("identity_lookup_limit") or self.pcfg["point_lookup_limit"])
+        if cap < 1:
+            return None
+        currency, _ = self._currency("", fact)
+        return QueryPlan.from_json({
+            "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
+            "source_id": fact.system_id,
+            "query_mode": "point_lookup",
+            "fact": {"model_id": fact.ref, "grain": fact.grain},
+            "joins": [],
+            "metrics": [],
+            "dimensions": [],
+            "filters": [{
+                "field_id": f"{fact.ref}.{column}",
+                "op": "in",
+                "value": values,
+            }],
+            "time": None,
+            "currency_policy": currency,
+            "resolved_slots": {},
+            "ambiguity_status": "not_applicable",
+            "limit": min(cap, len(values)),
+            "projection": projection,
+            "validity": {
+                "valid_from": valid_from,
+                "valid_to": valid_to,
+                "as_of": self._as_of_date(),
+                "canonical": canonical_column,
+            },
+            "label": label,
+        })
+
+    def _mapping_source_group(
+        self,
+        inspected: dict[str, Any],
+    ) -> tuple[dict[str, Any], str, str, list[str]] | None:
+        """同一张映射表、同一个来源键列上至少两个已解析编号。多于一组则不猜。"""
+        buckets: dict[tuple[str, str], list[str]] = {}
+        for entity in inspected.get("resolved_entities") or []:
+            if int(entity.get("rows") or 0) < 1:
+                continue
+            table = str(entity.get("table") or "")
+            column = str(entity.get("column") or "")
+            value = str(entity.get("value") or "")
+            if not table or not column or not value:
+                continue
+            bucket = buckets.setdefault((table, column), [])
+            if value not in bucket:
+                bucket.append(value)
+        found: tuple[dict[str, Any], str, str, list[str]] | None = None
+        for (table, column), values in buckets.items():
+            if len(values) < 2:
+                continue
+            canonical = self._canonical_entity(table)
+            if canonical is None or str(canonical.get("mapping_table") or "") != table:
+                continue
+            source_key = str((canonical.get("mapping_columns") or {}).get("source_key") or "")
+            if column != source_key:
+                continue
+            if found is not None:
+                return None
+            found = (canonical, table, column, values)
+        return found
+
     def _point_lookup_plan(self, question: str, inspected: dict[str, Any]) -> tuple[QueryPlan | None, str]:
         """恰好一个已解析实体、且列是认证键 → 点查。无 JOIN。
 
@@ -1253,6 +1417,25 @@ class QueryPlanner:
                 "detail": detail.to_json(),
             })
         return plan, "ready"
+
+    def _named_parent_fanout(self, question: str, fact_ref: str) -> bool:
+        """问句里的名词对上一条带 fanout_warning、且 from 就是这张事实表的边。"""
+        text = (question or "").casefold()
+        approved = {
+            str(item).casefold()
+            for item in (self.config.get("planner", {}) or {}).get("approved_relationship_statuses", ["known"])
+        }
+        for rel in self.catalog.ontology.get("relationships", []):
+            if str(rel.get("status") or "").casefold() not in approved:
+                continue
+            if not str(rel.get("fanout_warning") or "").strip():
+                continue
+            if str(rel.get("from") or "").rpartition(".")[0] != fact_ref:
+                continue
+            aliases = [str(alias) for alias in rel.get("aliases") or [] if str(alias).strip()]
+            if any(term_in_question(text, alias.casefold()) for alias in aliases):
+                return True
+        return False
 
     def _detail_sub_plan(
         self,
@@ -1572,9 +1755,18 @@ class QueryPlanner:
         """维在事实表上直接挂 field_id；否则 _append_path 向生成器要 hops。"""
         matched = []
         seen: set[str] = set()
+        fact = self.tables.get(fact_ref)
+        currency_columns = {
+            column.name.casefold()
+            for column in (fact.columns if fact is not None else [])
+            if column.name.casefold() == "currency"
+        }
         for ident in dimension_ids:
             dim = self.dimensions_by_id.get(ident)
             if dim is None:
+                # 币种列不是维。分组由 currency_policy 负责，不报 unknown_field。
+                if ident.casefold() in currency_columns:
+                    continue
                 return [], [], "unknown_field"
             if ident in seen:
                 continue
