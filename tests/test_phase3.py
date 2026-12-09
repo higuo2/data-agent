@@ -3,17 +3,17 @@ import json
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.planner import QueryPlanner
-from enterprise_data_agent.slots import SessionState, SlotProposal, extract_slots
+from enterprise_data_agent.plan import QueryPlanner
+from enterprise_data_agent.plan import SessionState, SlotProposal, extract_slots
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
-QUESTIONS = FIXTURE / "benchmark" / "questions.jsonl"
+FIXTURE = ROOT / "testdata" / "fixture"
+QUESTIONS = FIXTURE / "questions.jsonl"
 
 
 @pytest.fixture(scope="module")
 def catalog() -> Catalog:
-    return Catalog.load(FIXTURE / "benchmark/catalog.json", FIXTURE / "benchmark/semantic_model.json")
+    return Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
 
 
 @pytest.fixture(scope="module")

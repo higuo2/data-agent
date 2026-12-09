@@ -1,0 +1,14 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: order_to_refunds
+  domain: sales
+spec:
+  from: sales.orders.order_id
+  to: sales.refunds.order_id
+  cardinality: one_to_many
+  status: known
+  refund_filter: status='APPROVED'
+  fanout_warning: refunds repeat for one order

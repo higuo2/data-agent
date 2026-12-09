@@ -4,14 +4,14 @@ import shutil
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.planner import QueryPlanner
-from enterprise_data_agent.umodel import load_pack, merge_ontology
+from enterprise_data_agent.plan import QueryPlanner
+from enterprise_data_agent.catalog import load_pack, merge_ontology
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
-PACK = FIXTURE / "umodel"
-ONTOLOGY = FIXTURE / "benchmark" / "semantic_model.json"
-CATALOG = FIXTURE / "benchmark" / "catalog.json"
+FIXTURE = ROOT / "testdata" / "fixture"
+PACK = ROOT / "models"
+ONTOLOGY = FIXTURE / "legacy" / "semantic_model.json"
+CATALOG = FIXTURE / "catalog.json"
 
 
 @pytest.fixture(scope="module")
@@ -26,12 +26,12 @@ def json_ontology() -> dict:
 
 @pytest.fixture(scope="module")
 def json_catalog() -> Catalog:
-    return Catalog.load(CATALOG, ONTOLOGY)
+    return Catalog.load(CATALOG, ontology_path=ONTOLOGY)
 
 
 @pytest.fixture(scope="module")
 def pack_catalog() -> Catalog:
-    return Catalog.load(CATALOG, ONTOLOGY, umodel_pack=PACK)
+    return Catalog.load(CATALOG, umodel_pack=PACK)
 
 
 def _by_id(items: list[dict], key: str = "id") -> dict:
@@ -124,8 +124,8 @@ def test_yaml_alias_change_affects_slots_without_code_edit(json_catalog, config,
     new = "  aliases:\n    - 认证签约口径\n"
     assert old in text
     metric.write_text(text.replace(old, new), encoding="utf-8")
-    overlay = Catalog.load(CATALOG, ONTOLOGY, umodel_pack=dest)
-    from enterprise_data_agent.slots import extract_slots
+    overlay = Catalog.load(CATALOG, umodel_pack=dest)
+    from enterprise_data_agent.plan import extract_slots
     original = extract_slots("合同金额是多少", json_catalog.ontology, config)
     changed = extract_slots("合同金额是多少", overlay.ontology, config)
     assert "signed_contract_amount" in original.metric_ids

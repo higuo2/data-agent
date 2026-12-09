@@ -31,6 +31,7 @@
       "external_tool": 0.95,
       "unsupported_tool": 0.95,
       "data_query": 0.72,
+      "identifier": 0.85,
       "needs_classification": 0.45
     },
     "mutation_verbs": [

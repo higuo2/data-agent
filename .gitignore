@@ -5,6 +5,12 @@ __pycache__/
 *.egg-info/
 testdata/large-catalog/benchmark/
 testdata/large-catalog/data/
+testdata/large-catalog/catalog.json
+testdata/large-catalog/ontology.json
+out/
+
+# Local model switch. Keys stay in the environment, not in this file.
+config/local.json
 
 # Read-only upstream clones; not a runtime dependency.
 refs/

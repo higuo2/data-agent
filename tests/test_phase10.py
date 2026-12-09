@@ -4,19 +4,19 @@ import json
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.ontology_profile import profile_catalog, promote_candidate, write_proposals
-from enterprise_data_agent.plan_gen import ObjectGraph
-from enterprise_data_agent.planner import QueryPlanner
-from enterprise_data_agent.preflight import Preflight
-from enterprise_data_agent.retrieval import SemanticRetriever
-from enterprise_data_agent.routing import IntentRouter, ontology_data_signals
-from enterprise_data_agent.umodel import export_missing, load_pack
+from enterprise_data_agent.catalog import profile_catalog, promote_candidate, write_proposals
+from enterprise_data_agent.plan import ObjectGraph
+from enterprise_data_agent.plan import QueryPlanner
+from enterprise_data_agent.retrieve import Preflight
+from enterprise_data_agent.retrieve import SemanticRetriever
+from enterprise_data_agent.retrieve import IntentRouter, ontology_data_signals
+from enterprise_data_agent.catalog import export_missing, load_pack
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
-PACK = FIXTURE / "umodel"
-ONTOLOGY = FIXTURE / "benchmark" / "semantic_model.json"
-CATALOG = FIXTURE / "benchmark" / "catalog.json"
+FIXTURE = ROOT / "testdata" / "fixture"
+PACK = ROOT / "models"
+ONTOLOGY = FIXTURE / "legacy" / "semantic_model.json"
+CATALOG = FIXTURE / "catalog.json"
 _BANNED = ("合同", "订单", "客户", "回款", "发票", "应收", "负责人", "负责", "归谁")
 
 
@@ -27,7 +27,7 @@ def config() -> dict:
 
 @pytest.fixture(scope="module")
 def catalog() -> Catalog:
-    return Catalog.load(CATALOG, ONTOLOGY)
+    return Catalog.load(CATALOG, umodel_pack=PACK)
 
 
 @pytest.fixture(scope="module")
@@ -39,6 +39,34 @@ def test_config_data_signals_have_no_business_nouns(config):
     signals = config["routing"]["data_signals"]
     for word in _BANNED:
         assert word not in signals
+
+
+def test_identifier_pattern_routes_without_a_quantity_word(catalog, config):
+    confidence = config["routing"]["confidence"]
+    bare = IntentRouter(data_signals=config["routing"]["data_signals"], confidence=confidence).classify("查一下 SK-0001")
+    assert bare.intent == "needs_classification"
+    routed = IntentRouter(
+        data_signals=[],
+        confidence=confidence,
+        identifier_patterns=catalog.ontology["identifier_patterns"],
+    ).classify("查一下 SK-0001")
+    assert routed.intent == "data_query"
+    assert routed.confidence == confidence["identifier"]
+    candidate = IntentRouter(
+        data_signals=[],
+        confidence=confidence,
+        identifier_patterns=[{"regex": r"(?<![A-Za-z0-9_-])ZZ-\d+", "status": "candidate"}],
+    ).classify("瞅一眼 ZZ-9")
+    assert candidate.intent == "data_query"
+    blocked = IntentRouter(
+        mutation_verbs=config["routing"]["mutation_verbs"],
+        confidence=confidence,
+        identifier_patterns=catalog.ontology["identifier_patterns"],
+    ).classify("删除 SK-0001")
+    assert blocked.intent == "unsafe"
+    inspected = Preflight(catalog, config).inspect("查一下 SK-0001")
+    assert inspected["route"]["intent"] == "data_query"
+    assert any(match["value"] == "SK-0001" for match in inspected["entity_matches"])
 
 
 def test_entity_display_name_routes_without_config_noun(catalog, config):
@@ -66,10 +94,16 @@ def test_pack_covers_every_json_object(ontology):
         assert item in packed_ids
 
 
-def test_pack_alone_answers_q018(config, tmp_path):
-    stub = tmp_path / "semantic_model.json"
-    stub.write_text('{"dataset_version": "pack-only"}\n', encoding="utf-8")
-    catalog = Catalog.load(CATALOG, stub, umodel_pack=PACK)
+def test_pack_alone_answers_q018(config, monkeypatch):
+    real_read = Path.read_text
+
+    def guarded(self, *args, **kwargs):
+        if self.name == "semantic_model.json":
+            raise AssertionError("question path read semantic_model.json")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded)
+    catalog = Catalog.load(CATALOG, umodel_pack=PACK)
     result = QueryPlanner(catalog, config).plan("每个销售代表的订单数是多少？", execute=True)
     assert result.decision == "execute"
     assert result.plan.joins[0]["relationship_id"] == "order_to_rep"
@@ -88,7 +122,7 @@ def test_profile_writes_candidates_not_sql(catalog, config, tmp_path):
     assert docs
     assert all(doc["spec"]["status"] == "candidate" for doc in docs)
     assert any(doc["kind"] == "entity_set_link" for doc in docs)
-    from enterprise_data_agent.tools import ToolRegistry, ToolSpec
+    from enterprise_data_agent.agent import ToolRegistry, ToolSpec
     registry = ToolRegistry()
     with pytest.raises(ValueError, match="not allowed"):
         registry.register(ToolSpec("run_sql", "no", (), lambda arguments: {}))
@@ -149,12 +183,8 @@ def test_profile_settings_are_bounded(catalog, config):
 
 def test_candidate_alias_changes_large_catalog_top5(config, tmp_path):
     from test_phase6 import _load_generate
-    root = _load_generate().write_fixture(
-        tmp_path,
-        CATALOG,
-        ONTOLOGY,
-    )
-    catalog = Catalog.load(root / "benchmark/catalog.json", root / "benchmark/semantic_model.json")
+    root = _load_generate().write_fixture(tmp_path, CATALOG, PACK)
+    catalog = Catalog.load(root / "catalog.json", umodel_pack=PACK)
     question = "QX7口径汇总"
     before = [item.ref for item in SemanticRetriever(catalog, config["retrieval"]).retrieve(question)[1][:5]]
     assert "contracts.contract_header" not in before

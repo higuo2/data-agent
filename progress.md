@@ -32,15 +32,17 @@
 
 ## 现在到哪
 
-Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令行默认走 `DataAgent` 循环：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 仍由 `QueryPlanner` 填槽，**JOIN 由对象图计划生成器沿认证边走出**。UModel YAML pack 已覆盖 JSON 里的实体、边、指标、维、歧义和编号；不传 pack 时 JSON 仍是对照。
+Phase 1 到 Phase 14 已完成，`python -m pytest` → **239 passed**。命令行默认走 `DataAgent` 循环：路由、搜系统、搜表、定位编号、提交语义查询、执行计划。香港可挂起并在下一轮用同一 `SessionState` 恢复。`submit_semantic_query` 仍由 `QueryPlanner` 填槽，**JOIN 由对象图计划生成器沿认证边走出**。业务库只经包根的只读 `connector.py` 打开。问句本体来自 `models/`。`testdata/fixture/legacy/semantic_model.json` 只给 pack 对拍，CLI 不打开它。
+
+新的 SQLite 库不要手写 `catalog.json`。`cli catalog` 读 `sqlite_master` 和 `PRAGMA`，自己写出系统、表、列、主键和外键。`profile` 再按抽样起草实体、边、维、指标过滤、同值歧义和编号，全部是 `candidate`，写到 `--out`，不进 `models/`。人确认哪一个取值是正式口径、补上库里没有的业务叫法，再 `promote` 后放进 pack。`status: candidate` 的指标不会被拿去汇总；包里没写 `status` 的既有指标仍照常聚合。夹具里那份带说明文字的 `catalog.json` 只服务现有回归，不是接新库的做法。
 
 计划形状已加宽：`COUNT DISTINCT`、同粒度 `divide`、IN+比较+时间+口径过滤可组合。未建模的同比/环比/窗口仍拒绝。大脑目前是确定性策略，没有在线大模型。
 
-**还没有：** 在线模型选工具、多引擎 Connector、`rms`、BIRD。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。
+**还没有：** 在线模型选工具、MySQL Connector、`rms`、BIRD。MySQL 的目录要等 Connector 能读 `information_schema`，然后走同一条 `catalog` 命令。候选边和抽样别名已能离线产出，但问句时不会自动升成 `known`。
 
 ### 给下一个 session 的第一件事
 
-评审通过后做 **Phase 11**。规格在文末「下一步」，不要只看那一节的标题。不接 MySQL，不导入 `rms` / `bird_*`。动手前等用户说「执行 / 继续」。
+评审通过后做 **Phase 15：在线模型**。规格在文末「下一步」。动手前等用户说「执行 / 继续」。`needs_classification` 的口语到那时才交给模型，模型仍不写 SQL。
 
 只读参考（已 clone，未接入运行时）：`refs/UnifiedModel`（alibaba/UnifiedModel）、`refs/auto-ontology`（NVIDIA/auto-ontology）。目录在 `.gitignore` 里，不是依赖。
 
@@ -53,7 +55,7 @@ Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令�
        → submit_semantic_query（SemanticRequest → PlanGenerator 沿认证边出计划）
        → 澄清则 ask_user 挂起；可执行则 execute_plan
        → 0 行则有界重试同一语义请求；fanout_risk 不换边、不执行
-  → QueryPlanValidator + QueryExecutor（仅 SQLite）
+  → QueryPlanValidator + QueryExecutor → SqliteConnector（只读业务库）
 ```
 
 ## 问句目标怎么走（对齐主管）
@@ -70,7 +72,7 @@ Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令�
   → 需要时多步再查，再分析；自动探索用同一套工具
 ```
 
-代码入口：`src/enterprise_data_agent/`。配置：`config/default.json`。夹具：`testdata/enterprise-data-agent-fixture/`。大目录生成器：`testdata/large-catalog/generate.py`（测试时写临时目录，不入库）。
+代码入口：`src/enterprise_data_agent/`（`catalog/`、`retrieve/`、`plan/`、`agent/`，包根只留 `connector.py`）。配置：`config/default.json`。模型包：`models/`。夹具：`testdata/fixture/`。大目录生成器：`testdata/large-catalog/generate.py`（测试时写临时目录，不入库）。
 
 ## 已完成
 
@@ -140,12 +142,54 @@ Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令�
 
 ### Phase 10 — Auto Ontology 候选包
 
-- `ontology_profile.py`：只读打开 SQLite，用 `PRAGMA table_info` / `foreign_key_list` 扫结构，再对文本列 `SELECT DISTINCT ... LIMIT ?` 抽样。库文件为空或打不开时退回目录里的列和外键。产出实体、1:N 边、低基数维，全部 `status: candidate`。
+- `ontology_profile.py`：只读打开 SQLite，用 `PRAGMA table_info` / `foreign_key_list` 扫结构，再对文本列 `SELECT DISTINCT ... LIMIT ?` 抽样。库文件为空或打不开时退回目录里的列和外键。产出实体、1:N 边、低基数维，全部 `status: candidate`。同一条 `profile` 后来还起草指标、歧义和编号，见下面「接库」。
 - `promote_candidate` 必须有 reviewer 才把 `candidate` 改成 `known`。默认基数仍是 `one_to_many`，升状态之后没有 role/current 仍然 `fanout_risk`。人审可以同时把基数改成 `many_to_one`。
 - 不注册、不调用 `run_sql`。问句路径不跑 profiler。
-- `export_missing` 把 JSON 里还没有的对象写入 `testdata/enterprise-data-agent-fixture/umodel/`。pack 覆盖全部实体、边、指标、维、歧义和编号。只加载 pack、JSON 只留版本号时，Q018 仍能执行。已有 YAML 不覆盖。
+- `export_missing` 把 JSON 里还没有的对象写入 pack 目录（现在是 `models/`）。pack 覆盖全部实体、边、指标、维、歧义和编号。只加载 pack 时 Q018 仍能执行。已有 YAML 不覆盖。
 - `routing.data_signals` 去掉「合同 / 订单 / 客户 / 回款 / 发票 / 应收 / 负责人 / 归谁」。这些词从实体 `display_name` 和指标、维别名来。只剩配置里的量词时，「看看合同」不会当成问数。
 - 大目录：没有候选别名时 `QX7口径汇总` 的 Top-5 不含 `contracts.contract_header`；加上 `status: candidate` 的别名后进入 Top-5。把 `order_to_rep` 换成同路径的 candidate 边，Q018 拒绝且不执行。
+
+### Phase 11 — 只读 SQLite Connector
+
+- `connector.py` 在包根。`open_sqlite` 从 `config.sqlite` 读 `query_only` 和 `busy_timeout_ms`（毫秒换成秒）。只接受 `SELECT` / `PRAGMA`；`INSERT` 在进驱动前拒绝。
+- `QueryExecutor`、`ExactEntityLinker`、`ontology_profile` 都经这个类打开业务库，并可注入假 Connector。渲染和引号仍在执行器与编号定位里。
+- 会话库不在本阶段。`sqlite3.connect` 的 pytest 只扫业务源码，允许出现的文件是 `connector.py`。
+
+### Phase 12 — 目录整理
+
+- 源码按依赖分成 `catalog/`、`retrieve/`、`plan/`、`agent/`。包根库模块只剩 `connector.py`。没有平铺转发文件。`executor.py` 仍在 `plan/`。
+- 模型包在 `models/crm`、`contracts`、`sales`、`finance`、`shared`。七个非 ASCII 文件名改成短英文，YAML 里的 id 和正则没改。
+- 夹具在 `testdata/fixture/`：`catalog.json` 与 `data/*.sqlite` 同级，`questions.jsonl`、`generate_data.py` 也在这里。`legacy/semantic_model.json` 只给对拍。
+- `Catalog.load` 的根目录是 `catalog.json` 所在目录。问句必填 `--umodel-pack`。`__main__.py` 去掉了 `--ontology`。
+- 大目录生成器从 pack 写出 `ontology.json`，不再复制 `semantic_model.json`。Top-5 和 40 题矩阵没改权重。
+- 根上 `Makefile` 的 `make test` 只跑 `python -m pytest`。
+
+### Phase 13 — 运维 CLI
+
+- 新入口 `python -m enterprise_data_agent.cli`。问句仍走 `python -m enterprise_data_agent`。
+- `profile` 调用已有扫描，`--out` 必填，路径里带 `models` 就拒绝。写出的对象都是 `candidate`。除了实体、边、维，还写 `metric/`、`constraint/`、`identifier/`。
+- `promote` 没有评审人或评审人是空白就失败，文件不改。不带 `--cardinality` 时基数不动，并写入 `reviewed_by`。
+- `validate` 只读 pack 和 `catalog.json`。不认识的 `kind`、缺 `spec`、`status` 既不是 `known` 也不是 `candidate` 开头，都会失败。指标模型、边的两端、维字段、实体 `canonical_key` 必须对上目录里的表。组合指标的分子分母、被减数减数必须是本包里的指标 id。不要求每张表另有实体文件。
+- 已知的一对多、又没有 role/current 的边：已经写了 `fanout_warning` 的留在包里，查询校验会引用这段警告并拒绝聚合。没有这段警告的会被 `validate` 拒绝。`contract_to_terms`、`order_to_refunds`、`invoice_to_allocations` 原来就是这种静默边，补上了警告。问句结果不变，这三条本来就不能拿去聚合。
+- `make validate` 和 `make profile` 只转调 CLI。`profile` 写到 `out/profile`，不写进 `models/`。
+
+### Phase 14 — CI
+
+- `.github/workflows/test.yml`：`push` 和 `pull_request` 上 `pip install -e ".[dev]"`，然后 `python -m pytest`。Python 3.12。不启数据库，不设 API key，没有手动的模型 workflow。
+- 密钥扫描在 `tests/test_phase14.py`，本机和 CI 同一条。扫 `config/default.json` 和 `models/**/*.yaml`。`BEGIN PRIVATE KEY`、`AKIA` 失败。名为 `api_key`、`apikey`、`secret`、`password` 的字段，值不是空、也不是全大写的环境变量名，就失败。`example_identifier: SK-0001` 和 `SK-` 正则放过。
+- `.gitignore` 增加 `config/local.json`。
+
+### 接库 — 目录从数据库生成
+
+- `python -m enterprise_data_agent.cli catalog --config config/default.json --out <catalog.json> --system <id>=<sqlite 文件>`。可以重复 `--system`。
+- 只读打开库，`SELECT` `sqlite_master` 列出表，`PRAGMA table_info` / `foreign_key_list` 收列、主键和外键。跳过 `sqlite_*`。不写表说明，不写指标。
+- 库文件必须落在这份 `catalog.json` 的父目录里面，和问句加载时的路径检查一样。
+- `profile` 接着起草，仍全部 `candidate`，仍不写进 `models/`：
+  - 数值列配上「取值只出现在这一列」的低基数文本列，每个取值一份 `sum` 过滤，例如 `status='SIGNED'` 和 `status='VOID'` 各一份。不把其中一个当成公司口径，也不编业务别名。
+  - 同一个不含数字的抽样值出现在两列或更多列，写一条歧义，角色指向这两列已经生成的维。问句里出现这个值就澄清。
+  - 一列里至少两个值共用字母前缀加数字后缀（如 `SK-0001`、`SK-0002`），写一条编号正则，绑定这张表和这一列。两列都像编号就两条都写。
+- 问句如果只点了数值列名、没点取值，走澄清。如果只点中一个仍是 `candidate` 的取值，拒绝执行，原因 `metric_not_certified`。候选歧义和候选编号一旦装进本体就可以用来澄清和精确查找。包里没有 `status` 字段的指标保持可用。
+- 之后人 `promote` 确认的文件放进 `models/`，再 `validate`。
 
 ### 证据
 
@@ -157,6 +201,13 @@ Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令�
 - Phase 8：Q001 轨迹为 route → 检索 → 定位 → submit → execute；「你好」和「删掉合同」不执行；香港先澄清再「买方」执行；改 `agent.max_steps=2` 后 Q001 在执行前停止。
 - 2026-12-02：`python -m pytest` → **207 passed**（上项 187 个加上 Phase 9 共 20 个）。
 - 2026-12-07：`python -m pytest` → **218 passed**（上项 207 个加上 Phase 10 共 11 个）。
+- 2026-12-07：`python -m pytest` → **223 passed**（上项 218 个加上 Phase 11 共 5 个）。签约合同额聚合仍执行；`INSERT` 被拒绝且行数不变；`busy_timeout_ms` 改为 1500 时连接超时是 1.5 秒。
+- 2026-12-08：`python -m pytest` → **226 passed**（上项 223 个加上 Phase 12 共 3 个）。`PYTHONPATH=src python -m enterprise_data_agent --catalog testdata/fixture/catalog.json --umodel-pack models --question "SK-0001 的含税合同金额是多少？"` → `execute`，1 行，`80000.0 HKD`。不读 `semantic_model.json` 时 Q018 仍执行。
+- 2026-12-08：`python -m pytest` → **231 passed**（上项 226 个加上 Phase 13 共 5 个）。现有 `models/` 加 `testdata/fixture/catalog.json` 时 `validate` 通过；临时的 known 1:N 且无 role/current 失败；把指标模型改成不存在的表、或把付款率分子改成不存在的 id，失败信息里有该文件名。
+- 2026-12-09：`python -m pytest` → **232 passed**。`cli catalog` 从自建 SQLite 写出 `warehouse.sku` 与 `warehouse.inventory`，外键是 `sku_id → sku`，不含 `sqlite_sequence`。库文件不在目录父路径内则拒绝。
+- 2026-12-09：`python -m pytest` → **233 passed**。自建库 `deals` 含 `SK-0001`/`SIGNED` 与 `SK-0002`/`VOID`，买方城市和卖方城市都有「香港」。`profile` 写出 `status='SIGNED'` 与 `status='VOID'`、香港歧义、`SK-` 编号。问「signed_amount 的金额是多少」澄清且不执行；问「SIGNED 的金额是多少」拒绝，原因 `metric_not_certified`；问「香港的金额」澄清。`SK-0001` 精确命中 `contract_number`。既有夹具问句仍通过。
+- 2026-12-09：`python -m pytest` → **234 passed**。问句命中包里任意编号正则（含 `candidate`）即 `data_query`，置信度读 `routing.confidence.identifier`（0.85）。「查一下 SK-0001」不再停在 `needs_classification`，并精确命中 `contract_number`。「删除 SK-0001」仍是 `unsafe`。没有正则时这句话仍待分类。
+- 2026-12-09：`python -m pytest` → **239 passed**。现有 `config/default.json` 和 `models/` 通过密钥扫描。临时 `api_key: sk-live-abc`、`BEGIN PRIVATE KEY`、`AKIA` 失败；`DATA_AGENT_API_KEY`、空密码、`SK-0001` 通过。`.gitignore` 含 `config/local.json`。workflow 只跑 pytest，不含 MySQL，也没有 `workflow_dispatch`。
 - Phase 9：Q018 `COUNT(DISTINCT order_id)` 且不连 `order_items`；「订单付款率」两条认证计划相除；「今年每月比较华南和香港的买方签约合同额前 5，金额大于 100000」同时带 IN、比较、月桶、SIGNED；改 `max_join_hops=0` 后买方城市不可达。
 
 ## 语义平台怎么接
@@ -164,18 +215,20 @@ Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令�
 ### 三块职责
 
 - **UModel**：对象图真源（pack）+ **计划生成**（Phase 9 的 Python `PlanGenerator`：语义请求 → 沿认证边 → `QueryPlan` → 方言 SQL）。官方 Query Service / MCP `query_spl_execute` 不是问句路径：那是让模型写查询文本。
-- **Auto Ontology**：离线扫表结构和抽样，产出描述、同义词、候选边、歧义提示，全部 `candidate`。人审后升 `known` 或写成认证指标。禁止提案自动变 `known`，禁止 `run_sql`。
+- **Auto Ontology**：离线扫表结构和抽样，产出候选实体、边、维、按取值拆开的指标、同值歧义、编号形状，全部 `candidate`。人确认哪份取值是正式口径并补业务别名，再升 `known`。禁止提案自动变 `known`，禁止 `run_sql`。
 - **Agent**：多步调用工具；提交语义请求；拿计划让 Connector 取数；检查结果；必要时再查或反问。
 
 ### 离线 vs 问句时
 
 ```
 【离线】                                      【问句时】
-表结构 + 抽样
-  → Auto Ontology 出候选 YAML                  Agent 循环
-  → 人审口径 / 一对多边 / 指标                  → 语义请求
-  → pack 进入同一 models 目录                   → 计划生成器（内存对象图）
-                                               → Connector
+给连接
+  → 引擎目录生成 catalog.json                  Agent 循环
+    （SQLite：sqlite_master；MySQL 待接）        → 语义请求
+  → 扫描出候选 YAML                             → 计划生成器（内存对象图）
+    （实体、边、维、指标、歧义、编号）
+  → 人确认取值和一对多边                       → Connector
+  → 签过字的文件进入 models/
 ```
 
 问句时不跑 Auto Ontology，不让模型写 SQL/SPL 字符串。
@@ -185,7 +238,7 @@ Phase 1 到 Phase 10 已完成，`python -m pytest` → **218 passed**。命令�
 | 东西 | 格式 | 谁维护 |
 |------|------|--------|
 | UModel pack | YAML 目录 | 提案 + 人审 |
-| `semantic_model.json` | 未迁完的对照 | 迁完后不再当真源 |
+| `testdata/fixture/legacy/semantic_model.json` | 只给 pack 对拍 | 问句路径不读 |
 | `catalog.json` | 物理表/列/库路径 | 以后可与 Storage 对齐 |
 | `config/default.json` | 阈值、句式、重试 | 不改成 YAML |
 
@@ -198,9 +251,10 @@ Phase 7 先拆了合同/客户切片。Phase 10 把其余 JSON 对象补进同�
 - Agent 循环已有，但选工具是固定顺序，不是模型决策。`search_systems` 的结果还没有回写进规划器。
 - 同比、环比、窗口，当前会 `unmatched_constraint`。变宽靠计划生成器加算子和 Agent 多步查询，不靠模型写 SQL。认证多跳（如退款 → 订单 → 销售代表）已可走；未建模或带 `fanout_warning` 的边仍拒绝。
 - 检索仍是词法。候选别名只加召回分，不会变成认证指标。抽样别名是库里的短文本，不是模型生成的同义词。
-- 执行器只有 SQLite。没有 Connector 接口。没有 `rms`、没有 BIRD。
+- 已有只读 SQLite Connector。没有 MySQL。没有 `rms`、没有 BIRD。
 - 没有在线模型。槽位是词法或测试注入。
-- 不传 `--umodel-pack` 时仍读 JSON。pack 已能单独支撑同一份本体。
+- 问句路径必须传 `--umodel-pack`。手写 JSON 只留在 `testdata/fixture/legacy/`，给对拍测试。
+- 物理目录不手写。SQLite 用 `cli catalog` 从库里生成。指标过滤、同值歧义、编号形状由 `profile` 从抽样起草。人确认哪个取值是正式口径、补业务别名，并签一对多边。MySQL 还不能这样生成。
 - 没有生产权限、审计、预算。
 
 测试与夹具限制：
@@ -211,6 +265,8 @@ Phase 7 先拆了合同/客户切片。Phase 10 把其余 JSON 对象补进同�
 
 ## 决策
 
+- 接库是为了少写，不是多写一份清单。人可以审，但不能被要求把几百张表的列敲进 `catalog.json`，也不能从零写每一条指标、歧义和编号。SQLite 已经从 `sqlite_master` 生成目录，`profile` 按抽样起草这三类 YAML。`status: candidate` 的指标不能聚合。Phase 16 的 MySQL 用同一条 `catalog` 命令读 `information_schema`，不另做一套手工目录。表注释和列注释到那时再抽成别名。
+- 问数信号不靠把口语量词越加越长。配置里的量词仍在。实体显示名、指标和维的别名也算。包里任意编号正则命中（含 `candidate`）直接 `data_query`，置信度是 `routing.confidence.identifier`。写操作仍先拒绝。对不上这些的句子仍是 `needs_classification`，等 Phase 15 的在线模型分类，不在规则里猜。
 - 主管要的是语义平台出计划 + 厚 Agent 取数，不是「四种 SQL 形状封顶」。Phase 1–7 的校验、检索、pack 加载留下；Phase 8 把规划升为 `submit_semantic_query` 工具；Phase 9 已换成对象图计划生成。
 - 模型提交语义请求，不提交 SQL、SPL、JOIN 列表、物理列名。计划生成器可以输出带方言的可执行 SQL；那不是「模型写 SQL」。
 - 扇出、未认证口径、角色不清：澄清或拒绝。Agent 重试只改语义请求里的过滤/指标/系统选择，不换未认证边。
@@ -225,7 +281,7 @@ Phase 7 先拆了合同/客户切片。Phase 10 把其余 JSON 对象补进同�
 
 ## 下一步
 
-Phase 10 已完成。下面 8 步已批准（2026-12-07 调整：共存大考挪到模型能选工具之后）。未点名的阶段不要提前开工。同比、环比、窗口仍是计划生成器的缺口，不插进这 8 步。每阶段做完：测试、README 里受影响的命令、本文件的证据和限制；然后停，等用户说「执行 / 继续」再做下一阶段。
+Phase 14 已完成。下面从 Phase 15 起。未点名的阶段不要提前开工。同比、环比、窗口仍是计划生成器的缺口，不插进这些步骤。每阶段做完：测试、README 里受影响的命令、本文件的证据和限制；然后停，等用户说「执行 / 继续」再做下一阶段。
 
 每一阶段共同规则：
 
@@ -234,7 +290,7 @@ Phase 10 已完成。下面 8 步已批准（2026-12-07 调整：共存大考挪
 - `fanout_risk`、未认证边、角色不清：澄清或停止。不换一条未认证边再试。
 - 明文 key、连接密码不进 Git。`config/local.json` 从 Phase 14 起写入 `.gitignore`。
 
-### Phase 11 — 只读 Connector，只包现有 SQLite（下一刀）
+### Phase 11 — 只读 Connector，只包现有 SQLite（已完成）
 
 **目的。** 问句路径上所有打开业务库的地方收成一个只读 SQLite Connector。执行器、编号定位、离线扫表都走这一层。Phase 17 的 HTTP 会话库要写入，不走这个只读 Connector，可以自己打开 SQLite。
 
@@ -263,7 +319,7 @@ Phase 10 已完成。下面 8 步已批准（2026-12-07 调整：共存大考挪
 - 用 pytest 扫描业务路径上的 `sqlite3.connect`，只允许出现在 `connector.py`（本阶段就是 `src/enterprise_data_agent/connector.py`）。这条扫的是问数用的只读库。Phase 17 的可写会话库不在这条断言里，会话模块可以自己 `sqlite3.connect`。Phase 12 把 `connector.py` 留在包根时，只改这条测试允许的路径，不删掉测试。
 - 本文件写上命令和通过数。已知限制里「执行器只有 SQLite、没有 Connector 接口」改成「已有 SQLite Connector，还没有 MySQL」。
 
-### Phase 12 — 目录整理
+### Phase 12 — 目录整理（已完成）
 
 **目的。** 运行时代码、配置、模型包、夹具各归其位。`src/enterprise_data_agent/` 里现在平铺约 15 个模块，按依赖方向收成 4 个子包。问句路径只读 pack，不再读 `semantic_model.json`。规划、打分、工具顺序不改。
 
@@ -342,7 +398,7 @@ Phase 13 的 `cli.py` 放在包根上，不放进 `agent/`，这样 `python -m e
 - 大目录 9 条召回题黄金表仍在 Top-5。原有行为矩阵的决策不变。
 - `python -m pytest` 全绿。包根上的库模块只剩 `connector.py`（另有 `__init__.py`、`__main__.py`）。`connector.py` 不 import 四个子包。`catalog` 不 import `retrieve`、`plan`、`agent`。本文件记录新路径和通过数。
 
-### Phase 13 — 运维 CLI
+### Phase 13 — 运维 CLI（已完成）
 
 **目的。** 工程师用命令维护 pack：扫 SQLite 出候选、人审升格、检查已知边能不能拿去聚合。审 YAML 不走 HTTP。
 
@@ -376,7 +432,7 @@ python -m enterprise_data_agent.cli validate --pack models --catalog <catalog.js
 - 引用：现有 pack 加对应 `catalog.json` 时 `validate` 通过。临时把指标 `spec.model` 改成目录里没有的表，或把组合指标的 `numerator` 改成不存在的 id，`validate` 失败并打印该文件。
 - 问句测试仍全绿。
 
-### Phase 14 — CI
+### Phase 14 — CI（已完成）
 
 **目的。** 每次 push / PR 在没有 key、没有 MySQL 的情况下跑完测试，并挡住把密钥写进配置或 pack。
 
@@ -452,7 +508,7 @@ python -m enterprise_data_agent.cli validate --pack models --catalog <catalog.js
 - 渲染器按引擎选引号：SQLite 双引号，MySQL 反引号。`config.query_plan.time_bucket_sql` 改成按引擎分两套模板；SQLite 那套必须渲染出与现在相同的 `strftime` 表达式，已有执行测试的 SQL 形状不变。模板仍在配置里，不写死在业务代码里。
 - 编号定位走同一个工厂。跨引擎禁止出现在同一条 SQL 里。要对齐两个系统，仍是两次语义请求再在内存里对结果（Phase 5 的做法）。
 
-**pack。** 可以手写。`models/rms/` 用 SQLite Connector。`models/bird_<库名>/` 用 MySQL。导入时在本文件写来源：`rms` 来自旧招聘工作 `Hoiikk/umodel-agent-platform`，`bird_*` 来自 BIRD 的 `bird-mini-dev`。整份 BIRD 数据不进 Git。Phase 13 的 `profile` 在本阶段扩展为：MySQL 的列和外键也经 Connector 读取，产出仍全部是 `candidate`。没有只读账号或库文件时，不虚构一份数据然后宣称大考通过；本文件记下缺什么，阶段停在这里。
+**目录和 pack。** 物理目录不手写。SQLite 已经由 `cli catalog` 生成。本阶段给 MySQL Connector 补上 `information_schema` 的表、列、主键、外键之后，同一条命令生成 MySQL 系统的目录。人审 `profile` 起草的候选 YAML，确认正式口径并补业务别名。`models/rms/` 用 SQLite Connector。`models/bird_<库名>/` 用 MySQL。导入时在本文件写来源：`rms` 来自旧招聘工作 `Hoiikk/umodel-agent-platform`，`bird_*` 来自 BIRD 的 `bird-mini-dev`。整份 BIRD 数据不进 Git。`profile` 扩展为：MySQL 的列和外键也经 Connector 读取，产出仍全部是 `candidate`。没有只读账号或库文件时，不虚构一份数据然后宣称大考通过；本文件记下缺什么，阶段停在这里。
 
 **评测断言（对假模型或已启用的模型都一样）。**
 

@@ -4,24 +4,24 @@ from pathlib import Path
 import pytest
 from enterprise_data_agent.agent import DataAgent
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.plan_gen import ObjectGraph, PlanGenerator
-from enterprise_data_agent.planner import QueryPlanner
-from enterprise_data_agent.queryplan import (
+from enterprise_data_agent.plan import ObjectGraph, PlanGenerator
+from enterprise_data_agent.plan import QueryPlanner
+from enterprise_data_agent.plan import (
     ISSUE_FANOUT_RISK,
     ISSUE_GRAIN_MISMATCH,
     QueryPlan,
     QueryPlanValidator,
 )
-from enterprise_data_agent.semantic import SemanticRequest
+from enterprise_data_agent.plan import SemanticRequest
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
-QUESTIONS = FIXTURE / "benchmark" / "questions.jsonl"
+FIXTURE = ROOT / "testdata" / "fixture"
+QUESTIONS = FIXTURE / "questions.jsonl"
 
 
 @pytest.fixture(scope="module")
 def catalog() -> Catalog:
-    return Catalog.load(FIXTURE / "benchmark/catalog.json", FIXTURE / "benchmark/semantic_model.json")
+    return Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
 
 
 @pytest.fixture(scope="module")

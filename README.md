@@ -10,9 +10,8 @@
 
 ```sh
 PYTHONPATH=src python -m enterprise_data_agent \
-  --catalog testdata/enterprise-data-agent-fixture/benchmark/catalog.json \
-  --ontology testdata/enterprise-data-agent-fixture/benchmark/semantic_model.json \
-  --umodel-pack testdata/enterprise-data-agent-fixture/umodel \
+  --catalog testdata/fixture/catalog.json \
+  --umodel-pack models \
   --question "SK-0001 的含税合同金额是多少？"
 ```
 
@@ -25,4 +24,13 @@ python -m pip install -e ".[dev]"
 pytest
 ```
 
-218 个测试。其中 26 个覆盖目录、路由、检索、编号和歧义；38 个覆盖查询计划的接受、拒绝和只读执行；13 个覆盖从问句到计划的接受和拒绝；14 个覆盖槽位填充和多轮澄清；18 个覆盖时间分桶、比较、`IN` 和 Top-N；9 个覆盖版本过滤、组合指标、快照日期和跨系统映射；50 个覆盖大目录三级检索、Top-5 召回、扇出零逃逸和 40 题行为矩阵；7 个覆盖 UModel YAML pack 与手写 JSON 对拍；12 个覆盖 Agent 循环、工具注册、澄清恢复和有界重试；20 个覆盖对象图走边、`COUNT DISTINCT`、同粒度比率、过滤组合和扇出/口径反例；11 个覆盖候选包扫描、人审升格、pack 覆盖 JSON、业务词改从实体来，以及候选别名对 Top-5 的影响。执行测试仍用 `testdata/enterprise-data-agent-fixture/` 里的本地 SQLite。需要 `PyYAML`。
+239 个测试。其中 26 个覆盖目录、路由、检索、编号和歧义；38 个覆盖查询计划的接受、拒绝和只读执行；13 个覆盖从问句到计划的接受和拒绝；14 个覆盖槽位填充和多轮澄清；18 个覆盖时间分桶、比较、`IN` 和 Top-N；9 个覆盖版本过滤、组合指标、快照日期和跨系统映射；50 个覆盖大目录三级检索、Top-5 召回、扇出零逃逸和 40 题行为矩阵；7 个覆盖 UModel YAML pack 与手写 JSON 对拍；12 个覆盖 Agent 循环、工具注册、澄清恢复和有界重试；20 个覆盖对象图走边、`COUNT DISTINCT`、同粒度比率、过滤组合和扇出/口径反例；12 个覆盖候选包扫描、人审升格、pack 覆盖 JSON、业务词改从实体来，以及候选别名对 Top-5 的影响；5 个覆盖只读 SQLite Connector、拒绝写入、超时配置和假连接注入；3 个覆盖包分层、import 方向和夹具新路径；7 个覆盖 `profile` / `promote` / `validate`、从 SQLite 生成目录，以及按抽样起草指标、歧义和编号；5 个覆盖密钥扫描和 CI workflow。`.github/workflows/test.yml` 在 push 和 PR 上跑同一套 pytest。业务库经包根 `connector.py` 只读打开。问句读 `models/`，夹具在 `testdata/fixture/`。需要 `PyYAML`。`make test` 跑测试，`make validate` 检查 `models/`，`make profile` 把候选写到 `out/profile`。
+
+维护 pack：
+
+```sh
+PYTHONPATH=src python -m enterprise_data_agent.cli catalog --config config/default.json --out <目录/catalog.json> --system <id>=<sqlite 文件>
+PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog testdata/fixture/catalog.json
+PYTHONPATH=src python -m enterprise_data_agent.cli profile --catalog testdata/fixture/catalog.json --config config/default.json --out out/profile
+PYTHONPATH=src python -m enterprise_data_agent.cli promote --path <某个.yaml> --reviewer <名字>
+```

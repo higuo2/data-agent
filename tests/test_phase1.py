@@ -3,19 +3,19 @@ import json
 import copy
 from pathlib import Path
 import pytest
-from enterprise_data_agent.ambiguity import AmbiguityDetector
+from enterprise_data_agent.retrieve import AmbiguityDetector
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.linking import ExactEntityLinker
-from enterprise_data_agent.preflight import Preflight
-from enterprise_data_agent.retrieval import SemanticRetriever
-from enterprise_data_agent.routing import IntentRouter
+from enterprise_data_agent.retrieve import ExactEntityLinker
+from enterprise_data_agent.retrieve import Preflight
+from enterprise_data_agent.retrieve import SemanticRetriever
+from enterprise_data_agent.retrieve import IntentRouter
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
+FIXTURE = ROOT / "testdata" / "fixture"
 
 @pytest.fixture(scope="module")
 def catalog() -> Catalog:
-    return Catalog.load(FIXTURE / "benchmark/catalog.json", FIXTURE / "benchmark/semantic_model.json")
+    return Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
 
 @pytest.fixture(scope="module")
 def config() -> dict:
@@ -31,13 +31,13 @@ def test_catalog_has_foreign_key_metadata(catalog):
     assert any(fk["column"] == "order_id" and fk["references_table"] == "orders" for fk in table.foreign_keys)
 
 def test_catalog_rejects_database_path_escape(tmp_path):
-    fixture = Path(__file__).resolve().parents[1] / "testdata/enterprise-data-agent-fixture"
-    raw = json.loads((fixture / "benchmark/catalog.json").read_text(encoding="utf-8"))
+    fixture = Path(__file__).resolve().parents[1] / "testdata/fixture"
+    raw = json.loads((fixture / "catalog.json").read_text(encoding="utf-8"))
     raw["systems"][0]["database_file"] = "../../../../etc/passwd"
     path = tmp_path / "catalog.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="escapes fixture root"):
-        Catalog.load(path, fixture / "benchmark/semantic_model.json")
+        Catalog.load(path, fixture.parent.parent / "models")
 
 def test_router_classifies_greeting(config):
     route = IntentRouter(**_router_args(config)).classify("你好")
@@ -91,17 +91,17 @@ def test_retriever_uses_chinese_character_ngrams(catalog):
     candidates = SemanticRetriever(catalog, _retrieval_settings()).search("香港地区的已签合同金额是多少", limit=8)
     assert "contracts.contract_header" in [c.ref for c in candidates]
 
-def test_exact_linker_finds_contract_identifier(catalog):
+def test_exact_linker_finds_contract_identifier(catalog, config):
     refs = {"contracts.contract_header", "contracts.contract_version"}
-    matches = ExactEntityLinker(catalog).link("SK-0001 的合同金额", refs)
+    matches = ExactEntityLinker(catalog, config=config).link("SK-0001 的合同金额", refs)
     assert any(m.value == "SK-0001" and m.table == "contracts.contract_header" and m.column == "contract_number" for m in matches)
 
-def test_exact_linker_respects_candidate_allowlist(catalog):
-    matches = ExactEntityLinker(catalog).link("SK-0001 的合同金额", {"sales.orders"})
+def test_exact_linker_respects_candidate_allowlist(catalog, config):
+    matches = ExactEntityLinker(catalog, config=config).link("SK-0001 的合同金额", {"sales.orders"})
     assert matches == []
 
-def test_exact_linker_parameterizes_injected_suffix(catalog):
-    matches = ExactEntityLinker(catalog).link("SK-0001' OR 1=1 --", {"contracts.contract_header"})
+def test_exact_linker_parameterizes_injected_suffix(catalog, config):
+    matches = ExactEntityLinker(catalog, config=config).link("SK-0001' OR 1=1 --", {"contracts.contract_header"})
     assert all(m.rows == 1 for m in matches)
     assert len(matches) == 1
 

@@ -1,0 +1,14 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: invoice_to_allocations
+  domain: finance
+spec:
+  from: finance.invoices.invoice_id
+  to: finance.payment_allocations.invoice_id
+  cardinality: one_to_many
+  status: known
+  measure_field: allocated_amount
+  fanout_warning: allocations repeat for one invoice

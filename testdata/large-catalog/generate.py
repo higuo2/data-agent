@@ -1,10 +1,13 @@
 # 大目录：在 4 个核心系统上再生成约 26 个干扰系统、同名列和废弃表。只写元数据，不造业务行。
+# 本体从 models/ pack 装出，不复制 semantic_model.json。
 from __future__ import annotations
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-CORE = ROOT.parent / "enterprise-data-agent-fixture"
+REPO = ROOT.parent.parent
+CORE = ROOT.parent / "fixture"
 CORE_DOMAINS = {
     "crm": "customer_master",
     "contracts": "contract_lifecycle",
@@ -116,24 +119,27 @@ def build_catalog(core: dict) -> dict:
     }
 
 
-def write_fixture(dest: Path, core_catalog: Path, ontology: Path) -> Path:
+def write_fixture(dest: Path, core_catalog: Path, pack_dir: Path) -> Path:
     dest = Path(dest)
-    (dest / "benchmark").mkdir(parents=True, exist_ok=True)
     (dest / "data").mkdir(parents=True, exist_ok=True)
     core = json.loads(Path(core_catalog).read_text(encoding="utf-8"))
     catalog = build_catalog(core)
-    (dest / "benchmark" / "catalog.json").write_text(
+    (dest / "catalog.json").write_text(
         json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    (dest / "benchmark" / "semantic_model.json").write_text(
-        Path(ontology).read_text(encoding="utf-8"), encoding="utf-8"
+    src = str(REPO / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    from enterprise_data_agent.catalog.umodel import load_pack
+    (dest / "ontology.json").write_text(
+        json.dumps(load_pack(pack_dir), ensure_ascii=False, indent=2), encoding="utf-8"
     )
     (dest / "data" / "dummy.sqlite").write_bytes(b"")
     return dest
 
 
 if __name__ == "__main__":
-    out = write_fixture(ROOT, CORE / "benchmark/catalog.json", CORE / "benchmark/semantic_model.json")
-    catalog = json.loads((out / "benchmark/catalog.json").read_text(encoding="utf-8"))
+    out = write_fixture(ROOT, CORE / "catalog.json", REPO / "models")
+    catalog = json.loads((out / "catalog.json").read_text(encoding="utf-8"))
     n_tables = sum(len(s.get("tables") or []) for s in catalog["systems"])
     print(f"Wrote {len(catalog['systems'])} systems, {n_tables} tables under {out}")

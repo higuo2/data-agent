@@ -4,16 +4,15 @@ import json
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.planner import QueryPlanner
-from enterprise_data_agent.preflight import Preflight
-from enterprise_data_agent.queryplan import ISSUE_FANOUT_RISK, ISSUE_RELATIONSHIP_NOT_APPROVED, QueryPlan, QueryPlanValidator
-from enterprise_data_agent.retrieval import SemanticRetriever
+from enterprise_data_agent.plan import QueryPlanner
+from enterprise_data_agent.retrieve import Preflight
+from enterprise_data_agent.plan import ISSUE_FANOUT_RISK, ISSUE_RELATIONSHIP_NOT_APPROVED, QueryPlan, QueryPlanValidator
+from enterprise_data_agent.retrieve import SemanticRetriever
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
-QUESTIONS = FIXTURE / "benchmark" / "questions.jsonl"
-CORE_CATALOG = FIXTURE / "benchmark" / "catalog.json"
-CORE_ONTOLOGY = FIXTURE / "benchmark" / "semantic_model.json"
+FIXTURE = ROOT / "testdata" / "fixture"
+QUESTIONS = FIXTURE / "questions.jsonl"
+CORE_CATALOG = FIXTURE / "catalog.json"
 
 RECALL_CASES = [
     ("去年签署的合同总金额是多少？", ["contracts.contract_header"]),
@@ -90,17 +89,17 @@ def _load_generate():
 @pytest.fixture(scope="module")
 def large_root(tmp_path_factory):
     dest = tmp_path_factory.mktemp("large-catalog")
-    return _load_generate().write_fixture(dest, CORE_CATALOG, CORE_ONTOLOGY)
+    return _load_generate().write_fixture(dest, CORE_CATALOG, ROOT / "models")
 
 
 @pytest.fixture(scope="module")
 def large_catalog(large_root) -> Catalog:
-    return Catalog.load(large_root / "benchmark/catalog.json", large_root / "benchmark/semantic_model.json")
+    return Catalog.load(large_root / "catalog.json", umodel_pack=ROOT / "models")
 
 
 @pytest.fixture(scope="module")
 def small_catalog() -> Catalog:
-    return Catalog.load(CORE_CATALOG, CORE_ONTOLOGY)
+    return Catalog.load(CORE_CATALOG, umodel_pack=ROOT / "models")
 
 
 @pytest.fixture(scope="module")

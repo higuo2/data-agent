@@ -4,16 +4,16 @@ from pathlib import Path
 import pytest
 from enterprise_data_agent.agent import DataAgent
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.slots import SessionState
-from enterprise_data_agent.tools import ToolRegistry, ToolSpec
+from enterprise_data_agent.plan import SessionState
+from enterprise_data_agent.agent import ToolRegistry, ToolSpec
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "testdata" / "enterprise-data-agent-fixture"
+FIXTURE = ROOT / "testdata" / "fixture"
 
 
 @pytest.fixture(scope="module")
 def catalog() -> Catalog:
-    return Catalog.load(FIXTURE / "benchmark/catalog.json", FIXTURE / "benchmark/semantic_model.json")
+    return Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
 
 
 @pytest.fixture(scope="module")
