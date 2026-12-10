@@ -316,6 +316,48 @@ def test_discover_schema_returns_registered_english_ids(catalog, config):
     assert all(str(item["metric_id"]).isascii() for item in observed["metrics"])
     assert all(str(item["dimension_id"]).isascii() for item in observed["dimensions"])
 
+    net_obs = DataAgent(catalog, config)._tool_discover_schema({"question": "订单 O0007 的净销售额是多少？"})
+    net_metric = next((item for item in net_obs["metrics"] if item["metric_id"] == "net_sales"), None)
+    assert net_metric is not None
+    assert net_metric["composition"]["op"] == "subtract"
+
+    entity_obs = DataAgent(catalog, config)._tool_discover_schema({"question": "PTY-001 对应哪个客户？"})
+    customer_entity = next((item for item in entity_obs["entity_sets"] if item["entity_id"] == "customer"), None)
+    assert customer_entity is not None
+    assert customer_entity["mapping_table"] == "crm.customer_id_map"
+
+    candidate_cat = copy.deepcopy(catalog)
+    candidate_cat.ontology = copy.deepcopy(catalog.ontology)
+    candidate_cat.ontology["metrics"].append({
+        "id": "candidate_ratio",
+        "aliases": ["候选比率"],
+        "status": "known",
+        "composition": {"op": "ratio", "numerator": "draft_num", "denominator": "paid_order_amount"},
+    })
+    candidate_cat.ontology["metrics"].append({
+        "id": "draft_num",
+        "status": "candidate",
+        "model": "sales.orders",
+        "measure": "order_total",
+        "aggregation": "sum",
+    })
+    filtered = DataAgent(candidate_cat, config)._tool_discover_schema({"question": "订单 O0007 的净销售额是多少？"})
+    assert "candidate_ratio" not in {item["metric_id"] for item in filtered["metrics"]}
+
+    contact_obs = DataAgent(catalog, config)._tool_discover_schema({"question": "客户 1 的联系人在哪个城市？"})
+    assert "crm.contacts" in {item["ref"] for item in contact_obs["tables"]}
+    assert "contact_city" in {item["dimension_id"] for item in contact_obs["dimensions"]}
+
+    detail_obs = DataAgent(catalog, config)._tool_discover_schema({"question": "订单 O0001 的商品明细和订单总额是多少？"})
+    assert "sales.order_items" in {item["ref"] for item in detail_obs["tables"]}
+    order_entity = next((item for item in detail_obs["entity_sets"] if item["entity_id"] == "order"), None)
+    assert order_entity is not None
+    assert any(link["relationship_id"] == "order_to_items" for link in order_entity.get("detail_links", []))
+
+    ar_obs = DataAgent(catalog, config)._tool_discover_schema({"question": "合同 SK-0001 还欠多少钱？"})
+    assert "finance.receivables" in {item["ref"] for item in ar_obs["tables"]}
+    assert "current_ar_balance" in {item["metric_id"] for item in ar_obs["metrics"]}
+
 
 def test_tool_prompt_names_tools_and_semantic_fields(config):
     prompt = config["model"]["tool_prompt"]

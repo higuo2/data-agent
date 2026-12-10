@@ -1,0 +1,726 @@
+"""Stateless aggregate and composite QueryPlan compiler.
+
+Handles metric filter/snapshot injection, object-graph join pathing, time
+window/bucket resolution, currency policy, and canonical entity mapping.
+"""
+from __future__ import annotations
+import re
+from datetime import date
+from typing import Any, Callable
+from ..catalog import Catalog, Table
+from ..retrieve.ambiguity import term_in_question
+from .plan_gen import PlanGenerator
+from .plan_types import QueryPlan, composition_sides, parse_declared_filter
+from .semantic import SemanticRequest
+from .slots import matched_time_phrases
+
+
+class AggregatePlanCompiler:
+    """无状态聚合/组合计划编译器：仅持有只读目录、配置与图生成器引用。"""
+
+    def __init__(
+        self,
+        catalog: Catalog,
+        config: dict[str, Any],
+        pcfg: dict[str, Any],
+        tables: dict[str, Table],
+        metrics_by_id: dict[str, dict[str, Any]],
+        dimensions_by_id: dict[str, dict[str, Any]],
+        generator: PlanGenerator,
+        entity_resolver: Callable[..., str | None],
+    ):
+        self.catalog = catalog
+        self.config = config
+        self.pcfg = pcfg
+        self.tables = tables
+        self.metrics_by_id = metrics_by_id
+        self.dimensions_by_id = dimensions_by_id
+        self.generator = generator
+        self._entity_resolver = entity_resolver
+
+    def _aggregate_plan(
+        self,
+        question: str,
+        inspected: dict[str, Any],
+        metric: dict[str, Any],
+        slots: SemanticRequest,
+    ) -> tuple[QueryPlan | None, str]:
+        # 认证指标 → 事实表；维/实体不在事实表上则 generator 补 JOIN。
+        fact_ref = str(metric.get("model") or "")
+        fact = self.tables.get(fact_ref)
+        if fact is None:
+            return None, "unknown_model"
+        measure, filters, snapshot, prep_reason = self._prepare_aggregate_metric(question, metric, fact, slots)
+        if prep_reason:
+            return None, prep_reason
+        currency_field = str(metric.get("currency_field") or "")
+        dimensions, joins, dim_grain, canonical_filter, join_reason = self._resolve_aggregate_graph(
+            inspected, fact, measure, slots, filters, currency_field,
+        )
+        if join_reason:
+            return None, join_reason
+        window, bucket, currency, policy_reason = self._resolve_time_and_currency(
+            question, fact, metric, slots, dim_grain, snapshot, currency_field, filters,
+        )
+        if policy_reason:
+            return None, policy_reason
+        mapping, map_reason = self._resolve_canonical_mapping(fact_ref, dimensions, canonical_filter)
+        if map_reason:
+            return None, map_reason
+        resolved = {
+            "metric": {"value": str(metric.get("id") or ""), "resolution": "explicit_question", "evidence_id": f"metric:{metric.get('id')}"},
+            **{d["dimension_id"]: {"value": d["dimension_id"], "resolution": "explicit_question", "evidence_id": f"dimension:{d['dimension_id']}"} for d in dimensions},
+        }
+        limit = int(self.pcfg["default_limit"])
+        order_by: list[dict[str, Any]] = []
+        if slots.top_n and mapping is None:
+            limit = int(slots.top_n)
+            order_by = [{"target": "metric_0", "descending": True}]
+        if mapping is not None and slots.top_n:
+            mapping["top_n"] = int(slots.top_n)
+        return QueryPlan.from_json({
+            "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
+            "source_id": fact.system_id,
+            "query_mode": "aggregate",
+            "fact": {"model_id": fact.ref, "grain": fact.grain},
+            "joins": joins,
+            "metrics": [{"metric_id": str(metric.get("id") or ""), "aggregate": str(metric.get("aggregation") or ""), "field_id": f"{fact.ref}.{measure}"}],
+            "dimensions": dimensions,
+            "filters": filters,
+            "time": window,
+            "currency_policy": currency,
+            "resolved_slots": resolved,
+            "ambiguity_status": "resolved",
+            "limit": limit,
+            "time_bucket": bucket,
+            "order_by": order_by,
+            "entity_mapping": mapping,
+            "unique_key": str(metric["unique_key"]) if metric.get("unique_key") else None,
+        }), "ready"
+
+    def _prepare_aggregate_metric(
+        self,
+        question: str,
+        metric: dict[str, Any],
+        fact: Table,
+        slots: SemanticRequest,
+    ) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None, str | None]:
+        if self._named_parent_fanout(question, fact.ref):
+            return "", [], None, "fanout_risk"
+        if metric.get("required_dimension") and not self.dimensions_by_id.get(str(metric.get("required_dimension"))):
+            return "", [], None, "unsupported_metric_shape"
+        measure = str(metric.get("measure") or "")
+        if not any(c.name == measure for c in fact.columns):
+            return "", [], None, "unsupported_metric_shape"
+        aggregation = str(metric.get("aggregation") or "").casefold()
+        allowed_aggs = {str(item).casefold() for item in self.config.get("query_plan", {}).get("aggregate_allowlist", ["sum", "count", "avg", "count_distinct"])}
+        if aggregation and allowed_aggs and aggregation not in allowed_aggs:
+            return "", [], None, "unsupported_aggregate"
+        filters, filter_reason = self._metric_filters(metric, fact)
+        if filter_reason:
+            return "", [], None, filter_reason
+        snapshot, snapshot_reason = self._snapshot_filter(question, metric, fact, slots.time_phrases)
+        if snapshot_reason:
+            return "", [], None, snapshot_reason
+        if snapshot:
+            filters.append(snapshot)
+        return measure, filters, snapshot, None
+
+    def _resolve_aggregate_graph(
+        self,
+        inspected: dict[str, Any],
+        fact: Table,
+        measure: str,
+        slots: SemanticRequest,
+        filters: list[dict[str, Any]],
+        currency_field: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, tuple[str, str] | None, str | None]:
+        regular_ids, dim_grain = self._regular_dimension_ids(slots.dimension_ids)
+        dimensions, joins, dim_reason = self._dimensions_for_ids(regular_ids, fact.ref)
+        if dim_reason:
+            return [], [], None, None, dim_reason
+        for field_ref in [currency_field, *(str(item.get("field_id") or "") for item in filters)]:
+            table_ref = field_ref.rpartition(".")[0] if field_ref else ""
+            if table_ref and table_ref != fact.ref:
+                extra_reason = self._append_path(joins, fact.ref, table_ref, {})
+                if extra_reason:
+                    return [], [], None, None, extra_reason
+        extra_tables = {str(j.get("dimension_model_id") or "") for j in joins}
+        extra_tables.update(str(j.get("from_model_id") or "") for j in joins if j.get("from_model_id"))
+        entity_filters, entity_joins, entity_reason, canonical_filter = self._entity_filters(
+            inspected, fact.ref, extra_tables, dimensions,
+        )
+        if entity_reason:
+            return [], [], None, None, entity_reason
+        path_reason = self._merge_joins(joins, entity_joins)
+        if path_reason:
+            return [], [], None, None, path_reason
+        filters.extend(entity_filters)
+        filters.extend({"field_id": f"{fact.ref}.{measure}", "op": item["op"], "value": item["value"]} for item in slots.comparisons)
+        if slots.in_values:
+            if not dimensions:
+                return [], [], None, None, "unresolved_ambiguity"
+            values = list(slots.in_values)
+            filters.append({
+                "field_id": dimensions[0]["field_id"],
+                "op": "eq" if len(values) == 1 else "in",
+                "value": values[0] if len(values) == 1 else values,
+            })
+        return dimensions, joins, dim_grain, canonical_filter, None
+
+    def _resolve_time_and_currency(
+        self,
+        question: str,
+        fact: Table,
+        metric: dict[str, Any],
+        slots: SemanticRequest,
+        dim_grain: str | None,
+        snapshot: dict[str, Any] | None,
+        currency_field: str,
+        filters: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, str | None]:
+        window, time_reason = self._time_window(
+            question, fact.ref, slots.time_phrases,
+            snapshot_date=str(snapshot.get("value") or "") if snapshot else None,
+        )
+        if time_reason:
+            return None, None, None, time_reason
+        grain = slots.time_bucket_grain or dim_grain
+        bucket = None
+        if grain:
+            bucket, bucket_reason = self._time_bucket(fact.ref, grain)
+            if bucket_reason:
+                return None, None, None, bucket_reason
+        agg_name = str(metric.get("aggregation") or "").casefold()
+        if agg_name in {"count", "count_distinct"}:
+            return window, bucket, {"mode": "none"}, None
+        currency, currency_filter = self._currency(question, fact, currency_field or None, slots.currency_codes)
+        if currency_filter:
+            filters.append(currency_filter)
+        if currency is None and (any(c.name.casefold() == "currency" for c in fact.columns) or currency_field):
+            return None, None, None, "currency_policy_required"
+        return window, bucket, currency, None
+
+    def _resolve_canonical_mapping(
+        self,
+        fact_ref: str,
+        dimensions: list[dict[str, Any]],
+        canonical_filter: tuple[str, str] | None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        mapping, mapping_reason = self._entity_mapping(dimensions)
+        if mapping_reason or not canonical_filter:
+            return mapping, mapping_reason
+        if mapping is None:
+            candidates = [
+                (rid, rec) for rid, rec in self.dimensions_by_id.items()
+                if str(rec.get("maps_to_entity") or "") == canonical_filter[0]
+                and str(rec.get("field") or "").rpartition(".")[0] == fact_ref
+            ]
+            if len(candidates) != 1:
+                return None, "dimension_not_reachable"
+            rid, rec = candidates[0]
+            mapping, mapping_reason = self._entity_mapping([{"dimension_id": rid, "field_id": str(rec.get("field") or "")}])
+            if mapping_reason or mapping is None:
+                return None, mapping_reason or "dimension_not_reachable"
+            if not any(str(d.get("dimension_id") or "") == rid for d in dimensions):
+                dimensions.append({"dimension_id": rid, "field_id": str(rec.get("field") or "")})
+        if canonical_filter[0] != str(mapping.get("entity_id") or ""):
+            return None, "dimension_not_reachable"
+        mapping["canonical_filter"] = canonical_filter[1]
+        return mapping, None
+
+    def _composite_plan(
+        self,
+        question: str,
+        inspected: dict[str, Any],
+        metric: dict[str, Any],
+        slots: SemanticRequest,
+    ) -> tuple[QueryPlan | None, str]:
+        # 认证组合：左右各出一份聚合计划，执行器在内存里减/除。divide 要求同 grain。
+        spec = dict(metric.get("composition") or {})
+        op = str(spec.get("op") or "").casefold()
+        sides = composition_sides(op)
+        if sides is None:
+            return None, "unsupported_metric_shape"
+        left_def = self.metrics_by_id.get(str(spec.get(sides[0]) or ""))
+        right_def = self.metrics_by_id.get(str(spec.get(sides[1]) or ""))
+        if left_def is None or right_def is None:
+            return None, "metric_not_certified"
+        if op == "divide":
+            left_grain = str(left_def.get("grain") or "").casefold()
+            right_grain = str(right_def.get("grain") or "").casefold()
+            if not left_grain or left_grain != right_grain:
+                return None, "grain_mismatch"
+        left, left_reason = self._aggregate_plan(question, inspected, left_def, slots)
+        if left is None:
+            return None, left_reason
+        right, right_reason = self._aggregate_plan(question, inspected, right_def, slots)
+        if right is None:
+            return None, right_reason
+        if op == "divide":
+            left_dims = [str(d.get("field_id") or "") for d in left.dimensions]
+            right_dims = [str(d.get("field_id") or "") for d in right.dimensions]
+            if left_dims != right_dims:
+                return None, "grain_mismatch"
+        return QueryPlan.from_json({
+            "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
+            "source_id": left.source_id,
+            "query_mode": "composite",
+            "fact": left.fact,
+            "joins": [],
+            "metrics": [],
+            "dimensions": [],
+            "filters": [],
+            "time": None,
+            "currency_policy": None,
+            "resolved_slots": {
+                "metric": {
+                    "value": str(metric.get("id") or ""),
+                    "resolution": "explicit_question",
+                    "evidence_id": f"metric:{metric.get('id')}",
+                }
+            },
+            "ambiguity_status": "resolved",
+            "limit": left.limit,
+            "composition": {
+                "op": op,
+                sides[0]: left.to_json(),
+                sides[1]: right.to_json(),
+            },
+        }), "ready"
+
+    def _regular_dimension_ids(self, dimension_ids: tuple[str, ...]) -> tuple[tuple[str, ...], str | None]:
+        """时间维变成 bucket grain，快照维留给 _snapshot_filter，其余才去走图。"""
+        regular: list[str] = []
+        grain = None
+        for ident in dimension_ids:
+            dim = self.dimensions_by_id.get(ident)
+            if dim and dim.get("time_role"):
+                declared = str(dim.get("bucket_grain") or "").casefold()
+                if declared:
+                    grain = declared
+                continue
+            if dim and dim.get("snapshot_role"):
+                continue
+            regular.append(ident)
+        return tuple(regular), grain
+
+    def _time_bucket(self, fact_ref: str, grain: str) -> tuple[dict[str, Any] | None, str | None]:
+        """事实表上必须恰好一列 time_role 维，grain 须在配置允许列表里。"""
+        allowed = {str(g).casefold() for g in self.config.get("query_plan", {}).get("time_bucket_grains", [])}
+        if allowed and grain.casefold() not in allowed:
+            return None, "time_policy_required"
+        fields = self._time_role_fields(fact_ref)
+        if len(fields) != 1:
+            return None, "time_policy_required"
+        return {"field_id": fields[0], "grain": grain.casefold()}, None
+
+    def _time_role_fields(self, fact_ref: str) -> list[str]:
+        fields: list[str] = []
+        for dim in self.catalog.ontology.get("dimensions", []):
+            if not dim.get("time_role"):
+                continue
+            field = str(dim.get("field") or "")
+            if field.rpartition(".")[0] == fact_ref and field not in fields:
+                fields.append(field)
+        return fields
+
+    def _metric_filters(self, metric: dict[str, Any], fact: Table) -> tuple[list[dict[str, Any]], str | None]:
+        """指标自带的认证过滤（如 status=paid），不是模型写的 WHERE。"""
+        filters = []
+        for raw in metric.get("filters") or []:
+            parsed = parse_declared_filter(str(raw).strip())
+            if parsed is None:
+                return [], "unsupported_metric_filter"
+            field = str(parsed.get("field") or parsed["column"])
+            if field.count(".") == 2:
+                table_ref, _, column = field.rpartition(".")
+                table = self.tables.get(table_ref)
+                if table is None or not any(c.name == column for c in table.columns):
+                    return [], "unsupported_metric_filter"
+                filters.append({"field_id": field, "op": parsed["op"], "value": parsed["value"]})
+                continue
+            column = str(parsed["column"])
+            if not any(c.name == column for c in fact.columns):
+                return [], "unsupported_metric_filter"
+            filters.append({"field_id": f"{fact.ref}.{column}", "op": parsed["op"], "value": parsed["value"]})
+        return filters, None
+
+    def _snapshot_filter(
+        self,
+        question: str,
+        metric: dict[str, Any],
+        fact: Table,
+        time_phrases: tuple[str, ...] = (),
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """头寸类指标：问句（或模型 time_phrases）里必须恰好一个快照日，写成等值过滤。"""
+        required = str(metric.get("required_dimension") or "")
+        if not required:
+            return None, None
+        dim = self.dimensions_by_id.get(required)
+        if dim is None or not dim.get("snapshot_role"):
+            return None, "unsupported_metric_shape"
+        field = str(dim.get("field") or "")
+        if field.rpartition(".")[0] != fact.ref:
+            return None, "time_policy_required"
+        pattern = str(self.pcfg.get("snapshot_date_regex") or "")
+        if not pattern:
+            return None, "time_policy_required"
+        dates = list(dict.fromkeys(re.findall(pattern, question or "")))
+        if not dates and time_phrases:
+            dates = list(dict.fromkeys(re.findall(pattern, " ".join(time_phrases))))
+        if len(dates) != 1:
+            return None, "time_policy_required"
+        return {"field_id": field, "op": "eq", "value": dates[0]}, None
+
+    def _entity_mapping(
+        self,
+        dimensions: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """维 maps_to_entity 时走映射表；多于一个实体会歧义。"""
+        found: list[dict[str, Any]] = []
+        for dim in dimensions:
+            rec = self.dimensions_by_id.get(str(dim.get("dimension_id") or "")) or {}
+            entity_id = rec.get("maps_to_entity")
+            if not entity_id:
+                continue
+            entity = next(
+                (item for item in self.catalog.ontology.get("canonical_entities", [])
+                 if str(item.get("id") or "") == str(entity_id)),
+                None,
+            )
+            if entity is None or not entity.get("mapping_table") or not entity.get("validity_required"):
+                return None, "dimension_not_reachable"
+            found.append({
+                "entity_id": str(entity_id),
+                "source_field_id": dim["field_id"],
+                "as_of": self._as_of_date(),
+            })
+        if len(found) > 1:
+            return None, "unresolved_ambiguity"
+        return (found[0] if found else None), None
+
+    def _entity_filters(
+        self,
+        inspected: dict[str, Any],
+        fact_ref: str,
+        extra_tables: set[str],
+        dimensions: list[dict[str, Any]] | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, tuple[str, str] | None]:
+        # 实体不在事实表或已 JOIN 表上 → 再走一次图。走不通就是 entity_not_on_fact。
+        entities = [e for e in inspected.get("resolved_entities") or [] if int(e.get("rows") or 0) >= 1]
+        filters: list[dict[str, Any]] = []
+        joins: list[dict[str, Any]] = []
+        canonical_filter: tuple[str, str] | None = None
+        allowed = {fact_ref, *extra_tables}
+        for entity in entities:
+            table = str(entity.get("table") or "")
+            if table not in allowed:
+                reason = self._append_path(joins, fact_ref, table, {})
+                if reason:
+                    # 图走不通时，规范实体（C001）还有映射合并这条路：交给上层
+                    # 在 entity_mapping 上挂 canonical 过滤；挂不上由上层拒绝。
+                    canonical = self._canonical_entity(table)
+                    if (
+                        canonical is not None
+                        and canonical.get("mapping_table")
+                        and str(canonical.get("canonical_key") or "").rpartition(".")[0] == table
+                        and canonical_filter is None
+                    ):
+                        canonical_filter = (str(canonical.get("id") or ""), str(entity["value"]))
+                        continue
+                    # 否则尝试声明式跨系统主键桥接（由业务编号只读查规范主键后挂 source_keys）。
+                    bridged, bridge_err = self._resolve_cross_system_entity_filter(entity, fact_ref, joins)
+                    if bridge_err:
+                        return [], [], bridge_err, None
+                    if bridged is not None:
+                        allowed.update(str(item.get("dimension_model_id") or "") for item in joins)
+                        allowed.update(str(item.get("from_model_id") or "") for item in joins if item.get("from_model_id"))
+                        filters.append(bridged)
+                        continue
+                    return [], [], reason, None
+                allowed.update(str(item.get("dimension_model_id") or "") for item in joins)
+                allowed.update(str(item.get("from_model_id") or "") for item in joins if item.get("from_model_id"))
+                if table not in allowed:
+                    return [], [], "entity_not_on_fact", None
+            filters.append({
+                "field_id": f"{table}.{entity['column']}",
+                "op": "eq",
+                "value": entity["value"],
+            })
+        return filters, joins, None, canonical_filter
+
+    def _resolve_cross_system_entity_filter(
+        self,
+        entity: dict[str, Any],
+        fact_ref: str,
+        joins: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """当跨系统实体在主表有 business_identifier/canonical_key 且声明了 source_keys 时，
+        通过只读主键查找 + 安全目标边把过滤落到事实系统（禁止跨库 SQL JOIN）。"""
+        source_table = str(entity.get("table") or "")
+        match_col = str(entity.get("column") or "")
+        spec = self._canonical_entity(source_table)
+        if spec is None or spec.get("mapping_table") or not spec.get("source_keys"):
+            return None, None
+        canonical_key = str(spec.get("canonical_key") or "")
+        business_key = str(spec.get("business_identifier") or "")
+        canonical_table, _, canonical_col = canonical_key.rpartition(".")
+        business_table = business_key.rpartition(".")[0]
+        if source_table not in {canonical_table, business_table} or not canonical_table or not canonical_col:
+            return None, None
+        reachable: list[tuple[str, str]] = []
+        for raw_key in spec.get("source_keys") or []:
+            target_table, _, target_col = str(raw_key or "").rpartition(".")
+            if not target_table or not target_col:
+                continue
+            if target_table == fact_ref:
+                reachable.append((target_table, target_col))
+                continue
+            _hops, join_err = self.generator.joins_to(fact_ref, target_table, {})
+            if not join_err:
+                reachable.append((target_table, target_col))
+        if not reachable:
+            return None, None
+        if len(reachable) > 1:
+            return None, "unresolved_ambiguity"
+        target_table, target_col = reachable[0]
+        if source_table == canonical_table and match_col == canonical_col:
+            resolved_value = entity["value"]
+        else:
+            resolved_value, err = self._entity_resolver(source_table, match_col, canonical_col, entity["value"])
+            if err:
+                return None, err
+            if resolved_value is None:
+                return None, "insufficient_evidence"
+        if target_table != fact_ref:
+            join_err = self._append_path(joins, fact_ref, target_table, {})
+            if join_err:
+                return None, join_err
+        return {"field_id": f"{target_table}.{target_col}", "op": "eq", "value": resolved_value}, None
+
+    def _dimensions_for_ids(
+        self,
+        dimension_ids: tuple[str, ...],
+        fact_ref: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+        """维在事实表上直接挂 field_id；否则 _append_path 向生成器要 hops。"""
+        matched = []
+        seen: set[str] = set()
+        fact = self.tables.get(fact_ref)
+        currency_columns = {
+            column.name.casefold()
+            for column in (fact.columns if fact is not None else [])
+            if column.name.casefold() == "currency"
+        }
+        for ident in dimension_ids:
+            dim = self.dimensions_by_id.get(ident)
+            if dim is None:
+                # 币种列不是维。分组由 currency_policy 负责，不报 unknown_field。
+                if ident.casefold() in currency_columns:
+                    continue
+                return [], [], "unknown_field"
+            if ident in seen:
+                continue
+            seen.add(ident)
+            matched.append(dim)
+        if any(dim.get("time_role") for dim in matched):
+            return [], [], "unsupported_time_bucket"
+        if not matched:
+            return [], [], None
+        dimensions: list[dict[str, Any]] = []
+        joins: list[dict[str, Any]] = []
+        failed: str | None = None
+        for dim in matched:
+            field = str(dim.get("field") or "")
+            table_ref = field.rpartition(".")[0]
+            if table_ref == fact_ref:
+                dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})
+                continue
+            reason = self._append_path(joins, fact_ref, table_ref, dim)
+            if reason:
+                # 同一个别名可能命中多张表。这张事实表走不到的维丢掉，留走得到的。
+                failed = failed or reason
+                continue
+            dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})
+        if not dimensions:
+            return [], [], failed or "dimension_not_reachable"
+        return dimensions, joins, None
+
+    def _append_path(
+        self,
+        joins: list[dict[str, Any]],
+        fact_ref: str,
+        target_ref: str,
+        dim: dict[str, Any] | None,
+    ) -> str | None:
+        """规划器到生成器的唯一入口。dim 供给 1:N 的 role_filter。"""
+        hops, reason = self.generator.joins_to(fact_ref, target_ref, dim)
+        if reason:
+            return reason
+        return self._merge_joins(joins, hops)
+
+    def _merge_joins(
+        self,
+        joins: list[dict[str, Any]],
+        hops: list[dict[str, Any]],
+    ) -> str | None:
+        """按 relationship_id 去重。同一边两个不同 role_filter → 扇出，不静默选一个。"""
+        seen = {str(item.get("relationship_id") or ""): item for item in joins}
+        for hop in hops:
+            rid = str(hop.get("relationship_id") or "")
+            if rid in seen:
+                if seen[rid].get("role_filter") != hop.get("role_filter"):
+                    return "fanout_risk"
+                continue
+            joins.append(hop)
+            seen[rid] = hop
+        return None
+
+    def _time_window(
+        self,
+        question: str,
+        fact_ref: str,
+        phrases: tuple[str, ...] = (),
+        *,
+        snapshot_date: str | None = None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """配置里的时间短语（如「去年」）→ 闭开区间。支持模型提交的年份或已消费的快照日。"""
+        if snapshot_date and phrases and all(str(item).strip() == snapshot_date for item in phrases):
+            return None, None
+        source = " ".join(str(item) for item in phrases) if phrases else (question or "")
+        hits = matched_time_phrases(source, self.config)
+        if phrases and not hits and len(phrases) == 1:
+            year = self._phrase_year(phrases[0])
+            if year is not None:
+                hits = (phrases[0],)
+        if phrases and len(hits) != 1:
+            return None, "time_policy_required"
+        if not hits:
+            return None, None
+        if len(hits) != 1:
+            return None, "time_policy_required"
+        year = self._phrase_year(hits[0])
+        if year is None:
+            return None, "time_policy_required"
+        tz = str(self.pcfg.get("default_timezone") or "")
+        allowed = {str(item) for item in self.config.get("query_plan", {}).get("timezones_allowed", [])}
+        if not tz or (allowed and tz not in allowed):
+            return None, "time_policy_required"
+        fields = self._time_role_fields(fact_ref)
+        if len(fields) != 1:
+            return None, "time_policy_required"
+        return {
+            "field_id": fields[0],
+            "start": f"{year:04d}-01-01",
+            "end_exclusive": f"{year + 1:04d}-01-01",
+            "timezone": tz,
+        }, None
+
+    def _phrase_year(self, text: str) -> int | None:
+        raw = str(text or "").strip()
+        if re.fullmatch(r"\d{4}", raw):
+            return int(raw)
+        for item in self.pcfg.get("time_phrases") or []:
+            regex = str(item.get("regex") or "").strip()
+            if regex:
+                try:
+                    found = re.fullmatch(regex, raw)
+                except re.error:
+                    continue
+                if found and item.get("absolute"):
+                    try:
+                        return int(found.group(1))
+                    except (IndexError, TypeError, ValueError):
+                        return None
+                continue
+            phrase = str(item.get("phrase") or "")
+            if phrase and phrase.casefold() == raw.casefold():
+                try:
+                    return date.fromisoformat(self._as_of_date()).year + int(item.get("year_offset"))
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    def _as_of_date(self) -> str:
+        """配置写 today 时用运行当天，写 YYYY-MM-DD 时用那一天。"""
+        raw = str(self.pcfg.get("as_of_date") or "").strip()
+        if raw.casefold() == "today":
+            return date.today().isoformat()
+        return raw
+
+    def _currency(
+        self,
+        question: str,
+        fact: Table,
+        currency_field: str | None = None,
+        codes: tuple[str, ...] = (),
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """问句点了币种则单币种过滤；否则按币种分组。无 currency 列则不做。
+
+        codes 来自模型提交的槽位。恰好一个代码时直接过滤，不再依赖问句里的「港币」。
+        """
+        field_id = currency_field if currency_field else (
+            f"{fact.ref}.currency" if any(c.name.casefold() == "currency" for c in fact.columns) else ""
+        )
+        if not field_id:
+            return None, None
+        chosen = list(dict.fromkeys(str(code).strip() for code in codes if str(code).strip()))
+        if chosen:
+            if len(chosen) != 1:
+                return None, None
+            code = chosen[0]
+            return (
+                {"mode": "single_currency", "currency_field_id": field_id, "currency_value": code},
+                {"field_id": field_id, "op": "eq", "value": code},
+            )
+        q = (question or "").casefold()
+        hits = [m for m in self.pcfg.get("currency_mentions", []) if str(m.get("phrase") or "").casefold() in q]
+        if not hits:
+            return {"mode": "group_by_currency", "currency_field_id": field_id}, None
+        hits.sort(key=lambda item: len(str(item.get("phrase") or "")), reverse=True)
+        codes = {str(item.get("code") or "") for item in hits if str(item.get("phrase") or "").casefold() in q and len(str(item.get("phrase") or "")) == len(str(hits[0].get("phrase") or ""))}
+        code = str(hits[0].get("code") or "")
+        if not code or len(codes) != 1:
+            return None, None
+        return (
+            {"mode": "single_currency", "currency_field_id": field_id, "currency_value": code},
+            {"field_id": field_id, "op": "eq", "value": code},
+        )
+
+    def _currency_or_none(self, question: str, fact: Table) -> dict[str, Any] | None:
+        currency, _filter = self._currency(question, fact)
+        if currency is None and any(c.name.casefold() == "currency" for c in fact.columns):
+            return {"mode": "none"}
+        return currency
+
+    def _named_parent_fanout(self, question: str, fact_ref: str) -> bool:
+        """问句里的名词对上一条带 fanout_warning、且 from 就是这张事实表的边。"""
+        text = (question or "").casefold()
+        approved = {
+            str(item).casefold()
+            for item in (self.config.get("planner", {}) or {}).get("approved_relationship_statuses", ["known"])
+        }
+        for rel in self.catalog.ontology.get("relationships", []):
+            if str(rel.get("status") or "").casefold() not in approved:
+                continue
+            if not str(rel.get("fanout_warning") or "").strip():
+                continue
+            if str(rel.get("from") or "").rpartition(".")[0] != fact_ref:
+                continue
+            aliases = [str(alias) for alias in rel.get("aliases") or [] if str(alias).strip()]
+            if any(term_in_question(text, alias.casefold()) for alias in aliases):
+                return True
+        return False
+
+    def _canonical_entity(self, table_ref: str, *, mapping_only: bool = False) -> dict[str, Any] | None:
+        entities = self.catalog.ontology.get("canonical_entities") or []
+        for item in entities:
+            if str(item.get("mapping_table") or "") == table_ref:
+                return item
+        if mapping_only:
+            return None
+        for item in entities:
+            if str(item.get("canonical_key") or "").rpartition(".")[0] == table_ref:
+                return item
+        return None

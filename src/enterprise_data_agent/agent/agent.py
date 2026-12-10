@@ -18,77 +18,16 @@ from ..plan.slots import SessionState
 from ..retrieve.linking import EntityMatch
 from ..retrieve.retrieval import Candidate
 from ..retrieve.routing import Route
+from .discovery import (
+    AgentResult,
+    _agent_config,
+    _all_reasons,
+    _entity_tables,
+    _metric_models,
+    build_schema_payload,
+)
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
 from .tools import ToolRegistry, ToolSpec
-
-
-def _all_reasons(reason: str, expected: str) -> bool:
-    """逗号拼接的原因（paired 路径是 指标:原因 形式）每一段都是 expected 才算数。
-    混入 fanout_risk 这类不可重试原因时不放行。"""
-    parts = [part.strip() for part in str(reason or "").split(",") if part.strip()]
-    return bool(parts) and all(part.rpartition(":")[2] == expected for part in parts)
-
-
-def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
-    """读取 config.agent：步数上限、空结果重试次数、回传行数上限、哪些意图算问数。"""
-    raw = config.get("agent")
-    if not isinstance(raw, dict):
-        raise ValueError("config.agent is required")
-    for key in ("max_steps", "max_retries", "max_result_rows", "data_intents"):
-        if key not in raw:
-            raise ValueError(f"config.agent.{key} is required")
-    max_steps = int(raw["max_steps"])
-    max_retries = int(raw["max_retries"])
-    max_rows = int(raw["max_result_rows"])
-    if max_steps < 1 or max_retries < 0 or max_rows < 1:
-        raise ValueError("agent max_steps, max_result_rows must be >= 1 and max_retries >= 0")
-    intents = tuple(str(item) for item in raw["data_intents"])
-    if not intents:
-        raise ValueError("config.agent.data_intents must be non-empty")
-    retain = raw.get("retain_plan_reasons", ["metric_not_certified"])
-    if not isinstance(retain, list) or any(not str(item).strip() for item in retain):
-        raise ValueError("config.agent.retain_plan_reasons must be a list of reasons")
-    feedback = raw.get("refusal_feedback_reasons", ["insufficient_evidence"])
-    if not isinstance(feedback, list) or any(not str(item).strip() for item in feedback):
-        raise ValueError("config.agent.refusal_feedback_reasons must be a list of reasons")
-    if any(str(item).strip() == "fanout_risk" for item in feedback):
-        # fanout_risk 按 AGENTS.md 必须澄清或停止，永远不可喂回重试。
-        raise ValueError("config.agent.refusal_feedback_reasons must not include fanout_risk")
-    return {
-        "max_steps": max_steps,
-        "max_retries": max_retries,
-        "max_result_rows": max_rows,
-        "data_intents": intents,
-        "retain_plan_reasons": tuple(str(item) for item in retain),
-        "refusal_feedback_reasons": tuple(str(item) for item in feedback),
-    }
-
-
-@dataclass
-class AgentResult:
-    """一轮循环的对外结果。steps 是完整工具轨迹；execution 只在真正查库后才有。"""
-
-    question: str
-    decision: str
-    reason: str
-    steps: list[dict[str, Any]]
-    session: SessionState | None = None
-    plan: dict[str, Any] | None = None
-    execution: dict[str, Any] | None = None
-    retries: int = 0
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "question": self.question,
-            "decision": self.decision,
-            "reason": self.reason,
-            "steps": list(self.steps),
-            "retries": self.retries,
-            "plan": self.plan,
-            "execution": self.execution,
-            "session": self.session.to_json() if self.session else None,
-            "tool_names": [step["tool"] for step in self.steps],
-        }
 
 
 @dataclass
@@ -338,6 +277,8 @@ class DataAgent:
                 self._session.semantic_request = kept_request
             return None
         if self._refusal_feedback_once(reason):
+            # 被拒请求不得继续污染下一轮 overlay 重试；仅保留此前已编译成功的 kept_request。
+            self._session.semantic_request = kept_request
             return (decision, reason)
         return self._finish(question, decision, reason)
 
@@ -565,34 +506,7 @@ class DataAgent:
         self._turn.discovered_systems = ranked
         self._turn.discovered_candidates = tables
         self._turn.table_refs = {item.ref for item in tables}
-        refs = self._turn.table_refs
-        metrics = []
-        for metric in self.catalog.ontology.get("metrics", []):
-            if str(metric.get("status") or "").casefold() == "candidate":
-                continue
-            if str(metric.get("model") or "") not in refs or not metric.get("id"):
-                continue
-            metrics.append({
-                "metric_id": str(metric["id"]),
-                "aliases": [str(alias) for alias in metric.get("aliases") or [] if alias],
-            })
-        dimensions = []
-        for dim in self.catalog.ontology.get("dimensions", []):
-            table = str(dim.get("field") or "").rpartition(".")[0]
-            if table not in refs or not dim.get("id"):
-                continue
-            dimensions.append({
-                "dimension_id": str(dim["id"]),
-                "aliases": [str(alias) for alias in dim.get("aliases") or [] if alias],
-            })
-        return {
-            "tables": [
-                {"ref": item.ref, "score": item.score, "system_id": item.system_id, "table_name": item.table_name}
-                for item in tables
-            ],
-            "metrics": metrics,
-            "dimensions": dimensions,
-        }
+        return build_schema_payload(self.catalog, tables)
 
     def _tool_locate_value(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """SK-0001 这类编号：只在声明过的表/列上参数绑定精确查找。"""

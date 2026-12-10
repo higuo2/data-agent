@@ -56,6 +56,17 @@ class SemanticRetriever:
                 self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + blob).strip()
                 sid = table_ref.split(".", 1)[0]
                 self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+        for rel in catalog.ontology.get("relationships", []):
+            blob = " ".join(str(a) for a in rel.get("aliases", []) if a)
+            if not blob:
+                continue
+            for end in ("from", "to"):
+                table_ref = str(rel.get(end) or "").rpartition(".")[0]
+                if not table_ref:
+                    continue
+                self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + blob).strip()
+                sid = table_ref.split(".", 1)[0]
+                self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
 
     def _weight(self, name: str, default: float | None = None) -> float:
         if name in self.settings:
@@ -84,10 +95,15 @@ class SemanticRetriever:
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)
-        identifier_systems = {ref.split(".", 1)[0] for ref in self._identifier_targets(question) if "." in ref}
+        id_targets = self._identifier_targets(question)
+        linked_targets = self._linked_identifier_targets(id_targets)
+        identifier_systems = {ref.split(".", 1)[0] for ref in id_targets if "." in ref}
+        linked_systems = {ref.split(".", 1)[0] for ref in linked_targets if "." in ref} - identifier_systems
         metric_systems = self._metric_system_hits(question)
+        dim_rel_weights = self._scoped_system_alias_weights(q, qgrams, ngram_sizes)
         token_w = self._weight("token_overlap_weight")
         gram_w = self._weight("character_ngram_weight")
+        alias_w = self._weight("metric_alias_boost")
         scored: list[tuple[str, float]] = []
         for system in self.catalog.systems:
             sid = str(system.get("system_id") or "")
@@ -106,8 +122,11 @@ class SemanticRetriever:
                 score += self._weight("exact_table_name_boost")
             if sid in identifier_systems:
                 score += self._weight("identifier_target_boost")
+            elif sid in linked_systems:
+                score += 0.5 * self._weight("identifier_target_boost")
             if sid in metric_systems:
-                score += self._weight("metric_alias_boost")
+                score += alias_w
+            score += alias_w * dim_rel_weights.get(sid, 0.0)
             scored.append((sid, round(score, 4)))
         ranked = sorted(scored, key=lambda item: (-item[1], item[0]))[:limit]
         return [{"system_id": sid, "score": score} for sid, score in ranked]
@@ -123,6 +142,8 @@ class SemanticRetriever:
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)
         identifier_targets = self._identifier_targets(question)
+        linked_targets = self._linked_identifier_targets(identifier_targets) - identifier_targets
+        table_alias_weights = self._scoped_table_alias_weights(q, qgrams, ngram_sizes)
         scored: list[Candidate] = []
         for table in self.catalog.tables:
             if system_ids is not None and table.system_id not in system_ids:
@@ -150,6 +171,9 @@ class SemanticRetriever:
             if table.ref in identifier_targets:
                 score += self._weight("identifier_target_boost")
                 evidence.append("identifier pattern target")
+            elif table.ref in linked_targets:
+                score += 0.5 * self._weight("identifier_target_boost")
+                evidence.append("entity source key target")
             for metric in self.catalog.ontology.get("metrics", []):
                 if table.ref not in self._models_for_metric(metric):
                     continue
@@ -160,6 +184,10 @@ class SemanticRetriever:
                 metric_text = " ".join(aliases + [str(metric.get("id") or "")])
                 if qtokens & tokens(metric_text):
                     score += self._weight("metric_semantic_boost"); evidence.append("metric semantic match")
+            extra_weight = table_alias_weights.get(table.ref, 0.0)
+            if extra_weight > 0.0:
+                score += self._weight("metric_alias_boost") * extra_weight
+                evidence.append("dimension or link alias match")
             alias_grams = _char_ngrams(self._aliases_by_table.get(table.ref, ""), ngram_sizes)
             shared = qgrams & alias_grams
             if alias_grams and self._alias_grams_relevant(shared, alias_grams):
@@ -183,6 +211,71 @@ class SemanticRetriever:
             if len(bucket) < per:
                 bucket.append(item)
         return [item for group in grouped.values() for item in group]
+
+    def _linked_identifier_targets(self, identifier_targets: set[str]) -> set[str]:
+        """当编号命中的表是某主实体的规范/业务键表时，顺带召回其 source_keys 目标表。"""
+        linked: set[str] = set()
+        if not identifier_targets:
+            return linked
+        for ent in self.catalog.ontology.get("canonical_entities", []):
+            key_tables = {
+                str(ent.get(k) or "").rpartition(".")[0]
+                for k in ("canonical_key", "business_identifier")
+                if ent.get(k)
+            }
+            if not (key_tables & identifier_targets):
+                continue
+            for sk in ent.get("source_keys") or []:
+                ref = str(sk or "").rpartition(".")[0]
+                if ref:
+                    linked.add(ref)
+        return linked
+
+    def _alias_records_with_tables(self) -> list[tuple[list[str], set[str]]]:
+        records: list[tuple[list[str], set[str]]] = []
+        for dim in self.catalog.ontology.get("dimensions", []):
+            table = str(dim.get("field") or "").rpartition(".")[0]
+            aliases = [str(a) for a in dim.get("aliases", []) if a]
+            if table and aliases:
+                records.append((aliases, {table}))
+        for rel in self.catalog.ontology.get("relationships", []):
+            aliases = [str(a) for a in rel.get("aliases", []) if a]
+            tables = {
+                str(rel.get(end) or "").rpartition(".")[0]
+                for end in ("from", "to")
+                if rel.get(end)
+            } - {""}
+            if tables and aliases:
+                records.append((aliases, tables))
+        return records
+
+    def _scoped_table_alias_weights(self, q: str, qgrams: set[str], ngram_sizes: tuple[int, ...]) -> dict[str, float]:
+        """对命中问句的维度/关系别名按覆盖表数做 IDF 稀释，让专属概念强召回。"""
+        alias_tables: dict[str, set[str]] = {}
+        matched_aliases: list[tuple[str, set[str]]] = []
+        for aliases, tables in self._alias_records_with_tables():
+            for alias in aliases:
+                key = alias.casefold()
+                if key:
+                    alias_tables.setdefault(key, set()).update(tables)
+            hit = self._alias_hit(q, qgrams, ngram_sizes, aliases)
+            if hit:
+                matched_aliases.append((hit.casefold(), tables))
+        weights: dict[str, float] = {}
+        for key, tables in matched_aliases:
+            w = 1.0 / max(1, len(alias_tables.get(key) or tables))
+            for table in tables:
+                weights[table] = max(weights.get(table, 0.0), w)
+        return weights
+
+    def _scoped_system_alias_weights(self, q: str, qgrams: set[str], ngram_sizes: tuple[int, ...]) -> dict[str, float]:
+        table_weights = self._scoped_table_alias_weights(q, qgrams, ngram_sizes)
+        weights: dict[str, float] = {}
+        for table, w in table_weights.items():
+            sid = table.split(".", 1)[0] if "." in table else ""
+            if sid:
+                weights[sid] = max(weights.get(sid, 0.0), w)
+        return weights
 
     def _metric_system_hits(self, question: str) -> set[str]:
         q = (question or "").casefold()

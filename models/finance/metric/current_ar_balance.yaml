@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: current_ar_balance
+  domain: finance
+spec:
+  aliases:
+    - 当前应收余额
+    - 当前应收账款余额
+    - 当前欠款
+    - 未收余额
+    - 欠
+  model: finance.receivables
+  measure: outstanding_amount
+  aggregation: sum
+  grain: invoice snapshot date
+  filters:
+    - snapshot_status='CURRENT'
+  currency_field: finance.invoices.currency
+  authority: certified_for_fixture

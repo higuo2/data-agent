@@ -12,3 +12,5 @@ spec:
   canonical_key: contracts.contract_header.contract_id
   business_identifier: contracts.contract_header.contract_number
   example_identifier: SK-0001
+  source_keys:
+    - finance.invoices.contract_id

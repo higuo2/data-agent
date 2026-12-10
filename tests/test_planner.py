@@ -52,16 +52,30 @@ def test_identifier_amount_keeps_certified_filter(planner):
 
 
 def test_entity_scoped_ngram_metric_does_not_aggregate(planner):
-    # 「还欠」没有认证口径；合同额只靠 bigram 模糊命中，不能聚合冒充，也不能退化成点查。
+    # 未建模概念（「违约金」）遇只靠 bigram/零证据命中时，不能聚合冒充，也不能退化成点查。
+    unmodeled = planner.plan("合同 SK-0001 违约金是多少？", execute=True)
+    assert unmodeled.decision == "refused"
+    assert unmodeled.reason == "insufficient_evidence"
+    assert unmodeled.execution is None
+
+    # Q022：已建模跨系统主键桥接 + 认证当前应收余额（snapshot_status='CURRENT'）→ 跨库解析后执行。
     result = planner.plan("合同 SK-0001 还欠多少钱？", execute=True)
-    assert result.decision == "refused"
-    assert result.reason == "insufficient_evidence"
-    assert result.execution is None
+    assert result.decision == "execute"
+    assert result.execution["ok"] is True
+    assert any(
+        item["field_id"] == "finance.invoices.contract_id" and item["value"] == "CTR0001"
+        for item in result.plan.filters
+    )
+    assert any(
+        item["field_id"] == "finance.receivables.snapshot_status" and item["value"] == "CURRENT"
+        for item in result.plan.filters
+    )
+    assert result.execution["rows"] == [(60000.0, "HKD")]
 
 
 def test_model_metric_without_alias_evidence_does_not_fall_back_to_point_lookup(planner):
     # 模型提交的指标别名不在问句里，词法也对不上：不执行，而不是点查整行冒充答案。
-    question = "合同 SK-0001 还欠多少钱？"
+    question = "合同 SK-0001 违约金是多少？"
     result = planner.plan(question, execute=True, request=SemanticRequest.from_json({
         "question": question,
         "metric_id": "current_contract_version_amount",
@@ -109,6 +123,20 @@ def test_master_detail_dual_query_for_order_items(planner):
     assert "O0001" in execution["rows"][0]
     master_sql, detail_sql = execution["sql"].split("; ")
     assert "JOIN" not in master_sql.upper() and "JOIN" not in detail_sql.upper()
+
+    # 模型提交无过滤头表指标 + 单实体主从明细时，同样走 master_detail 而不误入聚合扇出。
+    model_result = planner.plan(
+        "订单 O0001 的商品明细和订单总额是多少？",
+        execute=True,
+        request=SemanticRequest.from_json({
+            "question": "订单 O0001 的商品明细和订单总额是多少？",
+            "metric_id": "booked_order_amount",
+            "entity_values": ["O0001"],
+        }),
+    )
+    assert model_result.decision == "execute"
+    assert model_result.plan.query_mode == "master_detail"
+    assert len(model_result.execution["detail"]["rows"]) == 3
     block = execution["detail"]
     assert block["row_count"] == 3
     assert block["truncated"] is False

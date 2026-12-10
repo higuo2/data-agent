@@ -1,0 +1,15 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: receivable_to_invoice
+  domain: finance
+spec:
+  aliases:
+    - 应收对应发票
+    - 发票应收
+  from: finance.receivables.invoice_id
+  to: finance.invoices.invoice_id
+  cardinality: many_to_one
+  status: known

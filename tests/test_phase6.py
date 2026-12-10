@@ -50,7 +50,7 @@ EXPECTED_BUCKET = {
     "Q019": "execute",
     "Q020": "execute",
     "Q021": "execute",
-    "Q022": "refuse",
+    "Q022": "execute",
     "Q023": "execute",
     "Q024": "clarify",
     "Q025": "unsupported",

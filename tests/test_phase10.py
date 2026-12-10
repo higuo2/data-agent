@@ -85,7 +85,9 @@ def test_pack_covers_every_json_object(ontology):
     for bucket in ("canonical_entities", "relationships", "metrics", "dimensions"):
         packed = {item["id"]: item for item in pack[bucket]}
         for item in ontology[bucket]:
-            assert packed[item["id"]] == item
+            assert item["id"] in packed
+            for key, value in item.items():
+                assert packed[item["id"]].get(key) == value
     packed_cases = pack["ambiguity_cases"]
     for item in ontology["ambiguity_cases"]:
         assert item in packed_cases

@@ -7,8 +7,20 @@ SRC = ROOT / "src" / "enterprise_data_agent"
 _PACKAGES = {
     "catalog": {"__init__.py", "catalog.py", "umodel.py", "ontology_profile.py"},
     "retrieve": {"__init__.py", "routing.py", "retrieval.py", "linking.py", "ambiguity.py", "preflight.py"},
-    "plan": {"__init__.py", "semantic.py", "slots.py", "plan_gen.py", "queryplan.py", "planner.py", "executor.py"},
-    "agent": {"__init__.py", "tools.py", "agent.py", "model.py"},
+    "plan": {
+        "__init__.py",
+        "semantic.py",
+        "slots.py",
+        "plan_gen.py",
+        "plan_types.py",
+        "queryplan.py",
+        "sql_renderer.py",
+        "aggregate_compiler.py",
+        "lookup_compiler.py",
+        "planner.py",
+        "executor.py",
+    },
+    "agent": {"__init__.py", "tools.py", "discovery.py", "agent.py", "model.py"},
 }
 _UPPER = {
     "catalog": ("retrieve", "plan", "agent"),

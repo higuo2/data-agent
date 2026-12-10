@@ -50,18 +50,13 @@ def test_pack_loads_phase7_slice():
 
 def test_pack_slice_matches_handwritten_json(json_ontology):
     pack = load_pack(PACK)
-    entities = _by_id(json_ontology["canonical_entities"])
-    for item in pack["canonical_entities"]:
-        assert item == entities[item["id"]]
-    rels = _by_id(json_ontology["relationships"])
-    for item in pack["relationships"]:
-        assert item == rels[item["id"]]
-    metrics = _by_id(json_ontology["metrics"])
-    for item in pack["metrics"]:
-        assert item == metrics[item["id"]]
-    dims = _by_id(json_ontology["dimensions"])
-    for item in pack["dimensions"]:
-        assert item == dims[item["id"]]
+    for bucket in ("canonical_entities", "relationships", "metrics", "dimensions"):
+        legacy = _by_id(json_ontology[bucket])
+        for item in pack[bucket]:
+            if item["id"] not in legacy:
+                continue
+            for key, value in legacy[item["id"]].items():
+                assert item.get(key) == value
     sk = next(p for p in json_ontology["identifier_patterns"] if "SK-" in p["regex"])
     assert sk in pack["identifier_patterns"]
 
