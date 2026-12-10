@@ -269,6 +269,10 @@ class QueryPlanner:
     ) -> PlanningResult:
         # 路由 → 槽位/澄清 → 语义请求 → 组计划 → 校验（可选执行）。
         self._model_metric_dropped = None
+        # 每次规划都按本问重设激活请求：上一问遗留的 system_id 不得参与本问的系统匹配
+        #（live Q038 根因：共用 Agent 时前问 system_id 毒化本问 paired 路径，全部误判
+        # system_mismatch）。paired 分支也要读本问请求，必须设在它之前。
+        self._active_request = request
         inspected = self.preflight.inspect(question)
         route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
         if route_intent not in {"data_query", "data_exploration"}:
@@ -314,7 +318,6 @@ class QueryPlanner:
         paired = self._paired_metrics(question, inspected, session, execute)
         if paired is not None:
             return paired
-        self._active_request = request
         if request is not None and request.entity_values:
             allowed = set(request.entity_values)
             inspected = dict(inspected)

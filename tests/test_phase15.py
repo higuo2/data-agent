@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 from enterprise_data_agent.agent import DataAgent, FakeModel, ToolChoice
 from enterprise_data_agent.__main__ import merge_config
-from enterprise_data_agent.agent.model import choose_messages, load_env_file, model_config, open_model, phrase_messages
+from enterprise_data_agent.agent.model import (
+    ModelOutputError, choose_messages, load_env_file, model_config, open_model, phrase_messages,
+)
 from enterprise_data_agent.catalog.ontology_profile import _value_ambiguity
 from enterprise_data_agent.retrieve import AmbiguityDetector
 from enterprise_data_agent.catalog import Catalog
@@ -124,7 +126,9 @@ def test_system_mismatch_is_retriable_and_can_recover(catalog, config):
 
 
 def test_persistent_system_mismatch_stops_bounded(catalog, config):
-    # 模型每次都重选同一个错系统：清掉也挡不住它再填，预算耗尽即停，不查库。
+    # 自愈后的有界性：同一 (指标, 系统) 只有第一次被拒；原样重交在进 planner 前
+    # 被剥离 system_id 后放行（不再 system_mismatch 空转）。模型始终不 execute_plan
+    # 时，预算耗尽即停，全程不查库。
     def bad() -> ToolChoice:
         return ToolChoice("submit_semantic_query", {
             "question": "去年签署的合同总金额是多少？",
@@ -138,6 +142,86 @@ def test_persistent_system_mismatch_stops_bounded(catalog, config):
     assert result.reason == "max_steps"
     assert result.execution is None
     assert "execute_plan" not in _names(result)
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    mismatches = [
+        step for step in submits
+        if "system_mismatch" in str(step["observation"].get("reason") or "")
+    ]
+    assert len(mismatches) == 1  # 只有第一次；其后原样重交被剥离，不再空转
+
+
+def test_same_mismatched_system_resubmission_is_stripped(catalog, config):
+    # live Q038 死循环根因：模型被拒后每轮原样填回同一个错系统（paired 双指标分属
+    # contracts/finance，填任何单一系统必撞 mismatch，7 次空转到 max_steps）。
+    # 自愈：被拒的 (指标, 系统) 记下后，原样重交在进 planner 前剥离 system_id，
+    # 各指标按语义目录声明的归属系统各自路由，第二次提交即被接受。
+    question = "合同金额和已回款金额哪个更高？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": question,
+            "metric_id": "signed_contract_amount",
+            "system_id": "sales",
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": question,
+            "metric_id": "cash_collected",
+            "system_id": "sales",  # 原样重交同一个错系统 → 剥离
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(question)
+    assert result.decision == "execute"
+    assert result.execution is not None and result.execution["ok"] is True
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 2
+    assert "system_mismatch" in str(submits[0]["observation"]["reason"])
+    assert "system_mismatch" not in str(submits[1]["observation"].get("reason") or "")
+    # 剥离发生在进 planner 前：留在会话里的请求不带 system_id
+    assert not (result.session.semantic_request or {}).get("system_id")
+
+
+def test_mismatch_rejection_is_tracked_per_metric_system_pair(catalog, config):
+    # 记录粒度是 (指标, 系统)：换一个新错系统仍被拒（没开「所有系统选择都放行」的
+    # 口子）；只有原样重交同一组合才剥离放行。
+    question = "去年签署的合同总金额是多少？"
+    base = {"question": question, "metric_id": "signed_contract_amount"}
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {**base, "system_id": "sales"}),
+        ToolChoice("submit_semantic_query", {**base, "system_id": "crm"}),  # 新错系统 → 仍拒
+        ToolChoice("submit_semantic_query", {**base, "system_id": "sales"}),  # 原样重交 → 剥离
+        ToolChoice("execute_plan", {}),
+    ])).run(question)
+    assert result.decision == "execute"
+    assert result.execution["ok"] is True
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 3
+    assert "system_mismatch" in str(submits[0]["observation"]["reason"])
+    assert "system_mismatch" in str(submits[1]["observation"]["reason"])
+    assert "system_mismatch" not in str(submits[2]["observation"].get("reason") or "")
+
+
+def test_stale_system_id_does_not_leak_into_the_next_question(catalog, config):
+    # live Q038 死循环真根因：run_live 共用同一个 Agent，上一问的 system_id 遗留在
+    # planner._active_request（此前赋值在 paired 分支之后，paired 路径永远读旧请求），
+    # 下一问的 paired 双指标全部误判 system_mismatch——模型给不给 system_id 都无解。
+    # 修复后每次规划按本问重设激活请求，跨问不泄漏。
+    agent = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "去年签署的合同总金额是多少？",
+            "metric_id": "signed_contract_amount",
+            "system_id": "crm",
+        }),
+    ]))
+    first = agent.run("去年签署的合同总金额是多少？")
+    submits = [step for step in first.steps if step["tool"] == "submit_semantic_query"]
+    assert submits and "system_mismatch" in str(submits[0]["observation"].get("reason") or "")
+
+    agent._model = FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "合同金额和已回款金额哪个更高？"}),
+        ToolChoice("execute_plan", {}),
+    ])
+    second = agent.run("合同金额和已回款金额哪个更高？")
+    assert second.decision == "execute"
+    assert second.execution is not None and second.execution["ok"] is True
 
 
 def test_unknown_value_clarification_feeds_back_to_model_once(catalog, config):
@@ -248,8 +332,10 @@ def test_tool_prompt_names_tools_and_semantic_fields(config):
     assert "各只调用一次" in prompt
     assert "正整数" in prompt
     assert "真实取值" in prompt
+    assert "「订单 O0001」" in prompt
     assert "每个指标各提交一次" in prompt
     assert "不要用相同参数重复调用" in prompt
+    assert "重试时必须移除 system_id" in prompt
     for field in (
         "question", "metric_id", "dimension_ids", "time_bucket_grain", "time_phrases",
         "currency_codes", "comparisons", "in_values", "top_n", "entity_values", "system_id",
@@ -532,13 +618,24 @@ def test_explore_and_denied_do_not_query(catalog, config):
     assert explore.execution is None
     assert "discover_schema" in _names(explore)
     assert "submit_semantic_query" not in _names(explore)
+    # 模型路径：submit 放行进 planner 的 explore 分支（无 case 仍 catalog_only 拒绝，
+    # 不查表）；execute_plan 依旧被 _reject_tool 固定拒绝。
     submitted = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {"question": question, "metric_id": "signed_contract_amount"}),
         ToolChoice("execute_plan", {}),
     ])).run(question)
     assert submitted.reason == "catalog_only"
     assert submitted.execution is None
-    assert "submit_semantic_query" not in _names(submitted)
+    submits = [step for step in submitted.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 1
+    assert submits[0]["observation"]["decision"] == "refused"
+    assert submits[0]["observation"]["reason"] == "catalog_only"
+    executed = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("execute_plan", {}),
+    ])).run(question)
+    assert executed.reason == "catalog_only"
+    assert executed.execution is None
+    assert "execute_plan" not in _names(executed)
 
     denied = DataAgent(catalog, config).run("列出所有员工的私人电话")
     assert denied.decision == "denied"
@@ -691,3 +788,101 @@ def test_phrased_guidance_cannot_add_a_metric(catalog, config):
     blob = json.dumps(second.plan, ensure_ascii=False)
     assert "虚构指标" not in blob
     assert "signed_contract_amount" in blob or second.execution is not None
+
+
+def test_insufficient_evidence_feeds_back_once_and_can_clarify(catalog, config):
+    # live 实测 Q012：模型提交缺取值的请求被判 insufficient_evidence 即终止。
+    # 它在 refusal_feedback_reasons 里：喂回模型一次；模型补上带 label_column 的
+    # 角色维后，planner 透出 dimension_value 澄清，与固定路径一致。
+    question = "客户 1 的联系人在哪个城市？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": question}),
+        ToolChoice("submit_semantic_query", {"question": question, "dimension_ids": ["contact_city"]}),
+    ])).run(question)
+    assert result.decision == "clarify"
+    pending = result.session.pending_clarification
+    assert pending["kind"] == "dimension_value"
+    assert pending["dimension"] == "contact_city"
+    assert pending["options"]
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 2
+    assert submits[0]["observation"]["decision"] == "refused"
+    assert "insufficient_evidence" in str(submits[0]["observation"]["reason"])
+    assert result.execution is None
+
+
+def test_persistent_insufficient_evidence_stops_after_one_feedback(catalog, config):
+    # 反复提交同样证据不足的请求：只喂回一次，第二次同拒绝即终止，不查库。
+    question = "客户 1 的联系人在哪个城市？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": question}) for _ in range(20)
+    ])).run(question)
+    assert result.decision == "refused"
+    assert result.reason == "insufficient_evidence"
+    assert result.execution is None
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 2
+    assert all(step["observation"].get("decision") == "refused" for step in submits)
+
+
+def test_refusal_feedback_reasons_are_config_driven(catalog, config):
+    # 剥掉配置里的可恢复集合：第一次证据不足即终止，不再喂回改错。
+    cfg = _enabled(config)
+    cfg["agent"]["refusal_feedback_reasons"] = []
+    question = "客户 1 的联系人在哪个城市？"
+    result = DataAgent(catalog, cfg, FakeModel([
+        ToolChoice("submit_semantic_query", {"question": question}),
+        ToolChoice("submit_semantic_query", {"question": question, "dimension_ids": ["contact_city"]}),
+    ])).run(question)
+    assert result.decision == "refused"
+    assert result.reason == "insufficient_evidence"
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 1
+
+
+def test_refusal_feedback_never_allows_fanout_risk(catalog, config):
+    # fanout_risk 按 AGENTS.md 必须澄清或停止，配置也不许把它放进可恢复集合。
+    cfg = copy.deepcopy(config)
+    cfg["agent"]["refusal_feedback_reasons"] = ["insufficient_evidence", "fanout_risk"]
+    with pytest.raises(ValueError, match="fanout_risk"):
+        DataAgent(catalog, cfg)
+
+
+class _BadPhraseModel(FakeModel):
+    """phrase 润色调用总是失败（live 实测：phrase 提示词没要 JSON，模型回散文即炸）。"""
+
+    def phrase(self, question, options):
+        raise ModelOutputError("model_output_rejected")
+
+
+def test_phrase_failure_keeps_submit_trajectory_and_planner_text(catalog, config):
+    # live 实测 Q029 复盘暴露：phrase 失败曾让 submit 步从轨迹里消失，决策只靠
+    # _finish 的澄清重打标侥幸正确。润色失败必须落回 planner 的原文案，
+    # submit 轨迹完整、决策不变。
+    question = "合同金额、报价金额和到账金额"
+    result = DataAgent(catalog, _enabled(config), _BadPhraseModel([
+        ToolChoice("submit_semantic_query", {"question": question}),
+    ])).run(question)
+    assert result.decision == "clarify"
+    pending = result.session.pending_clarification
+    assert pending["kind"] == "metric"
+    assert pending["question"] == config["query_plan"]["metric_guidance_question"]
+    submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
+    assert len(submits) == 1
+    assert submits[0]["observation"]["decision"] == "clarify"
+
+
+def test_explore_submit_reaches_planner_and_clarifies_metric_case(catalog, config):
+    # live 实测 Q029：explore 问句在模型路径被 _reject_tool 直接 catalog_only，
+    # 永远到不了 planner 的 explore 澄清分支（固定路径能澄清）。放行 submit 后
+    # 挂口径 case 的 explore 问句澄清，与冻结矩阵一致；不查库。
+    question = "合同金额在哪些表有？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": question}),
+    ])).run(question)
+    assert result.decision == "clarify"
+    pending = result.session.pending_clarification
+    assert pending["kind"] == "metric"
+    assert {"signed_contract_amount", "current_contract_version_amount", "quoted_amount"} <= set(
+        pending["options"])
+    assert result.execution is None

@@ -2,7 +2,7 @@
 # model.enabled 为 false 时工具顺序是固定的。为 true 时由模型选下一步工具，并提交语义请求。
 # JOIN 由对象图计划生成器沿认证边产生。禁止 run_sql。
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from ..catalog import Catalog
 from ..plan.planner import PlanningResult, QueryPlanner, build_comparison, question_has_phrase
@@ -42,12 +42,19 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
     retain = raw.get("retain_plan_reasons", ["metric_not_certified"])
     if not isinstance(retain, list) or any(not str(item).strip() for item in retain):
         raise ValueError("config.agent.retain_plan_reasons must be a list of reasons")
+    feedback = raw.get("refusal_feedback_reasons", ["insufficient_evidence"])
+    if not isinstance(feedback, list) or any(not str(item).strip() for item in feedback):
+        raise ValueError("config.agent.refusal_feedback_reasons must be a list of reasons")
+    if any(str(item).strip() == "fanout_risk" for item in feedback):
+        # fanout_risk 按 AGENTS.md 必须澄清或停止，永远不可喂回重试。
+        raise ValueError("config.agent.refusal_feedback_reasons must not include fanout_risk")
     return {
         "max_steps": max_steps,
         "max_retries": max_retries,
         "max_result_rows": max_rows,
         "data_intents": intents,
         "retain_plan_reasons": tuple(str(item) for item in retain),
+        "refusal_feedback_reasons": tuple(str(item) for item in feedback),
     }
 
 
@@ -120,6 +127,8 @@ class DataAgent:
         self.steps: list[dict[str, Any]] = []  # 本轮轨迹：tool / arguments / observation
         self.retries = 0
         self._unknown_value_retried = False  # unknown_value 澄清已喂回模型改错过一次
+        self._refusal_feedback_used = False  # 可恢复拒绝已喂回模型改错过一次
+        self._mismatch_rejected: set[tuple[str, str]] = set()  # 本轮被 system_mismatch 拒过的 (指标, 系统)
 
     def _bind_tools(self) -> None:
         # 七个工具对应主管五个问题 + 编译 + 执行。没有 run_sql。
@@ -145,6 +154,8 @@ class DataAgent:
         self.steps = []
         self.retries = 0
         self._unknown_value_retried = False
+        self._refusal_feedback_used = False
+        self._mismatch_rejected = set()
         if self._session.closed:
             return self._finish(question, "closed", "session closed")
         if self._model_block_reason:
@@ -179,12 +190,17 @@ class DataAgent:
 
     def _run_model(self, question: str) -> AgentResult:
         """模型每步选一个已注册工具。澄清当轮结束，不能接着执行。"""
+        last_refusal: tuple[str, str] | None = None  # 已喂回模型改错的拒绝；模型仍停步则回吐它
         while len(self.steps) < int(self.acfg["max_steps"]):
             try:
                 choice = self._model.choose(question, self.steps) if self._model else None
             except ModelOutputError:
+                if last_refusal is not None:
+                    return self._finish(question, last_refusal[0], last_refusal[1])
                 return self._finish(question, "refused", "model_output_rejected")
             if choice is None:
+                if last_refusal is not None:
+                    return self._finish(question, last_refusal[0], last_refusal[1])
                 return self._finish(question, "refused", "model_output_rejected")
             refused = self._reject_tool(question, choice)
             if refused is not None:
@@ -280,7 +296,9 @@ class DataAgent:
                 if decision != "execute" or not observed.get("executable"):
                     if _all_reasons(reason, "system_mismatch"):
                         # 重试只改语义请求里的系统选择（AGENTS.md 明文允许）。
-                        # 清掉错选的 system_id 让模型重交；它再选错则预算耗尽即停。
+                        # 清掉错选的 system_id 让模型重交；记下被拒的 (指标, 系统)，
+                        # 模型原样重交同一组合时由 _prepare_submit 剥离后放行。
+                        self._record_mismatch(reason)
                         self._clear_request_fields("system_id")
                         continue
                     kept_plan, kept_many, kept_pair, kept_request = retained_plan or (None, [], "", None)
@@ -295,13 +313,21 @@ class DataAgent:
                         if kept_request is not None:
                             self._session.semantic_request = kept_request
                         continue
+                    if self._refusal_feedback_once(reason):
+                        # 可恢复拒绝（配置逐个列举）喂回模型改错一次：拒绝观察已在
+                        # steps 里，模型可补取值/换字段重交；第二次同拒绝即终止。
+                        last_refusal = (decision, reason)
+                        continue
                     return self._finish(question, decision, reason)
         return self._budget(question)
 
     def _reject_tool(self, question: str, choice: ToolChoice) -> AgentResult | None:
         if choice.name == "run_sql" or choice.name not in self.registry.names():
             return self._finish(question, "refused", f"tool_not_allowed:{choice.name}")
-        if choice.name in {"submit_semantic_query", "execute_plan"} and question_has_phrase(
+        # explore 问句的 submit 放行进 planner 的 explore 分支：挂口径歧义 case 的
+        # 透出澄清（与固定路径一致），否则 catalog_only 拒绝；两种结果都不会执行。
+        # execute_plan 仍固定拒绝，双保险。
+        if choice.name == "execute_plan" and question_has_phrase(
             self._session.original_question or question, self.config, "explore_phrases",
         ):
             return self._finish(question, "refused", "catalog_only")
@@ -323,6 +349,31 @@ class DataAgent:
         for field in fields:
             raw[field] = [] if field.endswith("values") else None
         self._session.semantic_request = raw
+
+    def _record_mismatch(self, reason: str) -> None:
+        """记下本轮被 system_mismatch 拒绝的 (指标, 系统)。paired 形态的原因串自带
+        指标 id（指标:原因 逐段），单指标形态取会话请求里的 metric_id。"""
+        stored = self._session.semantic_request or {}
+        system_id = str(stored.get("system_id") or "").strip()
+        if not system_id:
+            return
+        metrics = [part.rpartition(":")[0].strip() for part in str(reason or "").split(",")]
+        metrics = [item for item in metrics if item]
+        if not metrics:
+            metrics = [str(stored.get("metric_id") or "")]
+        for metric_id in metrics:
+            self._mismatch_rejected.add((metric_id, system_id))
+
+    def _refusal_feedback_once(self, reason: str) -> bool:
+        """可恢复拒绝喂回模型一次（有界：每轮一次，观察已在 steps 里）。
+        集合来自 config.agent.refusal_feedback_reasons，逐个显式列举；
+        fanout_risk 由配置校验挡在门外，越权键/角色歧义走别的分支，永不可恢复。"""
+        if self._refusal_feedback_used:
+            return False
+        if not any(_all_reasons(reason, item) for item in self.acfg["refusal_feedback_reasons"]):
+            return False
+        self._refusal_feedback_used = True
+        return True
 
     def _retry_model_clarification(self) -> bool:
         """unknown_value 澄清且取值是模型自己提交的：清掉取值字段，给一次改错重交。
@@ -349,6 +400,12 @@ class DataAgent:
         stored = self._session.semantic_request
         if stored:
             incoming = SemanticRequest.from_json(stored).overlay(incoming)
+        pair = (str(incoming.metric_id or ""), str(incoming.system_id or ""))
+        if pair[1] and pair in self._mismatch_rejected:
+            # 同一 (指标, 系统) 已被 system_mismatch 拒过还原样重交：进 planner 前
+            # 剥离冗余 system_id，各指标按语义目录声明的归属系统各自路由，
+            # planner 与 validator 的校验链不变（错配仍会拒，安全语义不松）。
+            incoming = replace(incoming, system_id=None)
         self._session.semantic_request = incoming.to_json()
         return {"question": incoming.question or arguments.get("question") or "", "request": incoming.to_json()}
 
@@ -593,7 +650,12 @@ class DataAgent:
         if str(pending.get("kind") or "") != "metric":
             return
         options = [str(item) for item in pending.get("options") or []]
-        text = self._model.phrase(str(pending.get("question") or ""), options)
+        try:
+            text = self._model.phrase(str(pending.get("question") or ""), options)
+        except (ModelOutputError, OSError):
+            # 润色是锦上添花：phrase 调用失败（输出非 JSON、网关抖动）必须落回
+            # planner 自己的澄清文案，不许让这次 submit 的轨迹和决策跟着崩。
+            return
         if text.strip():
             pending["question"] = text.strip()
         pending["options"] = options

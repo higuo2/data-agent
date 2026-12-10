@@ -54,16 +54,17 @@ B20：问句里的「是不是」不再挡住两个来源编号的对照。`FIN-
 
 ### 给下一个 session 的第一件事
 
-**先读本节和下方「live 残留问题（待修）」，再决定做什么。** 当前代码已 push 到 GitHub `main`（commit `d16517c`，CI `test` workflow 绿）。`python -m pytest` → **311 passed**（本节上方早先写的 259 passed 已过时；以本数为准）。live 真模型 40 题已跑过多轮（`python out/run_live.py`，需要 `.env` 里的 SiliconFlow 密钥，`DATA_AGENT_MODEL_ENABLED=true`，约 3 分钟，逐题写 `out/live-questions.json`），最近一轮 36/40 符合冻结矩阵（`tests/test_phase6.py::EXPECTED_BUCKET`）。
+**先读本节和下方各「live」节，再决定做什么。** `python -m pytest` → **327 passed**（2026-12-10，含 Q038 修复新增 3 个）。live 真模型 40 题跑法：`python out/run_live.py`（需 `.env` 里的 SiliconFlow 密钥，`DATA_AGENT_MODEL_ENABLED=true`，约 4 分钟，逐题写 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 导出）。最近一轮 36/40：Q038 已修（见「2026-12-10 Q038 死循环修复记录」），残留 Q012/Q014（模型边界）+ Q021/Q031（本轮新波动，根因与可选方案见修复记录末节）。
 
 待办按优先级：
 
-1. **修 live 残留 4 题**（见下方「live 残留问题（待修）」，含根因分析与建议方案）——这是用户当前关心的事。
-2. **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**——规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
+1. ~~修 live 残留 4 题~~——已完成。~~修 Q038 死循环~~——已完成（planner 泄漏 + 自愈机制 + 提示词三件套）。
+2. **可选**：`time_policy_required` 加入 `agent.refusal_feedback_reasons`（Q021 类波动的喂回恢复）；Q031 暴露的「模型静默缩窄取值」缺口需要设计，先记录（见 Q038 修复记录末节）。
+3. **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**——规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
 
-注意：`run_live.py` 目前**不导出每步 `observation.reason`**，复盘模型多次失败的题（如 Q038 七次 submit）时缺少败因细节；分析 live 结果前建议先补这个导出（小改动：`out/run_live.py` 的 record 里把 `result.steps` 的每步 `{tool, reason}` 带出来）。
+## live 残留问题（2026-12-09 晚记录，2026-12-10 已处理）
 
-## live 残留问题（待修，2026-12-09 晚记录）
+> 本节是 2026-12-09 晚的记录。4 题已于 2026-12-10 按下方「建议」落地，结果与残留边界见「2026-12-10 live 残留 4 题修复记录」。
 
 最近一轮 live（40 题，commit `d16517c` 对应代码）结果 36/40 符合冻结矩阵。前一轮 31/40，本轮修复（system_mismatch 改错恢复、提示词纪律、unknown_value 喂回模型一次，见「live 复核补丁第二轮」节）消灭了全部烧步数波动（Q019/Q021/Q032 已转正且稳定）。残留 4 题：
 
@@ -98,6 +99,39 @@ B20：问句里的「是不是」不再挡住两个来源编号的对照。`FIN-
 - 每类恢复都要有界（一次性标志或 max_steps），并有「反复犯同错 → refused max_steps 不查库」的回归测试。参照 `tests/test_phase15.py` 里 `test_system_mismatch_is_retriable_and_can_recover` / `test_persistent_system_mismatch_stops_bounded` 的写法。
 - 冻结矩阵（`tests/test_phase6.py::EXPECTED_BUCKET`）只在本文件记录决策变更后才动。
 - 修完后真模型冒烟至少覆盖被修题 + Q038/Q015/Q031（恢复机制的对照题），冒烟脚本写到 `out/` 用完即删，再更新本文件。
+
+### 2026-12-10 live 残留 4 题修复记录
+
+按「live 残留问题」节的建议方案落地，全部走通用机制/配置，无写死题号；冻结矩阵（planner 路径）未动。
+
+1. **Q029（explore 澄清分叉）——已修，live 转正 clarify**（`agent/agent.py` `_reject_tool`）：explore 问句的 `submit_semantic_query` 放行进 planner 的 explore 分支——挂口径歧义 case 的透出澄清（与固定路径一致），无 case 的仍 `catalog_only` 拒绝，两种结果都不执行；`execute_plan` 对 explore 问句仍固定拒绝（双保险）。此前 `_reject_tool` 把 submit 一并闸死，模型路径永远到不了澄清分支。`test_explore_and_denied_do_not_query` 模型侧断言相应更新（submit 会进 planner 并记步，拒绝且不查库的语义不变；execute 仍被闸、不记步），新增 `test_explore_submit_reaches_planner_and_clarifies_metric_case`（Q029 问句 → clarify，选项含签约/版本/报价三口径）。
+   - **连带修复（`_polish_guidance` 脆性，本轮复盘实锤）**：`ModelOutputError` 是 `ValueError` 子类。phrase 润色调用失败（phrase 提示词没要 JSON，真模型回散文即炸）时异常从 `_step` 内部抛出，被 `_run_model` 的 `except ValueError` 捕获直接 `_finish`——submit 步根本没写进轨迹，决策只靠 `_finish` 的「refused+pending→clarify」重打标侥幸正确（live 里 Q029 的 clarify 曾以「3 步、无 submit」的诡异轨迹出现，C 类修复的打标掩盖了它）。现 phrase 调用捕获 `(ModelOutputError, OSError)` 落回 planner 原文案：润色是锦上添花，不许拖垮 submit 轨迹。新增 `test_phrase_failure_keeps_submit_trajectory_and_planner_text`（phrase 必炸的假模型下：仍 clarify、文案为 planner 原文、submit 步完整）。修复后 Q029 冒烟轨迹完整 5 步（submit 观察带澄清文案 + ask_user）。
+2. **Q012（insufficient_evidence 即终止）——机制已落地，模型未收敛**（`agent/agent.py` + `config/default.json`）：新增 `config.agent.refusal_feedback_reasons`（默认 `["insufficient_evidence"]`，逐个显式列举；配置校验拒绝 `fanout_risk` 入列——扇出按 AGENTS.md 必须澄清或停止，永不可喂回）。`_refusal_feedback_once` 把可恢复拒绝喂回模型改错**一次**（有界：每轮一次，拒绝观察本就在 steps 里），第二次同拒绝即终止。配套：模型在喂回后直接停步/输出坏掉时回吐该拒绝作为结果（此前会误报 `model_output_rejected`，淹没真败因）。回归测试 4 个：喂回后补 `contact_city` 维转 dimension_value 澄清（Q012 问句，与固定路径同文案同选项源）、反复证据不足恰好 2 次 submit 后终止不查库、剥配置即退回一次终止（config 驱动对照）、`fanout_risk` 入列抛 ValueError。live 冒烟：机制按设计工作（恰好 2 次 submit），模型第二次仍没补联系人维，终止 `insufficient_evidence`——模型能力边界。后续可选：喂回时按配置给观察附一句引导文案（文本属配置策略），本次未加。
+3. **Q014（措辞塞取值槽位）——提示词示例已加，失败模式迁移**（`config/default.json` 的 `model.tool_prompt`）：新增「问句里实体名后面的编号就是真实取值，例如『订单 O0001』应填 `entity_values: ["O0001"]`」。冒烟确认措辞塞值消失；模型转为不带取值、或带别名对不上问句的指标提交，被「丢下指标即证据不足」闸（B13 防线，不许拿整行冒充答案）拦成 `insufficient_evidence`，喂回一次后仍未收敛——模型能力边界。残留根因：模型执意提交 `booked_order_amount`（别名对不上「订单总额」被丢下），而点名单号明细题的正确提交形态是只带 `entity_values`（点查不需要指标）；教模型这一形态属问句形状引导，回归风险大于收益，本次不做。
+4. **Q038（反复提交不收敛烧步数）——导出已补，冒烟两轮均 execute**（`out/run_live.py`）：record 新增 `steps`：每步 `{tool, accepted, reason}`，复盘多次失败的题不再缺败因。冒烟两轮均 execute（2 次 submit 各接受 + execute，两指标各提交一次的纪律生效），与修复当天一致；本轮未复现 max_steps 失败，维持模型波动判断，导出就位后下次复发可直接归因。
+
+回归测试：新增 6 个、更新 1 个（`test_explore_and_denied_do_not_query` 模型侧）、prompt 断言加「订单 O0001」示例在场。行为变更记录：explore 问句在模型路径的 submit 会进 planner（clarify 或 catalog_only，均不执行）；其余决策语义不变。
+
+验证：`python -m pytest` → **324 passed**（HEAD `7ee4c46` 基线 318 + 新增 6）。真模型冒烟 6 题（被修 4 题 + 对照 Q015/Q031，临时脚本跑后即删）：Q029 clarify（三口径选项、轨迹完整）、Q038 execute、Q015 execute、Q031 clarify（华南取值喂回后词法仍抽出，面向用户，submit 恰好 2 次）四题符合预期；Q012/Q014 机制按设计有界终止（各 2 次 submit，不查库），残留为模型能力边界。40 题 artifact 未随本轮重跑。
+
+### 2026-12-10 Q038 死循环修复记录（planner 状态泄漏 + 原样重交自愈）
+
+用户完整 40 题 run_live 一轮（37/40）的逐步 reason 导出定位：Q038 的 7 次 submit 全部同一配对 `system_mismatch`（`signed_contract_amount:system_mismatch,cash_collected:system_mismatch`），模型原样重交烧满 max_steps。深挖出**两层根因**：
+
+1. **真根因：planner `_active_request` 跨问泄漏（代码缺陷，模型无责）**。旧实现里 `self._active_request = request` 的赋值点在 `_paired_metrics` 分支 return 之后——配对指标问句永远读到**上一次 plan 调用**的请求对象。`run_live.py` 40 题共用一个 `DataAgent`，前一问的 system_id 由此毒化 Q038 的每次配对校验：即使模型不带 system_id 提交，配对分支仍拿前问残留系统比对，必然 mismatch——模型怎么改都过不了，只能空转。探针复现（共用 Agent：前问带 crm 提交，后问配对不带 system_id 仍全部 mismatch）。**修复**：赋值移到 `_plan_question` 开头（连同 `_model_metric_dropped = None` 一并按本问重设），删旧赋值点。配对路径现在只认本问请求，跨问泄漏消除。
+2. **自愈机制：原样重交 `system_mismatch` 的 (metric_id, system_id) 自动剥离**（`agent/agent.py`，方案 2）。`DataAgent._mismatch_rejected` 集合在 `run()` 开始时清空；`_record_mismatch` 解析配对拒绝原因（`metric:reason,metric:reason` 形式，逐指标记录；退化形态回退会话请求的 metric_id）。`_prepare_submit` 在 overlay 之后、进 planner 之前检查：若 `(metric_id, system_id)` 恰是本轮已被 `system_mismatch` 拒过的组合——即模型原样重交——则 `replace(incoming, system_id=None)` 剥掉该冗余系统提示，planner 按各指标在语义目录声明的归属系统各自路由，validator 安全校验链原样走。只剥**同一组合的重复提交**：换一个（未拒过的）错系统仍被 planner 正常拒绝，按对粒度，不误伤。
+3. **提示词**（`config/default.json` 的 `model.tool_prompt`，方案 1）：补一句通用规范「当查询涉及多个分属不同系统的指标时，不要在顶层指定单一 system_id；若收到 system_mismatch 拒绝，重试时必须移除 system_id」。文本全在配置，代码零硬编码。
+
+测试（`tests/test_phase15.py`，新增 3 个 + 更新 1 个）：`test_same_mismatched_system_resubmission_is_stripped`（Q038 配对问句，假模型两次原样带错系统提交 → 第二次进 planner 前被剥 → execute，submit 恰好 2 次，不再空转 max_steps）；`test_mismatch_rejection_is_tracked_per_metric_system_pair`（被拒 (指标,系统) 对剥离后，再带**另一个**错系统提交仍被拒——粒度验证）；`test_stale_system_id_does_not_leak_into_the_next_question`（共用 Agent 跨问泄漏回归：前问带 crm，后问配对不带系统 → execute）；`test_persistent_system_mismatch_stops_bounded` 更新（同一组合只拒第一次、之后剥离放行，预算仍有界不查库；全程恰好 1 条 mismatch 观察）。prompt 断言加「重试时必须移除 system_id」。架构卫生测试全绿（机制/文案零业务词硬编码）。
+
+验证：`python -m pytest` → **327 passed**（324 + 新增 3）。完整 `run_live.py` 40 题一轮：**Q038 execute ✓（死循环消除）**、Q029 clarify 保持、Q036 answer_with_caveat 保持。
+
+**本轮新波动 2 题（均非本次机制回归，证据如下），已记录待用户定夺：**
+
+- **Q021「截至 2025-12-31 的应收账款余额是多少？」→ refused `time_policy_required`**（期望 execute）。模型把 ISO 日期 `"2025-12-31"` 塞进 `time_phrases`；`time_phrases` 配置只认「去年/今年/`\d{4}`年」类词形，planner 的 `_time_filter` 对「非空但解析不出」的词形拒绝、不回退问句文本。时间路径本次未动，属模型波动。可选方案：`time_policy_required` 加入 `agent.refusal_feedback_reasons`（显式列举，喂回一次让模型丢弃坏字段，第二次仍犯则有界终止）——只喂回不自动剥：时间字段承载语义，静默剥离会改变查询结果，违反 AGENTS.md。
+- **Q031「比较华南和香港的买方签约合同额。」→ execute**（期望 clarify：「华南」不在买方城市取值域）。导出显示执行计划按买方城市分组但**无城市 IN 过滤、LIMIT 2**，返回上海/香港两行——模型提交的请求没带「华南」，`_merged_model_in_values` 的词法合并这次也没抽出，问题被静默缩窄成「top-2 城市」作答。取值/澄清路径本次未动，冒烟与上轮均能 clarify；此为**模型静默缩窄取值缺口的实锤**（模型漏报取值时合并兜底不充分）。需要设计（问句文本权威 vs 模型字段的取舍），回归风险大，本次不动。
+
+本轮 live 36/40（Q038 +1，Q021/Q031 −2 波动，Q012/Q014 模型边界残留）；机制行为由 327 个假模型测试 pin 住，live 分数在 ±2 内随模型波动。
 
 ### 2026-12-09 晚 push 记录
 
