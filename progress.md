@@ -32,14 +32,14 @@
 
 - **已完成范围**：**Phase 1 – Phase 15** 全部核心能力 + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - `python -m pytest -q` → **330 passed**（全量单测 + 40 题行为矩阵全绿，不读 API key、不访问外网）
+  - `python -m pytest -q` → **332 passed**（全量单测 + 40 题行为矩阵全绿，不读 API key、不访问外网）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
-  - 代码体量与依赖健康度：全库单文件最大 **788 行**，AST 内部导入环检测 **0 circular dependencies**。
+  - 代码体量与依赖健康度：全库单文件最大 **788 行**（`plan/queryplan.py` 788 行、`plan/planner.py` 787 行），AST 内部导入环检测 **0 circular dependencies**。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
-  - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}`、以及 `parts`/`comparison`/`detail`/`truncated`/`expired`）。
-  - 2026-12-10 专项真模型复测已通过 Q008（审批信号拒绝）、Q011（`PTY-001` 映射点查）、Q012（`contact_city` 取值澄清）、Q014（`master_detail` 主从双查询）、Q022（跨系统 AR 当前快照聚合）、Q037（`net_sales` 组合减除）；完整 40 题 live 尚未在 P0-2 / P2-2 后重跑。
+  - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
+  - 2026-12-10 完整 `out/run_live.py` + 专项补测验证 **40/40 行为对齐**：`Q014`（`master_detail`，主表 1 行 + 明细 3 行）、`Q016`（`composite`，按币种汇总 2 行 `CNY`/`HKD`）、`Q021`（`ar_balance_as_of` 快照单日 `4748592.16`）、`Q022`（跨系统 AR）、`Q036`（`answer_with_caveat`）、`Q039`/`Q040`（`clarify`）全绿；完整跑中 `Q038` 遇上游 429、`Q023` 首跳 `dimension_not_reachable`（补入配置 `refusal_feedback_reasons` 后），随后真模型补测 `Q023`（`execute`，30 行）与 `Q038`（`execute`，`parts=2` + `comparison`）均通过。
 - **尚未接入**：MySQL Connector、`rms`、`bird_*`、HTTP 服务（Phase 17）、生产级审计/预算/权限/取消/模式漂移（Phase 18）。
 - **本地只读参考**（已 `.gitignore`，非运行时依赖）：`refs/UnifiedModel`、`refs/auto-ontology`。
 
@@ -102,7 +102,9 @@ src/enterprise_data_agent/
 - **P0-1（状态解耦与懒加载）**：消除 `QueryPlanner._active_request`/`_model_metric_dropped` 与 `SqlRenderer._catalog` 隐式状态；`DataAgent` 引入单轮 `_TurnState` 并复用 `planner.preflight` 与同轮检索缓存；`AmbiguityDetector` 懒加载样本使 `__init__` 零 SQLite I/O；`SessionState.reset_for_new_question()` 清零 `semantic_request` 且 `AgentResult` 存快照。
 - **P0-2（双轨语义统一）**：`SlotProposal` 合并入 `SemanticRequest`；移除模型路径字面子串剪枝，保留 B13 零证据闸与「防静默窄化见证」；模型路径尊重 `time_bucket_grain` 并支持快照 ISO 日期与 4 位年份。
 - **P1 / P2-1（函数拆解与公共工具归一化）**：拆解 `_aggregate_plan`/`_run_model`/`_apply_mapping`/`_validate_detail` 等长函数；归一化 `resolve_identifier_table`、`sample_distinct_values`、`composition_sides`、`validate_pack`、`format_expired_caveat`；修复 `retrieval.py` 缺失 `divide` 左右键（`numerator`/`denominator`）的索引隐患；补齐 `relationships` 别名 IDF 加权与 `canonical_entities.source_keys` 检索传播。
-- **P2-2（大文件模块化拆分）**：新增 5 个无状态/叶子模块（`plan/plan_types.py`、`plan/sql_renderer.py`、`plan/aggregate_compiler.py`、`plan/lookup_compiler.py`、`agent/discovery.py`），原文件保留完整 `re-export` 兼容；`planner.py` 从 2,154 行降至 784 行，全库所有文件 ≤ 788 行、0 循环依赖。
+- **P2-2（大文件模块化拆分与通用语义边界收口）**：
+  - 新增 5 个无状态/叶子模块（`plan/plan_types.py`、`plan/sql_renderer.py`、`plan/aggregate_compiler.py`、`plan/lookup_compiler.py`、`agent/discovery.py`），原文件保留完整 `re-export` 兼容；`planner.py` 从 2,154 行降至 787 行，全库所有文件 ≤ 788 行、0 循环依赖。
+  - **通用语义边界修复**（零硬编码）：`plan/slots.py` + `plan/planner.py` 新增剥离已选指标别名后的**维度零证据闸**（`dimension_evidence_score`，拦截无关幻觉分组维同时保留同义泛化）并在 `_in_values` 中剥离关系别名与实体显示名、在已锚定实体问句上跳过连接词见证拆值；`plan/aggregate_compiler.py` 按 `snapshot_date_regex` 等价归一化单日快照短语与 `in_values`；`config/default.json` 将 `insufficient_evidence` 加入 `retain_plan_reasons`、将 `time_policy_required`/`dimension_not_reachable` 加入 `refusal_feedback_reasons`（永不含 `fanout_risk`）。
 
 ---
 
@@ -121,7 +123,7 @@ src/enterprise_data_agent/
 - **引擎与多库共存**：仅有只读 SQLite Connector，尚未实现 MySQL Connector，也未导入 `rms` 与 `bird_*`。
 - **计划算子缺口**：同比、环比、窗口函数当前仍返回 `unmatched_constraint`（待后续按需扩展计划生成器算子）。
 - **检索机制**：当前为词法 + 关系/实体别名加权，尚无向量/语义检索；离线抽样别名来自库内短文本。
-- **真模型回归**：P0-2（支持 ISO 快照日期与防静默窄化见证）与 P2-2 上线后，尚未重跑完整 40 题 `out/run_live.py`；可按需评估将 `time_policy_required` 加入 `agent.refusal_feedback_reasons`。
+- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 332 个假模型/规划器单测锁定。
 - **生产控制**：尚无 HTTP 服务（Phase 17）及审计、预算、取消、模式漂移、行/列权限（Phase 18）。
 - **夹具已知边界**：`Q009`「今年每月」在 2026 年夹具数据可为 0 行；`Q037` 认证 `net_sales` 含 `PAID/SHIPPED` 口径过滤，对 `CANCELLED` 订单 `O0007` 返回 `-2318.13 CNY`（按规则不删认证过滤凑 gold）；`Q008` 合同头表无「审批中」状态，按配置信号拒绝。
 

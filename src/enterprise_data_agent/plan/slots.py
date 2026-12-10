@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 from ..retrieve.ambiguity import term_in_question
-from ..retrieve.retrieval import _char_ngrams
+from ..retrieve.retrieval import _char_ngrams, tokens as _lexical_tokens
 from .semantic import SemanticRequest
 
 _ANSWER_SPLIT = re.compile(r"[\s,，。；;、]+")
@@ -387,6 +387,12 @@ def _in_values(
     records.update({str(item.get("id") or ""): item for item in ontology.get("dimensions", [])})
     for ident in (*metric_ids, *dimension_ids):
         removals.extend(str(a) for a in (records.get(ident) or {}).get("aliases", []) if a)
+    for rel in ontology.get("relationships", []):
+        removals.extend(str(a) for a in rel.get("aliases", []) or [] if a)
+    for entity in ontology.get("canonical_entities", []):
+        name = str(entity.get("display_name") or "").strip()
+        if name:
+            removals.append(name)
     for item in config.get("planner", {}).get("time_phrases", []):
         removals.append(str(item.get("phrase") or ""))
     for item in config.get("planner", {}).get("currency_mentions", []):
@@ -418,3 +424,66 @@ def _in_values(
             continue
         values.append(part)
     return tuple(values)
+
+
+def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[str], config: dict[str, Any]) -> float:
+    """评估模型提交的认证指标/维度与问句之间的词法/子串/ngram 重叠证据分。"""
+    cfg = _slot_config(config)
+    text = (question or "").casefold()
+    hit = _best_alias_hit(text, aliases, cfg)
+    if hit == "exact":
+        return 1.0
+    if hit == "subsequence":
+        return 0.8
+    sizes = cfg["metric_ngram_sizes"]
+    qgrams = _char_ngrams(text, sizes) if sizes else set()
+    qtokens = _lexical_tokens(text)
+    best = 0.0
+    for term in (*aliases, *extra_terms):
+        if not term:
+            continue
+        if sizes and qgrams:
+            grams = _char_ngrams(term, sizes)
+            if grams:
+                best = max(best, len(grams & qgrams) / len(grams))
+        ttokens = _lexical_tokens(term)
+        if qtokens and ttokens:
+            best = max(best, len(qtokens & ttokens) / len(ttokens))
+    return best
+
+
+def dimension_evidence_score(
+    question: str,
+    dim: dict[str, Any],
+    ontology: dict[str, Any],
+    metrics_by_id: dict[str, dict[str, Any]],
+    metric_ids: tuple[str, ...],
+    config: dict[str, Any],
+) -> float:
+    """剥离已选指标别名后再评估维度与问句的语义/词法证据，拦截零证据幻觉分组维。"""
+    text = (question or "").casefold()
+    dim_id = str(dim.get("id") or "")
+    for case in ontology.get("ambiguity_cases", []):
+        val = str(case.get("value") or "").strip().casefold()
+        roles = {str(r.get("dimension") or "") for r in case.get("roles", [])}
+        if val and val in text and dim_id in roles:
+            return 1.0
+    stripped = text
+    metric_aliases = sorted(
+        (
+            str(a).casefold()
+            for mid in metric_ids
+            for a in (metrics_by_id.get(mid) or {}).get("aliases") or []
+            if a
+        ),
+        key=len,
+        reverse=True,
+    )
+    for alias in metric_aliases:
+        stripped = stripped.replace(alias, " ")
+    aliases = [str(alias) for alias in dim.get("aliases") or [] if alias]
+    return _term_evidence_score(
+        stripped, aliases,
+        [str(dim.get("display_name") or ""), str(dim.get("concept") or ""), dim_id],
+        config,
+    )

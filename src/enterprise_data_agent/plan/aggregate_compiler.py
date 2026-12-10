@@ -55,7 +55,7 @@ class AggregatePlanCompiler:
             return None, prep_reason
         currency_field = str(metric.get("currency_field") or "")
         dimensions, joins, dim_grain, canonical_filter, join_reason = self._resolve_aggregate_graph(
-            inspected, fact, measure, slots, filters, currency_field,
+            inspected, fact, measure, slots, filters, currency_field, snapshot,
         )
         if join_reason:
             return None, join_reason
@@ -134,6 +134,7 @@ class AggregatePlanCompiler:
         slots: SemanticRequest,
         filters: list[dict[str, Any]],
         currency_field: str,
+        snapshot: dict[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, tuple[str, str] | None, str | None]:
         regular_ids, dim_grain = self._regular_dimension_ids(slots.dimension_ids)
         dimensions, joins, dim_reason = self._dimensions_for_ids(regular_ids, fact.ref)
@@ -158,6 +159,12 @@ class AggregatePlanCompiler:
         filters.extend(entity_filters)
         filters.extend({"field_id": f"{fact.ref}.{measure}", "op": item["op"], "value": item["value"]} for item in slots.comparisons)
         if slots.in_values:
+            snap_val = str(snapshot.get("value") or "") if snapshot else ""
+            snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
+            if snap_val and snap_pat and not dimensions and all(
+                re.findall(snap_pat, str(v)) == [snap_val] for v in slots.in_values
+            ):
+                return dimensions, joins, dim_grain, canonical_filter, None
             if not dimensions:
                 return [], [], None, None, "unresolved_ambiguity"
             values = list(slots.in_values)
@@ -586,7 +593,11 @@ class AggregatePlanCompiler:
         snapshot_date: str | None = None,
     ) -> tuple[dict[str, Any] | None, str | None]:
         """配置里的时间短语（如「去年」）→ 闭开区间。支持模型提交的年份或已消费的快照日。"""
-        if snapshot_date and phrases and all(str(item).strip() == snapshot_date for item in phrases):
+        snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
+        if snapshot_date and phrases and (
+            all(str(item).strip() == snapshot_date for item in phrases)
+            or (snap_pat and all(re.findall(snap_pat, str(item)) == [snapshot_date] for item in phrases))
+        ):
             return None, None
         source = " ".join(str(item) for item in phrases) if phrases else (question or "")
         hits = matched_time_phrases(source, self.config)

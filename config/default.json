@@ -199,8 +199,8 @@
     "max_retries": 1,
     "max_result_rows": 20,
     "data_intents": ["data_query", "data_exploration"],
-    "retain_plan_reasons": ["metric_not_certified"],
-    "refusal_feedback_reasons": ["insufficient_evidence"]
+    "retain_plan_reasons": ["metric_not_certified", "insufficient_evidence"],
+    "refusal_feedback_reasons": ["insufficient_evidence", "time_policy_required", "dimension_not_reachable"]
   },
   "slot_filling": {
     "alias_match": "subsequence",

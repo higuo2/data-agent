@@ -7,7 +7,7 @@ from ..catalog import Catalog
 from ..retrieve.ambiguity import metric_option_labels, term_in_question
 from ..retrieve.linking import EntityMatch
 from ..retrieve.preflight import Preflight
-from ..retrieve.retrieval import Candidate, _char_ngrams, tokens as _lexical_tokens
+from ..retrieve.retrieval import Candidate
 from .aggregate_compiler import AggregatePlanCompiler
 from .executor import QueryExecutor
 from .lookup_compiler import (
@@ -30,8 +30,10 @@ from .slots import (
     _is_candidate,
     _partition_hits,
     _slot_config,
+    _term_evidence_score,
     _time_bucket_grain,
     clarification_kind_key,
+    dimension_evidence_score,
     extract_slots,
     is_abandon,
     merge_clarification_answer,
@@ -560,35 +562,19 @@ class QueryPlanner:
 
     def _metric_evidence_score(self, question: str, metric: dict[str, Any]) -> float:
         """诊断分：评估模型提交的指标与问句之间的语义/词法证据（替代字面子串剪枝）。"""
-        cfg = _slot_config(self.config)
-        text = (question or "").casefold()
         aliases = [str(alias) for alias in metric.get("aliases") or [] if alias]
-        hit = _best_alias_hit(text, aliases, cfg)
-        if hit == "exact":
-            return 1.0
-        if hit == "subsequence":
-            return 0.8
+        score = _term_evidence_score(
+            question, aliases,
+            [str(metric.get("display_name") or ""), str(metric.get("id") or "")],
+            self.config,
+        )
         if (
-            str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"}
+            score < 0.7
+            and str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"}
             and question_has_phrase(question, self.config, "count_phrases")
         ):
             return 0.7
-        sizes = cfg["metric_ngram_sizes"]
-        qgrams = _char_ngrams(text, sizes) if sizes else set()
-        qtokens = _lexical_tokens(text)
-        best = 0.0
-        terms = [*aliases, str(metric.get("display_name") or ""), str(metric.get("id") or "")]
-        for term in terms:
-            if not term:
-                continue
-            if sizes and qgrams:
-                grams = _char_ngrams(term, sizes)
-                if grams:
-                    best = max(best, len(grams & qgrams) / len(grams))
-            ttokens = _lexical_tokens(term)
-            if qtokens and ttokens:
-                best = max(best, len(qtokens & ttokens) / len(ttokens))
-        return best
+        return score
 
     def _prepare_model_request(
         self,
@@ -616,6 +602,21 @@ class QueryPlanner:
                     metric_ids = ()
                     dropped = request.metric_id
 
+        # 维度零证据闸：保留 currency、未知维（交 validator 报 unknown_field）、时间/快照维、
+        # 带显式 in_values 时的单维（交 unknown_value 校验）、以及在问句中有证据的维。
+        kept_dims: list[str] = []
+        keep_for_in_values = bool(request.in_values) and len(request.dimension_ids) == 1
+        for dim_id in request.dimension_ids:
+            dim = self.dimensions_by_id.get(dim_id)
+            if dim_id == "currency" or dim is None or dim.get("time_role") or dim.get("snapshot_role") or keep_for_in_values:
+                kept_dims.append(dim_id)
+                continue
+            if dimension_evidence_score(
+                question, dim, self.catalog.ontology, self.metrics_by_id, metric_ids, self.config,
+            ) > 0.0:
+                kept_dims.append(dim_id)
+        dimension_ids = tuple(kept_dims)
+
         # 约束信号（同比/审批等未建模概念）是安全闸；grain/top_n 冲突仅在模型未明确提供时生效。
         unmatched = [
             item for item in lexical.unmatched_constraints
@@ -628,14 +629,16 @@ class QueryPlanner:
             lex_grain, conflict = _time_bucket_grain(question.casefold(), self.config)
             grain = None if conflict else lex_grain
 
-        # 词法抽取的取值仅作「防静默窄化见证」校验用，不直接合并注入模型请求。
-        witness = _in_values(
+        # 词法抽取的取值仅作「防静默窄化见证」校验用，不直接合并注入模型请求；
+        # 已精确锚定实体的问句跳过词法连接词拆值，避免把「明细和总额」等属性并列误判为列取值。
+        witness = () if has_entity else _in_values(
             question, self.catalog.ontology, self.config,
-            metric_ids, request.dimension_ids,
+            metric_ids, dimension_ids,
         )
         normalized = replace(
             request,
             metric_ids=metric_ids,
+            dimension_ids=dimension_ids,
             time_bucket_grain=grain,
             comparisons=request.comparisons or lexical.comparisons,
             extracted_constraints=lexical.extracted_constraints,

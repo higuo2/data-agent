@@ -936,3 +936,51 @@ def test_question_clauses_are_not_dimension_values(planner):
     assert result.decision != "clarify" or "unknown_value" not in str(
         (result.session.pending_clarification or {}).get("kind") or ""
     )
+
+
+def test_zero_evidence_dimensions_dropped_for_composite_and_master_detail(planner):
+    # Q016 形态：模型在无分组词的总额问句里误填无关维，零证据闸应滤除，返回按币种汇总而非明细拆行。
+    comp = planner.plan("订单净销售额是多少？", execute=True, request=SemanticRequest.from_json({
+        "question": "订单净销售额是多少？",
+        "metric_id": "net_sales",
+        "dimension_ids": ["order_customer", "sales_rep"],
+    }))
+    assert comp.decision == "execute"
+    assert comp.plan.query_mode == "composite"
+    assert comp.execution["columns"] == ["metric_0", "currency"]
+    assert len(comp.execution["rows"]) <= 3
+
+    # Q014 形态：已锚定订单实体并走主从路由时，无关维与「和」连接的属性短语不得误触 unknown_value 澄清。
+    detail = planner.plan("订单 O0001 的商品明细和订单总额是多少？", execute=True, request=SemanticRequest.from_json({
+        "question": "订单 O0001 的商品明细和订单总额是多少？",
+        "metric_id": "booked_order_amount",
+        "dimension_ids": ["order_customer"],
+    }))
+    assert detail.decision == "execute"
+    assert detail.plan.query_mode == "master_detail"
+    assert detail.execution["detail"]["row_count"] == 3
+
+
+def test_snapshot_single_date_phrases_and_in_values_normalize(planner):
+    question = "截至 2025-12-31 的应收账款余额是多少？"
+    for extra in (
+        {"time_phrases": ["截至 2025-12-31"]},
+        {"time_phrases": ["as_of_date=2025-12-31"]},
+        {"dimension_ids": ["as_of_date"], "in_values": ["2025-12-31"]},
+    ):
+        res = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+            "question": question,
+            "metric_id": "ar_balance_as_of",
+            **extra,
+        }))
+        assert res.decision == "execute"
+        assert res.execution["rows"]
+
+    # 日期冲突不可静默忽略，仍应拒绝 time_policy_required。
+    conflict = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "ar_balance_as_of",
+        "time_phrases": ["2024-12-31"],
+    }))
+    assert conflict.decision == "refused"
+    assert conflict.reason == "time_policy_required"
