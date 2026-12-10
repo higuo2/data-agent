@@ -1058,3 +1058,83 @@ def test_relative_year_month_phrases_and_bucket_grain_aliases(catalog, config):
     }))
     assert bad_grain.decision == "refused"
     assert bad_grain.reason == "time_policy_required"
+
+
+def test_blackbox_code_and_config_fixes(planner):
+    # B01：「已经签署」消歧 + currency_code 别名不报 unknown_field。
+    b01 = planner.plan("按币种看，我们目前已经签署的合同金额分别是多少？", execute=True, request=SemanticRequest.from_json({
+        "question": "按币种看，我们目前已经签署的合同金额分别是多少？",
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["currency_code"],
+    }))
+    assert b01.decision == "execute"
+    assert b01.execution["columns"] == ["metric_0", "currency"]
+
+    # B03：「多少张」命中 count_phrases，缺计数指标时不得拿金额冒充。
+    b03 = planner.plan("今年（2026 年）我们一共开出了多少张发票？", execute=True, request=SemanticRequest.from_json({
+        "question": "今年（2026 年）我们一共开出了多少张发票？",
+        "metric_id": "invoiced_amount",
+        "time_phrases": ["今年"],
+    }))
+    assert b03.decision == "refused"
+    assert b03.reason == "count_metric_required"
+
+    # B04：绝对季度「2025年第四季度」归一化为 [2025-10-01, 2026-01-01)。
+    b04 = planner.plan("2025 年第四季度签下来的合同，按币种分别有多少含税金额？", execute=True, request=SemanticRequest.from_json({
+        "question": "2025 年第四季度签下来的合同，按币种分别有多少含税金额？",
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["currency_code"],
+        "time_phrases": ["2025年第四季度"],
+    }))
+    assert b04.decision == "execute"
+    assert b04.plan.time["start"] == "2025-10-01"
+    assert b04.plan.time["end_exclusive"] == "2026-01-01"
+
+    # B06：单实体多属性问句（含谁/什么时候/分别）走 point_lookup 而非被 time_bucket_grain 拒答。
+    b06 = planner.plan("订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？", execute=True, request=SemanticRequest.from_json({
+        "question": "订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？",
+        "metric_id": "booked_order_amount",
+        "dimension_ids": ["order_customer"],
+        "time_bucket_grain": "day",
+        "entity_values": ["O0055"],
+    }))
+    assert b06.decision == "execute"
+    assert b06.plan.query_mode == "point_lookup"
+    assert b06.execution["rows"][0][0] == "O0055"
+
+    # B16：同一 1:N 关系的双角色（买方和卖方）展开必须拒绝 fanout_risk，不吐垃圾词法碎片。
+    b16 = planner.plan("按合同参与方（买方和卖方）统计已签合同金额，看看各方贡献了多少。", execute=True, request=SemanticRequest.from_json({
+        "question": "按合同参与方（买方和卖方）统计已签合同金额，看看各方贡献了多少。",
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["seller_city"],
+    }))
+    assert b16.decision == "refused"
+    assert b16.reason == "fanout_risk"
+
+    # B18：规范实体 + 过期源编号并存时聚焦映射表点查，给出 answer_with_caveat。
+    b18 = planner.plan("统计客户 C001 的合同时，PTY-001-OLD 这个编号还能一起算进去吗？", execute=True, request=SemanticRequest.from_json({
+        "question": "统计客户 C001 的合同时，PTY-001-OLD 这个编号还能一起算进去吗？",
+        "entity_values": ["C001", "PTY-001-OLD"],
+    }))
+    assert b18.decision == "answer_with_caveat"
+    assert "2023-12-31" in b18.reason
+
+    # B19：「加上」跨口径不可相加，绝不静默执行。
+    b19 = planner.plan("客户 C001 的已签合同金额，加上已经回款的钱，一共给我们带来了多少？", execute=True, request=SemanticRequest.from_json({
+        "question": "客户 C001 的已签合同金额，加上已经回款的钱，一共给我们带来了多少？",
+        "metric_id": "cash_collected",
+        "dimension_ids": ["payer_customer"],
+        "in_values": ["C001"],
+    }))
+    assert b19.decision != "execute"
+    assert b19.execution is None
+
+    # B05：「按下单渠道和币种」显式分组不误触发 unknown_value 词法见证；空串列表项被忽略。
+    b05 = planner.plan("已付款和已发货的订单，按下单渠道和币种分别有多少金额？", execute=True, request=SemanticRequest.from_json({
+        "question": "已付款和已发货的订单，按下单渠道和币种分别有多少金额？",
+        "metric_id": "paid_order_amount",
+        "dimension_ids": ["sales_orders_channel", ""],
+    }))
+    assert b05.decision == "execute"
+    assert b05.execution["columns"] == ["metric_0", "dim_0", "currency"]
+    assert len(b05.execution["rows"]) == 6

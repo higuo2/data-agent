@@ -24,6 +24,7 @@ from .discovery import (
     _all_reasons,
     _entity_tables,
     _metric_models,
+    build_actionable_feedback,
     build_schema_payload,
 )
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
@@ -50,6 +51,9 @@ class _TurnState:
     refusal_feedback_used: bool = False
     output_retried: bool = False
     mismatch_rejected: set[tuple[str, str]] = field(default_factory=set)
+    executions: list[dict[str, Any]] = field(default_factory=list)
+    last_plan: dict[str, Any] | None = None
+    answer: str | None = None
 
 
 class DataAgent:
@@ -104,6 +108,7 @@ class DataAgent:
             ToolSpec("ask_user", "Emit or record a typed clarification; does not query.", ("answer",), self._tool_ask_user),
             ToolSpec("submit_semantic_query", "Compile a semantic request into a QueryPlan; no SQL string from the caller.", ("question",), self._tool_submit),
             ToolSpec("execute_plan", "Run the last compiled plan through the read-only executor.", (), self._tool_execute),
+            ToolSpec("final_answer", "Synthesize the final answer from executed certified results; cannot query.", ("summary",), self._tool_final_answer),
         )
         for spec in specs:
             self.registry.register(spec)
@@ -171,13 +176,32 @@ class DataAgent:
                 if intent not in self.acfg["data_intents"]:
                     return self._finish(question, intent, str(observed.get("reason") or intent))
             elif choice.name == "execute_plan":
+                if not observed.get("ok") or "mapping_expired" in (observed.get("issues") or []):
+                    return self._after_execute(question, observed, {"plan": observed})
+                plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
+                self._turn.executions.append({"plan": plan_snap, "execution": observed})
+                if plan_snap is not None:
+                    self._turn.last_plan = plan_snap
+                if self._model is not None and self._model.pending():
+                    self._turn.compiled = None
+                    self._turn.compiled_many = []
+                    self._turn.pair_question = ""
+                    self._session.semantic_request = None
+                    self._turn.refusal_feedback_used = False
+                    last_refusal = None
+                    continue
                 return self._after_execute(question, observed, {"plan": observed})
+            elif choice.name == "final_answer":
+                self._turn.answer = str(observed.get("summary") or "").strip() or None
+                return self._finish(question, "execute", "ready")
             elif choice.name == "submit_semantic_query":
                 outcome = self._handle_submit_outcome(question, observed, retained_plan)
                 if isinstance(outcome, AgentResult):
                     return outcome
                 if outcome is not None:
                     last_refusal = outcome
+        if self._turn.executions:
+            return self._finish(question, "execute", "ready")
         return self._budget(question)
 
     def _choose_step(
@@ -202,6 +226,8 @@ class DataAgent:
                     'model_output_rejected; reply with a single JSON object {"tool", "arguments"}',
                 )
                 return None, None
+            if self._turn.executions:
+                return None, self._finish(question, "execute", "ready")
             if last_refusal is not None:
                 return None, self._finish(question, last_refusal[0], last_refusal[1])
             return None, self._finish(question, "refused", "model_output_rejected")
@@ -263,6 +289,15 @@ class DataAgent:
                 self._record_not_accepted("execute_plan", {}, "no compiled plan; call submit_semantic_query first")
                 return None
             return {}, None
+        if choice.name == "final_answer":
+            if not self._turn.executions:
+                self._record_not_accepted(
+                    "final_answer", {},
+                    "cannot call final_answer before executing a certified plan",
+                )
+                return None
+            summary = str(arguments.get("summary") or arguments.get("answer") or "").strip()
+            return {"summary": summary}, None
         return arguments, None
 
     def _handle_submit_outcome(
@@ -487,10 +522,12 @@ class DataAgent:
             if step["tool"] == "execute_plan" and "ok" in step["observation"]:
                 execution = step["observation"]
                 break
-        plan = self._turn.compiled.to_json() if self._turn.compiled is not None else None
+        plan = self._turn.compiled.to_json() if self._turn.compiled is not None else self._turn.last_plan
         return AgentResult(
             question, decision, reason, list(self.steps),
             self._turn.session.snapshot(), plan, execution, self.retries,
+            answer=self._turn.answer,
+            executions=list(self._turn.executions),
         )
 
     # --- 工具实现：每项对应 registry 里的一个名字 ---
@@ -525,7 +562,7 @@ class DataAgent:
         self._turn.discovered_systems = ranked
         self._turn.discovered_candidates = tables
         self._turn.table_refs = {item.ref for item in tables}
-        return build_schema_payload(self.catalog, tables)
+        return build_schema_payload(self.catalog, tables, self.planner.generator)
 
     def _tool_locate_value(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """SK-0001 这类编号：只在声明过的表/列上参数绑定精确查找。"""
@@ -595,13 +632,26 @@ class DataAgent:
                 "valid": result.validation.valid,
                 "issues": list(result.validation.reasons),
             }
-        return {
+        payload = {
             "decision": result.decision,
             "reason": result.reason,
             "executable": result.executable,
             "validation": validation,
             "plan": result.plan.to_json() if result.plan else None,
         }
+        if result.decision == "refused":
+            payload["feedback"] = build_actionable_feedback(
+                result.reason,
+                self._session.semantic_request or (request.to_json() if request else {}),
+                self.catalog,
+                self.planner.generator,
+                self.config,
+            )
+        return payload
+
+    def _tool_final_answer(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """汇总已执行认证结果并结束本轮。不访问数据库。"""
+        return {"summary": str(arguments.get("summary") or "").strip(), "queried": False}
 
     def _polish_guidance(self) -> None:
         pending = self._session.pending_clarification

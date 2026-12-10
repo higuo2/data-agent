@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from enterprise_data_agent.agent import DataAgent  # noqa: E402
 from enterprise_data_agent.agent.model import load_env_file  # noqa: E402
 from enterprise_data_agent.catalog import Catalog  # noqa: E402
 
-_ANSWER = {"execute"}
+_ANSWER = {"execute", "answer_with_caveat"}
 _CLARIFY = {"clarify"}
 _REFUSE = {"refused", "unsafe", "unsupported", "smalltalk", "insufficient_catalog_evidence", "closed"}
 
@@ -24,6 +25,8 @@ def observed_behavior(decision: str, execution: dict | None) -> str:
         return "clarify"
     if decision in _REFUSE:
         return "refuse"
+    if decision == "answer_with_caveat":
+        return "answer"
     if decision in _ANSWER and execution and execution.get("ok"):
         return "answer"
     if decision in _ANSWER:
@@ -37,7 +40,14 @@ def clarification_of(payload: dict) -> dict | None:
     return pending if isinstance(pending, dict) else None
 
 
-def run(questions_path: Path, out_path: Path, catalog_path: Path, pack_path: Path, config_path: Path) -> dict:
+def run(
+    questions_path: Path,
+    out_path: Path,
+    catalog_path: Path,
+    pack_path: Path,
+    config_path: Path,
+    delay: float = 1.5,
+) -> dict:
     load_env_file(ROOT / ".env")
     config = load_config(config_path)
     catalog = Catalog.load(catalog_path, umodel_pack=pack_path)
@@ -85,6 +95,8 @@ def run(questions_path: Path, out_path: Path, catalog_path: Path, pack_path: Pat
             })
         results.append(record)
         _write(out_path, questions_path, results)
+        if delay > 0 and index < len(cases):
+            time.sleep(delay)
     return _write(out_path, questions_path, results)
 
 
@@ -111,8 +123,9 @@ def main() -> None:
     parser.add_argument("--catalog", type=Path, default=ROOT / "testdata/fixture/catalog.json")
     parser.add_argument("--umodel-pack", type=Path, default=ROOT / "models")
     parser.add_argument("--config", type=Path, default=ROOT / "config/default.json")
+    parser.add_argument("--delay", type=float, default=1.5, help="Seconds to pause between questions to avoid RPM 429")
     args = parser.parse_args()
-    document = run(args.questions, args.out, args.catalog, args.umodel_pack, args.config)
+    document = run(args.questions, args.out, args.catalog, args.umodel_pack, args.config, delay=max(0.0, args.delay))
     summary = document["summary"]
     print(f"wrote {args.out}  match {summary['behavior_match']}/{summary['total']}", flush=True)
 

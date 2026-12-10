@@ -1,0 +1,19 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: finance_invoices_count
+  domain: finance
+  reviewed_by: higuo
+spec:
+  aliases:
+  - 发票张数
+  - 发票数量
+  model: finance.invoices
+  measure: invoice_id
+  aggregation: count_distinct
+  grain: one row per invoice
+  status: known
+  source: ontology_profile
+  description: Number of invoices

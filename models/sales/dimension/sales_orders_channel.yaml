@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: sales_orders_channel
+  domain: sales
+  reviewed_by: higuo
+spec:
+  aliases:
+  - 下单渠道
+  - 渠道
+  - channel
+  - direct
+  - partner
+  - web
+  field: sales.orders.channel
+  status: known
+  source: ontology_profile
+  description: Channel through which the sales order was placed

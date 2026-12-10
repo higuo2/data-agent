@@ -445,6 +445,14 @@ class LookupPlanCompiler:
         问句点到实体上声明的属性时只投影那些列。映射表按 valid_from/valid_to 和 as_of 取当前行。
         """
         entities = [e for e in inspected.get("resolved_entities") or [] if int(e.get("rows") or 0) >= 1]
+        if len(entities) == 2:
+            mapped = [e for e in entities if self._agg._canonical_entity(str(e.get("table") or ""), mapping_only=True)]
+            if len(mapped) == 1:
+                canon_map = self._agg._canonical_entity(str(mapped[0].get("table") or ""), mapping_only=True)
+                other = next(e for e in entities if e is not mapped[0])
+                canon_other = self._agg._canonical_entity(str(other.get("table") or ""))
+                if canon_map and canon_other and canon_map.get("id") == canon_other.get("id"):
+                    entities = mapped
         if len(entities) != 1:
             return None, "insufficient_evidence"
         entity = entities[0]
@@ -549,7 +557,14 @@ class LookupPlanCompiler:
         if fact is None:
             return False
         detail, detail_reason = self._detail_sub_plan(question, fact, entity)
-        return detail is not None and not detail_reason
+        if detail is not None and not detail_reason:
+            return True
+        if slots.source == "model":
+            markers = [str(m) for m in (self.config.get("slot_filling") or {}).get("value_reject_markers") or [] if m]
+            qfold = (question or "").casefold()
+            if sum(1 for m in markers if m.casefold() in qfold) >= 2:
+                return True
+        return False
 
     def _unresolved_plan(
         self,

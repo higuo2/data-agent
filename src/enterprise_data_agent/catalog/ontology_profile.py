@@ -1,6 +1,7 @@
 # 离线候选包：扫 SQLite 表结构（相当于 INFORMATION_SCHEMA）和少量样本，写出 status=candidate 的 YAML。
 # 这里只生成候选文件，不向 Agent 注册查询工具。候选边不能进聚合，除非人审 promote 把 status 改成 known。
 from __future__ import annotations
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -73,29 +74,55 @@ def _table_dict(connector: Any, name: str) -> dict[str, Any]:
     return {"name": name, "description": "", "grain": "", "columns": columns, "foreign_keys": foreign_keys}
 
 
+_TIME_TYPES = {"date", "datetime", "timestamp"}
+_TIME_SUFFIXES = ("_at", "_date", "_time")
+_SNAPSHOT_COLS = {"as_of_date", "snapshot_date"}
+
+
+def _is_time_column(name: str, typ: str) -> bool:
+    folded = name.casefold()
+    if typ.casefold() in _TIME_TYPES or folded in _SNAPSHOT_COLS:
+        return True
+    return any(folded.endswith(suffix) for suffix in _TIME_SUFFIXES)
+
+
 def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, Any]]:
-    """候选实体、边、维、按取值拆开的指标、同值歧义和编号形状。全部 status=candidate。"""
+    """候选实体、边、维（含时间/快照维）、主键计数与按取值拆开的指标、同值歧义和编号形状。全部 status=candidate。"""
     settings = _profile_settings(config)
     sample_rows = settings["sample_rows"]
     max_labels = settings["max_labels"]
     docs: list[dict[str, Any]] = []
     value_roles: dict[str, list[str]] = {}
     pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]]]] = []
+    schemas: list[tuple[Any, list[tuple[str, str, bool]], list[dict[str, str]]]] = []
+    pk_by_table: dict[str, str] = {}
     for table in catalog.tables:
         if table.deprecated:
             continue
         columns, foreign_keys = _schema(table, config)
-        labels, identifiers = _sampled_labels(table, columns, sample_rows, max_labels, config)
         pk = next((name for name, _typ, is_pk in columns if is_pk), "")
         if pk:
-            docs.append(_entity(table, pk))
+            pk_by_table[table.ref] = pk
+        schemas.append((table, columns, foreign_keys))
+    for table, columns, foreign_keys in schemas:
+        labels, identifiers = _sampled_labels(table, columns, sample_rows, max_labels, config)
+        pk = pk_by_table.get(table.ref, "")
+        if pk:
+            docs.append(_entity(table, pk, columns))
+            docs.append(_count_metric(table, pk))
         for fk in foreign_keys:
-            docs.append(_link(table, fk))
+            docs.append(_link(table, fk, pk_by_table))
+        emitted_dims: set[str] = set()
         for name, values in labels.items():
             doc = _dimension(table, name, values)
             docs.append(doc)
+            emitted_dims.add(name)
             for value in values:
                 value_roles.setdefault(value, []).append(str(doc["metadata"]["name"]))
+        for col_name, col_type, is_pk in columns:
+            if is_pk or col_name in emitted_dims or not _is_time_column(col_name, col_type):
+                continue
+            docs.append(_time_dimension(table, col_name))
         pending.append((table, columns, labels))
         for name, values in identifiers.items():
             pattern = _identifier_regex(values)
@@ -304,38 +331,71 @@ def _identifier_regex(values: list[str]) -> str | None:
     return f"(?<![A-Za-z0-9_-]){prefix}\\d+(?![A-Za-z0-9_-])"
 
 
-def _entity(table: Table, pk: str) -> dict[str, Any]:
+def _entity(table: Table, pk: str, columns: list[tuple[str, str, bool]] | None = None) -> dict[str, Any]:
     name = _stem(f"{table.system_id}_{table.name}")
+    attrs = [col_name for col_name, _typ, is_pk in (columns or []) if not is_pk]
+    spec: dict[str, Any] = {
+        "description": table.description or table.ref,
+        "canonical_key": f"{table.ref}.{pk}",
+        "status": "candidate",
+        "source": "ontology_profile",
+    }
+    if attrs:
+        spec["attributes"] = attrs
+    return _doc("entity_set", name, table.system_id, spec)
+
+
+def _count_metric(table: Table, pk: str) -> dict[str, Any]:
+    """为带主键的业务表起草通用 count_distinct 候选计数指标。"""
+    name = _stem(f"{table.system_id}_{table.name}_count")
     return _doc(
-        "entity_set",
+        "metric_set",
         name,
         table.system_id,
         {
-            "description": table.description or table.ref,
-            "canonical_key": f"{table.ref}.{pk}",
+            "aliases": [f"{table.name}_count"],
+            "model": table.ref,
+            "measure": pk,
+            "aggregation": "count_distinct",
+            "grain": table.grain or f"one row per {table.name}",
             "status": "candidate",
             "source": "ontology_profile",
         },
     )
 
 
-def _link(table: Table, fk: dict[str, str]) -> dict[str, Any]:
+def _time_dimension(table: Table, column: str) -> dict[str, Any]:
+    name = _stem(f"{table.system_id}_{table.name}_{column}")
+    role_key = "snapshot_role" if column.casefold() in _SNAPSHOT_COLS else "time_role"
+    return _doc(
+        "dimension",
+        name,
+        table.system_id,
+        {
+            "aliases": [column],
+            "field": f"{table.ref}.{column}",
+            role_key: True,
+            "status": "candidate",
+            "source": "ontology_profile",
+        },
+    )
+
+
+def _link(table: Table, fk: dict[str, str], pk_by_table: dict[str, str] | None = None) -> dict[str, Any]:
     dest_table = fk["references_table"]
     if "." not in dest_table:
         dest_table = f"{table.system_id}.{dest_table}"
     name = _stem(f"{table.system_id}_{table.name}_{fk['column']}")
-    return _doc(
-        "entity_set_link",
-        name,
-        table.system_id,
-        {
-            "from": f"{table.ref}.{fk['column']}",
-            "to": f"{dest_table}.{fk['references_column']}",
-            "cardinality": "one_to_many",
-            "status": "candidate",
-            "source": "ontology_profile",
-        },
-    )
+    spec: dict[str, Any] = {
+        "from": f"{table.ref}.{fk['column']}",
+        "to": f"{dest_table}.{fk['references_column']}",
+        "cardinality": "one_to_many",
+        "status": "candidate",
+        "source": "ontology_profile",
+    }
+    if pk_by_table and pk_by_table.get(dest_table) == fk["references_column"]:
+        spec["suggested_cardinality"] = "many_to_one"
+    return _doc("entity_set_link", name, table.system_id, spec)
 
 
 def _metric_drafts(
@@ -363,6 +423,7 @@ def _metric_drafts(
                         "model": table.ref,
                         "measure": measure,
                         "aggregation": "sum",
+                        "grain": table.grain or f"one row per {table.name}",
                         "filters": [f"{filter_column}='{value}'"],
                         "status": "candidate",
                         "source": "ontology_profile",
@@ -424,12 +485,74 @@ def _dimension(table: Table, column: str, values: list[str]) -> dict[str, Any]:
         name,
         table.system_id,
         {
-            "aliases": values,
+            "aliases": list(dict.fromkeys([column, *values])),
             "field": f"{table.ref}.{column}",
             "status": "candidate",
             "source": "ontology_profile",
         },
     )
+
+
+def enrich_proposals(
+    docs: list[dict[str, Any]],
+    complete_fn: Any,
+    *,
+    batch_size: int = 12,
+) -> list[dict[str, Any]]:
+    """离线分批调用 LLM 为 candidate 指标与维度起草中英文 aliases 和 description。
+    绝不修改 status（保持 candidate）、物理列或过滤口径；单批解析失败不影响其余批次。"""
+    targets = [
+        doc for doc in docs
+        if doc.get("kind") in {"metric_set", "dimension"}
+        and str((doc.get("spec") or {}).get("status") or "").casefold() == "candidate"
+    ]
+    if not targets:
+        return docs
+    step = max(1, int(batch_size))
+    system_prompt = (
+        "Return ONLY a valid JSON object mapping each candidate 'name' to "
+        '{"aliases": ["short noun aliases in Chinese/English"], "description": "concise meaning"}. '
+        "Use noun-level aliases only; never invent SQL, markdown prose, or question sentences."
+    )
+    for start in range(0, len(targets), step):
+        batch = targets[start : start + step]
+        summary = [
+            {
+                "name": doc["metadata"]["name"],
+                "kind": doc["kind"],
+                "model": (doc.get("spec") or {}).get("model") or (doc.get("spec") or {}).get("field"),
+                "aggregation": (doc.get("spec") or {}).get("aggregation"),
+                "measure": (doc.get("spec") or {}).get("measure"),
+                "filters": (doc.get("spec") or {}).get("filters"),
+                "aliases": (doc.get("spec") or {}).get("aliases") or [],
+            }
+            for doc in batch
+        ]
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
+        ]
+        try:
+            payload = complete_fn(messages)
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for doc in batch:
+            name = str(doc["metadata"]["name"])
+            suggestion = payload.get(name)
+            if not isinstance(suggestion, dict):
+                continue
+            spec = doc["spec"]
+            existing = [str(a) for a in spec.get("aliases") or [] if str(a).strip()]
+            extra = [str(a).strip() for a in suggestion.get("aliases") or [] if str(a).strip()]
+            if extra:
+                spec["aliases"] = list(dict.fromkeys([*existing, *extra]))
+            desc = str(suggestion.get("description") or "").strip()
+            if desc and not spec.get("description"):
+                spec["description"] = desc
+            spec["status"] = "candidate"
+    return docs
 
 
 def _doc(kind: str, name: str, domain: str, spec: dict[str, Any]) -> dict[str, Any]:

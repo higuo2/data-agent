@@ -502,7 +502,7 @@
         "quoted_amount"
       ],
       "rule": "prefer signed contract only if wording/context indicates signed; otherwise clarify",
-      "disambiguating_terms": ["签约", "已签", "含税", "报价", "版本"],
+      "disambiguating_terms": ["签约", "已签", "签署", "含税", "报价", "版本"],
       "clarification_question": "你这里的“{term}”采用哪一种口径？"
     },
     {

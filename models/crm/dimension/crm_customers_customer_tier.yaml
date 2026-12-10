@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: crm_customers_customer_tier
+  domain: crm
+  reviewed_by: higuo
+spec:
+  aliases:
+  - 客户等级
+  - 等级
+  - customer_tier
+  - A
+  - B
+  - C
+  field: crm.customers.customer_tier
+  status: known
+  source: ontology_profile
+  description: The tier of the customer.

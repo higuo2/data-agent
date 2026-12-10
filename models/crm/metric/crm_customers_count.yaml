@@ -1,0 +1,19 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: crm_customers_count
+  domain: crm
+  reviewed_by: higuo
+spec:
+  aliases:
+  - 客户数量
+  - 客户总数
+  model: crm.customers
+  measure: customer_id
+  aggregation: count_distinct
+  grain: one row per canonical customer
+  status: known
+  source: ontology_profile
+  description: The number of distinct customers.

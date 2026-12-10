@@ -1019,3 +1019,210 @@ def test_dual_submit_unwraps_nested_request_and_recovers_from_single_output_erro
     assert blocked.decision == "refused"
     assert "joins" in blocked.reason
     assert blocked.execution is None
+
+
+def test_discover_schema_exposes_metric_allowed_dimensions_and_metadata(catalog, config):
+    agent = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "按客户统计回款金额？"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "按客户统计回款金额？",
+            "metric_id": "cash_collected",
+            "dimension_ids": ["payer_customer"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ]))
+    result = agent.run("按客户统计回款金额？")
+    assert result.decision == "execute"
+    disc = result.steps[0]["observation"]
+    by_id = {m["metric_id"]: m for m in disc["metrics"]}
+    assert "cash_collected" in by_id
+    assert by_id["cash_collected"]["system_id"] == "finance"
+    assert "payer_customer" in by_id["cash_collected"]["allowed_dimensions"]
+    assert "order_customer" not in by_id["cash_collected"]["allowed_dimensions"]
+
+
+def test_multi_step_execute_and_final_answer_count_then_amount(catalog, config):
+    # 多步取数：先查合同份数，再查签约金额，最后 final_answer 汇总收尾。
+    question = "2025 年第四季度签下来的合同，按币种分别有多少份、多少含税金额？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "2025 年第四季度签下来的合同有多少份？",
+            "metric_id": "signed_contract_count",
+            "time_phrases": ["2025年第四季度"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": "2025 年第四季度签下来的合同按币种有多少含税金额？",
+            "metric_id": "signed_contract_amount",
+            "time_phrases": ["2025年第四季度"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "2025 年 Q4 签约 2 份，HKD 与 USD 分币种已核实。"}),
+    ])).run(question)
+    assert result.decision == "execute"
+    assert len(result.executions) == 2
+    assert all(item["execution"].get("ok") for item in result.executions)
+    assert result.answer == "2025 年 Q4 签约 2 份，HKD 与 USD 分币种已核实。"
+    payload = result.to_json()
+    assert payload["answer"] == result.answer
+    assert len(payload["executions"]) == 2
+
+
+def test_multi_step_execute_mapping_then_contracts(catalog, config):
+    # 多步取数：先查 PTY-001 映射关系，再查 C001 签约合同额，最后 final_answer。
+    question = "PTY-001 对应哪个客户，该客户已签合同金额是多少？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "PTY-001 对应哪个客户？",
+            "entity_values": ["PTY-001"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": "客户 C001 的已签合同金额是多少？",
+            "metric_id": "signed_contract_amount",
+            "entity_values": ["C001"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "PTY-001 对应 C001，已签合同额已查询完成。"}),
+    ])).run(question)
+    assert result.decision == "execute"
+    assert len(result.executions) == 2
+    assert result.executions[0]["plan"]["query_mode"] == "point_lookup"
+    assert result.executions[1]["plan"]["query_mode"] == "aggregate"
+    assert result.answer is not None
+
+
+def test_final_answer_without_execution_is_rejected(catalog, config):
+    # 未执行任何认证计划前禁止调用 final_answer 凭空编数。
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("final_answer", {"summary": "胡编一个数字 999999"}),
+    ])).run("去年签署的合同总金额是多少？")
+    assert result.decision == "refused"
+    assert result.execution is None
+    assert result.answer is None
+    assert any(
+        step["tool"] == "final_answer" and step["observation"].get("accepted") is False
+        for step in result.steps
+    )
+
+
+def test_actionable_error_feedback_allows_self_correction(catalog, config):
+    # 错误 1：dimension_not_reachable 返回 allowed_dimensions，模型自修正后执行成功。
+    q1 = "按客户统计回款金额？"
+    r1 = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q1,
+            "metric_id": "cash_collected",
+            "dimension_ids": ["order_customer"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": q1,
+            "metric_id": "cash_collected",
+            "dimension_ids": ["payer_customer"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q1)
+    assert r1.decision == "execute"
+    first_obs = r1.steps[0]["observation"]
+    assert first_obs["reason"] == "dimension_not_reachable"
+    assert "payer_customer" in first_obs["feedback"]["allowed_dimensions"]
+    assert "order_customer" in first_obs["feedback"]["invalid_dimensions"]
+
+    # 错误 2：unknown_field 返回 invalid_dimensions 与 allowed_dimensions，模型自修正后执行成功。
+    q2 = "按买方城市统计已签合同金额？"
+    r2 = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q2,
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["nonexistent_dim"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": q2,
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q2)
+    assert r2.decision == "execute"
+    obs2 = r2.steps[0]["observation"]
+    assert obs2["reason"] == "unknown_field"
+    assert obs2["feedback"]["invalid_dimensions"] == ["nonexistent_dim"]
+    assert "buyer_city" in obs2["feedback"]["allowed_dimensions"]
+
+
+def test_http_model_exponential_backoff_on_429_and_no_retry_on_401(config, monkeypatch):
+    import io
+    import urllib.error
+    from enterprise_data_agent.agent.model import HttpModel
+
+    cfg = _enabled(config)
+    cfg["model"]["retry_max_attempts"] = 2
+    cfg["model"]["retry_base_seconds"] = 1.0
+    settings = model_config(cfg)
+    settings["base_url"] = "https://example.invalid/v1"
+    settings["name"] = "test-model"
+    client = HttpModel(settings, "test-key")
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._data = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    # 1) 429 后退避重试并成功（支持 Retry-After 与指数退避）。
+    sleeps: list[float] = []
+    calls = {"n": 0}
+
+    def flaky_429(_req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError("https://example.invalid", 429, "Too Many Requests", {"Retry-After": "3"}, io.BytesIO(b""))
+        if calls["n"] == 2:
+            raise urllib.error.HTTPError("https://example.invalid", 429, "Too Many Requests", {}, io.BytesIO(b""))
+        return _FakeResp({"choices": [{"message": {"content": '{"tool": "execute_plan", "arguments": {}}'}}]})
+
+    monkeypatch.setattr("enterprise_data_agent.agent.model.urllib.request.urlopen", flaky_429)
+    monkeypatch.setattr("enterprise_data_agent.agent.model.time.sleep", sleeps.append)
+    choice = client.choose("q", [])
+    assert choice == ToolChoice("execute_plan", {})
+    assert calls["n"] == 3
+    assert len(sleeps) == 2
+    assert sleeps[0] == 3.0
+    assert 2.0 <= sleeps[1] <= 2.5
+
+    # 2) 持续 429 超过 retry_max_attempts 后有界抛出。
+    sleeps.clear()
+    calls["n"] = 0
+
+    def always_429(_req, timeout=None):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("https://example.invalid", 429, "Too Many Requests", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr("enterprise_data_agent.agent.model.urllib.request.urlopen", always_429)
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        client.choose("q", [])
+    assert exc_info.value.code == 429
+    assert calls["n"] == 3
+    assert len(sleeps) == 2
+
+    # 3) 401 非瞬态错误绝不重试。
+    sleeps.clear()
+    calls["n"] = 0
+
+    def always_401(_req, timeout=None):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("https://example.invalid", 401, "Unauthorized", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr("enterprise_data_agent.agent.model.urllib.request.urlopen", always_401)
+    with pytest.raises(urllib.error.HTTPError) as exc_401:
+        client.choose("q", [])
+    assert exc_401.value.code == 401
+    assert calls["n"] == 1
+    assert sleeps == []

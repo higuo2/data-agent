@@ -12,7 +12,7 @@ from ..retrieve.ambiguity import term_in_question
 from .plan_gen import PlanGenerator
 from .plan_types import QueryPlan, composition_sides, parse_declared_filter
 from .semantic import SemanticRequest
-from .slots import matched_time_phrases
+from .slots import matched_time_phrases, normalize_bucket_grain
 
 
 class AggregatePlanCompiler:
@@ -323,28 +323,9 @@ class AggregatePlanCompiler:
             regular.append(ident)
         return tuple(regular), grain
 
-    def _normalize_bucket_grain(self, grain: str) -> str:
-        raw = str(grain or "").strip().casefold()
-        aliases = {
-            "daily": "day",
-            "monthly": "month",
-            "quarterly": "quarter",
-            "yearly": "year",
-            "annually": "year",
-            "annual": "year",
-        }
-        if raw in aliases:
-            return aliases[raw]
-        for item in self.pcfg.get("time_bucket_phrases") or []:
-            phrase = str(item.get("phrase") or "").strip().casefold()
-            mapped = str(item.get("grain") or "").strip().casefold()
-            if phrase and mapped and phrase == raw:
-                return mapped
-        return raw
-
     def _time_bucket(self, fact_ref: str, grain: str) -> tuple[dict[str, Any] | None, str | None]:
         """事实表上必须恰好一列 time_role 维，grain 须在配置允许列表里。"""
-        norm = self._normalize_bucket_grain(grain)
+        norm = normalize_bucket_grain(grain, self.pcfg)
         allowed = {str(g).casefold() for g in self.config.get("query_plan", {}).get("time_bucket_grains", [])}
         if allowed and norm not in allowed:
             return None, "time_policy_required"
@@ -555,7 +536,7 @@ class AggregatePlanCompiler:
             dim = self.dimensions_by_id.get(ident)
             if dim is None:
                 # 币种列不是维。分组由 currency_policy 负责，不报 unknown_field。
-                if ident.casefold() in currency_columns:
+                if currency_columns and ident.casefold() in {"currency", "currency_code"}:
                     continue
                 return [], [], "unknown_field"
             if ident in seen:
@@ -672,6 +653,16 @@ class AggregatePlanCompiler:
                     found = re.fullmatch(regex, raw)
                 except re.error:
                     continue
+                if found and item.get("quarter"):
+                    qmap = {"1": 1, "2": 2, "3": 3, "4": 4, "一": 1, "二": 2, "三": 3, "四": 4}
+                    qtok = next((g for g in found.groups()[1:] if g), "")
+                    qnum = qmap.get(qtok)
+                    if qnum is None:
+                        return None
+                    year = int(found.group(1))
+                    sm = (qnum - 1) * 3 + 1
+                    ey, em = (year + 1, 1) if qnum == 4 else (year, sm + 3)
+                    return f"{year:04d}-{sm:02d}-01", f"{ey:04d}-{em:02d}-01"
                 if found and item.get("absolute"):
                     try:
                         year = int(found.group(1))
@@ -763,13 +754,26 @@ class AggregatePlanCompiler:
         for rel in self.catalog.ontology.get("relationships", []):
             if str(rel.get("status") or "").casefold() not in approved:
                 continue
-            if not str(rel.get("fanout_warning") or "").strip():
-                continue
             if str(rel.get("from") or "").rpartition(".")[0] != fact_ref:
                 continue
-            aliases = [str(alias) for alias in rel.get("aliases") or [] if str(alias).strip()]
-            if any(term_in_question(text, alias.casefold()) for alias in aliases):
-                return True
+            if str(rel.get("fanout_warning") or "").strip():
+                aliases = [str(alias) for alias in rel.get("aliases") or [] if str(alias).strip()]
+                if any(term_in_question(text, alias.casefold()) for alias in aliases):
+                    return True
+            if str(rel.get("cardinality") or "").casefold() == "one_to_many":
+                to_table = str(rel.get("to") or "").rpartition(".")[0]
+                hit_roles: set[str] = set()
+                for dim in self.catalog.ontology.get("dimensions", []):
+                    if str(dim.get("field") or "").rpartition(".")[0] != to_table:
+                        continue
+                    rf = str(dim.get("role_filter") or "").strip()
+                    if not rf:
+                        continue
+                    aliases = [str(a) for a in dim.get("aliases") or [] if str(a).strip()]
+                    if any(term_in_question(text, a.casefold()) for a in aliases):
+                        hit_roles.add(rf)
+                if len(hit_roles) >= 2:
+                    return True
         return False
 
     def _canonical_entity(self, table_ref: str, *, mapping_only: bool = False) -> dict[str, Any] | None:

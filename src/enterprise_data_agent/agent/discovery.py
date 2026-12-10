@@ -3,9 +3,10 @@
 Pure leaf helper module inside agent/ with zero dependency on agent.py.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from ..catalog import Catalog
+from ..plan.plan_gen import PlanGenerator
 from ..plan.slots import SessionState
 from ..retrieve.retrieval import Candidate
 
@@ -58,7 +59,53 @@ def _entity_tables(entity: dict[str, Any]) -> set[str]:
     return tables
 
 
-def build_schema_payload(catalog: Catalog, tables: list[Candidate]) -> dict[str, Any]:
+def _allowed_dimensions_for_metric(
+    metric: dict[str, Any],
+    metrics_by_id: dict[str, dict[str, Any]],
+    catalog: Catalog,
+    generator: PlanGenerator | None,
+    refs: set[str] | None = None,
+) -> list[str]:
+    """用内存对象图静态计算该认证指标可达的合法 dimension_id（零 SQL I/O）。"""
+    models = _metric_models(metric, metrics_by_id)
+    if not models:
+        return []
+    allowed: list[str] = []
+    for dim in catalog.ontology.get("dimensions", []):
+        dim_id = str(dim.get("id") or "").strip()
+        field_ref = str(dim.get("field") or "").strip()
+        if not dim_id or not field_ref or str(dim.get("status") or "").casefold() == "candidate":
+            continue
+        dim_table = field_ref.rpartition(".")[0]
+        if refs is not None and dim_table not in refs:
+            continue
+        if dim.get("time_role") or dim.get("snapshot_role"):
+            if dim_table in models:
+                allowed.append(dim_id)
+            continue
+        if all(dim_table == fact_ref for fact_ref in models):
+            allowed.append(dim_id)
+            continue
+        if generator is None:
+            continue
+        reachable = True
+        for fact_ref in models:
+            if dim_table == fact_ref:
+                continue
+            _hops, err = generator.joins_to(fact_ref, dim_table, dim)
+            if err:
+                reachable = False
+                break
+        if reachable:
+            allowed.append(dim_id)
+    return allowed
+
+
+def build_schema_payload(
+    catalog: Catalog,
+    tables: list[Candidate],
+    generator: PlanGenerator | None = None,
+) -> dict[str, Any]:
     """将命中的候选表集合投影为 discover_schema 工具返回的指标/维度/主实体视图。"""
     refs = {item.ref for item in tables}
     all_metrics = catalog.ontology.get("metrics", [])
@@ -70,22 +117,44 @@ def build_schema_payload(catalog: Catalog, tables: list[Candidate]) -> dict[str,
         models = _metric_models(metric, metrics_by_id)
         if not models or not models.issubset(refs):
             continue
+        systems = sorted({m.split(".", 1)[0] for m in models if "." in m})
         entry: dict[str, Any] = {
             "metric_id": str(metric["id"]),
             "aliases": [str(alias) for alias in metric.get("aliases") or [] if alias],
         }
+        if len(systems) == 1:
+            entry["system_id"] = systems[0]
+        if metric.get("aggregation"):
+            entry["aggregation"] = str(metric["aggregation"])
+        if metric.get("grain"):
+            entry["grain"] = str(metric["grain"])
+        if metric.get("description"):
+            entry["description"] = str(metric["description"])
+        if metric.get("default_dimensions"):
+            entry["default_dimensions"] = list(metric["default_dimensions"])
         if isinstance(metric.get("composition"), dict):
             entry["composition"] = dict(metric["composition"])
+        if generator is not None:
+            entry["allowed_dimensions"] = _allowed_dimensions_for_metric(
+                metric, metrics_by_id, catalog, generator, refs,
+            )
         metrics.append(entry)
     dimensions = []
     for dim in catalog.ontology.get("dimensions", []):
         table = str(dim.get("field") or "").rpartition(".")[0]
         if table not in refs or not dim.get("id"):
             continue
-        dimensions.append({
+        dim_entry: dict[str, Any] = {
             "dimension_id": str(dim["id"]),
             "aliases": [str(alias) for alias in dim.get("aliases") or [] if alias],
-        })
+        }
+        if dim.get("concept"):
+            dim_entry["concept"] = str(dim["concept"])
+        if dim.get("time_role"):
+            dim_entry["time_role"] = True
+        if dim.get("snapshot_role"):
+            dim_entry["snapshot_role"] = True
+        dimensions.append(dim_entry)
     entity_sets = []
     for entity in catalog.ontology.get("canonical_entities", []):
         tables_for_entity = _entity_tables(entity)
@@ -172,6 +241,63 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def build_actionable_feedback(
+    reason: str,
+    request_dict: dict[str, Any] | None,
+    catalog: Catalog,
+    generator: PlanGenerator | None,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    """将拒绝码转化为可自愈的结构化错误提示（合法维度/系统/指标/粒度清单），绝不放宽安全不变式。"""
+    req = request_dict or {}
+    if "fanout_risk" in reason:
+        return {"hint": "fanout_risk: do not retry or bypass; stop or clarify with the user."}
+    all_metrics = catalog.ontology.get("metrics", [])
+    metrics_by_id = {str(m.get("id") or ""): m for m in all_metrics if m.get("id")}
+    metric_id = str(req.get("metric_id") or "").strip()
+    metric = metrics_by_id.get(metric_id)
+    if reason in {"unknown_field", "dimension_not_reachable"}:
+        allowed = (
+            _allowed_dimensions_for_metric(metric, metrics_by_id, catalog, generator, refs=None)
+            if metric is not None
+            else [str(d.get("id") or "") for d in catalog.ontology.get("dimensions", []) if d.get("id")]
+        )
+        submitted = [str(d) for d in (req.get("dimension_ids") or []) if d]
+        invalid = [d for d in submitted if d not in allowed]
+        return {
+            "invalid_dimensions": invalid,
+            "allowed_dimensions": allowed,
+            "hint": "Use only allowed_dimensions for this metric; currency grouping is automatic.",
+        }
+    if "system_mismatch" in reason:
+        models = _metric_models(metric, metrics_by_id) if metric is not None else set()
+        expected = sorted({m.split(".", 1)[0] for m in models if "." in m})
+        return {
+            "expected_system_ids": expected,
+            "hint": "Remove system_id or use one of expected_system_ids.",
+        }
+    if reason in {"metric_not_certified", "count_metric_required"}:
+        want_count = reason == "count_metric_required"
+        available = [
+            str(m["id"])
+            for m in all_metrics
+            if m.get("id")
+            and str(m.get("status") or "").casefold() != "candidate"
+            and (not want_count or str(m.get("aggregation") or "").casefold() in {"count", "count_distinct"})
+        ]
+        return {
+            "available_metrics": available,
+            "hint": "Pick a certified metric_id from available_metrics, or stop if none matches.",
+        }
+    if reason == "time_policy_required":
+        grains = list((config.get("query_plan") or {}).get("time_bucket_grains") or [])
+        return {
+            "allowed_time_bucket_grains": grains,
+            "hint": "Use an allowed time_bucket_grain or valid relative/ISO time_phrases; omit time_bucket_grain for point lookups.",
+        }
+    return {"hint": f"Request refused ({reason}); adjust SemanticRequest fields based on discover_schema."}
+
+
 @dataclass
 class AgentResult:
     """一轮循环的对外结果。steps 是完整工具轨迹；execution 只在真正查库后才有。"""
@@ -184,9 +310,11 @@ class AgentResult:
     plan: dict[str, Any] | None = None
     execution: dict[str, Any] | None = None
     retries: int = 0
+    answer: str | None = None
+    executions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload = {
             "question": self.question,
             "decision": self.decision,
             "reason": self.reason,
@@ -197,3 +325,8 @@ class AgentResult:
             "session": self.session.to_json() if self.session else None,
             "tool_names": [step["tool"] for step in self.steps],
         }
+        if self.answer is not None:
+            payload["answer"] = self.answer
+        if self.executions:
+            payload["executions"] = list(self.executions)
+        return payload

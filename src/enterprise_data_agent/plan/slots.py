@@ -217,7 +217,13 @@ def matched_time_phrases(text: str, config: dict[str, Any]) -> tuple[str, ...]:
         phrase = str(item.get("phrase") or "")
         if phrase and phrase.casefold() in haystack.casefold():
             found.append(phrase)
-    return tuple(dict.fromkeys(found))
+    unique = list(dict.fromkeys(found))
+    # 丢掉被更长命中包含的嵌套短语（例如「2025 年」被「2025 年第四季度」包含）。
+    kept = [
+        item for item in unique
+        if not any(other != item and item.casefold() in other.casefold() for other in unique)
+    ]
+    return tuple(kept)
 
 
 def _ranked_ids(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, ...]:
@@ -297,6 +303,26 @@ def _best_alias_hit(question: str, aliases: list[str], cfg: dict[str, Any]) -> s
 def _is_subsequence(needle: str, haystack: str) -> bool:
     iterator = iter(haystack)
     return all(char in iterator for char in needle)
+
+
+def normalize_bucket_grain(grain: str, pcfg: dict[str, Any]) -> str:
+    raw = str(grain or "").strip().casefold()
+    aliases = {
+        "daily": "day",
+        "monthly": "month",
+        "quarterly": "quarter",
+        "yearly": "year",
+        "annually": "year",
+        "annual": "year",
+    }
+    if raw in aliases:
+        return aliases[raw]
+    for item in pcfg.get("time_bucket_phrases") or []:
+        phrase = str(item.get("phrase") or "").strip().casefold()
+        mapped = str(item.get("grain") or "").strip().casefold()
+        if phrase and mapped and phrase == raw:
+            return mapped
+    return raw
 
 
 def _time_bucket_grain(question: str, config: dict[str, Any]) -> tuple[str | None, bool]:
@@ -407,12 +433,15 @@ def _in_values(
         leftover = re.sub(re.escape(token), " ", leftover, flags=re.I)
     if not any(connector in question for connector in cfg["value_connectors"]):
         return tuple(values)
+    leftover = re.sub(r"[？?。！!；;]", " ", leftover)
     leftover = re.sub(r"\d+(?:\.\d+)?", " ", leftover)
     split_pat = "|".join(re.escape(c) for c in cfg["value_connectors"] + [" ", ",", "，"])
     parts = [part.strip() for part in re.split(split_pat, leftover) if part.strip()]
     markers = [str(item) for item in cfg["value_reject_markers"] if item]
     for part in parts:
-        if len(part) < 2 or part in values:
+        if len(part) < 2 or len(part) > 10 or part in values:
+            continue
+        if any(ch in part for ch in "()（）[]【】"):
             continue
         folded = part.casefold()
         if any(marker.casefold() in folded for marker in markers):
@@ -450,6 +479,27 @@ def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[st
         if qtokens and ttokens:
             best = max(best, len(qtokens & ttokens) / len(ttokens))
     return best
+
+
+def is_explicit_group_by(
+    question: str,
+    dimension_ids: tuple[str, ...],
+    in_values: tuple[str, ...],
+    ontology: dict[str, Any],
+    dimensions_by_id: dict[str, dict[str, Any]],
+) -> bool:
+    """用户显式「按<维>」分组、未传过滤值且问句不含歧义值时，跳过词法连接词取值见证。"""
+    if in_values or len(dimension_ids) != 1:
+        return False
+    qfold = (question or "").casefold()
+    if any(
+        str(case.get("value") or "").strip().casefold() in qfold
+        for case in ontology.get("ambiguity_cases", [])
+        if str(case.get("value") or "").strip()
+    ):
+        return False
+    aliases = (dimensions_by_id.get(dimension_ids[0]) or {}).get("aliases") or []
+    return any(f"按{str(a).casefold()}" in qfold for a in aliases if a)
 
 
 def dimension_evidence_score(

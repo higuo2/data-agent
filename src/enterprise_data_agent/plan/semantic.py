@@ -165,10 +165,7 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
         return ()
     if not isinstance(value, list):
         raise ValueError("semantic request list fields must be arrays of strings")
-    items = [str(item).strip() for item in value]
-    if any(not item for item in items):
-        raise ValueError("semantic request list fields cannot contain empty strings")
-    return tuple(items)
+    return tuple(str(item).strip() for item in value if str(item).strip())
 
 
 def _comparison_tuple(value: Any) -> tuple[dict[str, Any], ...]:

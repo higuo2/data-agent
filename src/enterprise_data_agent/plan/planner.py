@@ -36,6 +36,7 @@ from .slots import (
     dimension_evidence_score,
     extract_slots,
     is_abandon,
+    is_explicit_group_by,
     merge_clarification_answer,
 )
 
@@ -260,6 +261,13 @@ class QueryPlanner:
                 str(clarification.get("question") or "clarification required"),
                 plan, validation, False, None, session, proposal,
             )
+        if len(proposal.metric_ids) == 1:
+            metric = self.metrics_by_id.get(proposal.metric_ids[0])
+            if metric is not None and self._agg._named_parent_fanout(question, str(metric.get("model") or "")):
+                return PlanningResult(
+                    question, inspected, "refused", "fanout_risk",
+                    session=session, slots=proposal,
+                )
         unknown = self._lookup._unknown_value_clarification(proposal, extra_values=missing_witness)
         if unknown is not None:
             session.pending_clarification = unknown
@@ -608,7 +616,7 @@ class QueryPlanner:
         keep_for_in_values = bool(request.in_values) and len(request.dimension_ids) == 1
         for dim_id in request.dimension_ids:
             dim = self.dimensions_by_id.get(dim_id)
-            if dim_id == "currency" or dim is None or dim.get("time_role") or dim.get("snapshot_role") or keep_for_in_values:
+            if dim_id.casefold() in {"currency", "currency_code"} or dim is None or dim.get("time_role") or dim.get("snapshot_role") or keep_for_in_values:
                 kept_dims.append(dim_id)
                 continue
             if dimension_evidence_score(
@@ -630,8 +638,11 @@ class QueryPlanner:
             grain = None if conflict else lex_grain
 
         # 词法抽取的取值仅作「防静默窄化见证」校验用，不直接合并注入模型请求；
-        # 已精确锚定实体的问句跳过词法连接词拆值，避免把「明细和总额」等属性并列误判为列取值。
-        witness = () if has_entity else _in_values(
+        # 已精确锚定实体，或用户显式「按<维>」分组时跳过连接词拆值。
+        skip_witness = has_entity or is_explicit_group_by(
+            question, dimension_ids, request.in_values, self.catalog.ontology, self.dimensions_by_id,
+        )
+        witness = () if skip_witness else _in_values(
             question, self.catalog.ontology, self.config,
             metric_ids, dimension_ids,
         )

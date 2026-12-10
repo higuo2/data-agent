@@ -4,7 +4,10 @@
 from __future__ import annotations
 import json
 import os
+import random
 import re
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +16,7 @@ from typing import Any
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
+_RETRYABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
 
 
 class ModelOutputError(ValueError):
@@ -60,6 +64,12 @@ def model_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("config.model.completions_path must be an absolute path")
     if not tool_prompt or not phrase_prompt:
         raise ValueError("config.model tool_prompt and phrase_prompt are required")
+    retry_attempts = int(raw.get("retry_max_attempts", 3))
+    retry_base = float(raw.get("retry_base_seconds", 2.0))
+    if not 0 <= retry_attempts <= 10:
+        raise ValueError("config.model.retry_max_attempts must be between 0 and 10")
+    if not 0.1 <= retry_base <= 30.0:
+        raise ValueError("config.model.retry_base_seconds must be between 0.1 and 30.0")
     return {
         "enabled": enabled,
         "provider": "openai",
@@ -67,6 +77,8 @@ def model_config(config: dict[str, Any]) -> dict[str, Any]:
         "name": _env_text(names["model_env"]) or str(raw.get("name") or "").strip(),
         "timeout_seconds": timeout,
         "max_tokens": tokens,
+        "retry_max_attempts": retry_attempts,
+        "retry_base_seconds": retry_base,
         "api_key_env": names["api_key_env"],
         "completions_path": path,
         "tool_prompt": tool_prompt,
@@ -175,8 +187,27 @@ class HttpModel:
             headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=self.settings["timeout_seconds"]) as response:
-            raw = json.loads(response.read().decode("utf-8"))
+        max_retries = int(self.settings.get("retry_max_attempts", 3))
+        base_delay = float(self.settings.get("retry_base_seconds", 2.0))
+        raw = None
+        for attempt in range(max_retries + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=self.settings["timeout_seconds"]) as response:
+                    raw = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code not in _RETRYABLE_HTTP_CODES or attempt >= max_retries:
+                    raise
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                wait = None
+                if retry_after is not None:
+                    try:
+                        wait = max(0.1, min(60.0, float(str(retry_after).strip())))
+                    except ValueError:
+                        wait = None
+                if wait is None:
+                    wait = base_delay * (2 ** attempt) + random.uniform(0.0, 0.5 * base_delay)
+                time.sleep(wait)
         content = str(raw["choices"][0]["message"]["content"]).strip()
         fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.S | re.I)
         if fenced:

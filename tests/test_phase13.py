@@ -180,3 +180,88 @@ def test_profile_drafts_metrics_roles_and_identifiers_without_executing(tmp_path
     assert city.decision == "clarify" and city.execution is None
     hits = ExactEntityLinker(catalog, config=config).link("查 SK-0001", {"deals.deals"})
     assert hits and hits[0].value == "SK-0001" and hits[0].column == "contract_number"
+
+
+def test_profile_drafts_count_time_attributes_fk_hint_and_enrich(tmp_path):
+    from enterprise_data_agent.catalog import Catalog, enrich_proposals, profile_catalog
+    from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
+
+    db = tmp_path / "billing.sqlite"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE accounts (
+            account_id TEXT PRIMARY KEY,
+            tier TEXT
+        );
+        CREATE TABLE bills (
+            bill_id TEXT PRIMARY KEY,
+            account_id TEXT REFERENCES accounts(account_id),
+            issued_at DATE,
+            as_of_date TEXT,
+            amount REAL
+        );
+        INSERT INTO accounts VALUES ('A1', 'GOLD'), ('A2', 'SILVER'), ('A3', 'GOLD');
+        INSERT INTO bills VALUES ('B1', 'A1', '2025-11-01', '2025-12-31', 100.0);
+        INSERT INTO bills VALUES ('B2', 'A2', '2025-12-01', '2025-12-31', 200.0);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    cat_path = tmp_path / "catalog.json"
+    out_dir = tmp_path / "proposals"
+    assert main(["catalog", "--config", str(CONFIG), "--out", str(cat_path), "--system", f"billing={db}"]) == 0
+    assert main(["profile", "--catalog", str(cat_path), "--config", str(CONFIG), "--out", str(out_dir)]) == 0
+
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    catalog = Catalog.load(cat_path, require_ontology=False)
+    docs = profile_catalog(catalog, config)
+
+    # 1) 主键 count_distinct 指标 + grain
+    counts = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "metric_set" and d["spec"].get("aggregation") == "count_distinct"}
+    assert "billing_accounts_count" in counts
+    assert counts["billing_accounts_count"]["measure"] == "account_id"
+    assert counts["billing_accounts_count"]["grain"] == "one row per accounts"
+    assert counts["billing_accounts_count"]["status"] == "candidate"
+
+    # 2) 时间维（time_role）与快照维（snapshot_role）
+    dims = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "dimension"}
+    assert dims["billing_bills_issued_at"].get("time_role") is True
+    assert dims["billing_bills_as_of_date"].get("snapshot_role") is True
+
+    # 3) 实体 attributes 与外键建议基数（仍保留安全默认 one_to_many）
+    entities = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "entity_set"}
+    assert "tier" in entities["billing_accounts"]["attributes"]
+    links = [d["spec"] for d in docs if d["kind"] == "entity_set_link"]
+    assert links and links[0]["cardinality"] == "one_to_many"
+    assert links[0]["suggested_cardinality"] == "many_to_one"
+
+    # 4) 离线 enrich_proposals 只增别名与描述，绝不自动转正 status
+    enriched = enrich_proposals(
+        docs,
+        lambda _msgs: {"billing_accounts_count": {"aliases": ["账户数"], "description": "独立账户总数"}},
+    )
+    acc_metric = next(d["spec"] for d in enriched if d["metadata"]["name"] == "billing_accounts_count")
+    assert "账户数" in acc_metric["aliases"]
+    assert acc_metric["description"] == "独立账户总数"
+    assert acc_metric["status"] == "candidate"
+
+    # 5) 未 promote 前拒绝聚合；promote 后立刻可执行并返回精确行数 3
+    pack_cat = Catalog.load(cat_path, umodel_pack=out_dir)
+    refused = QueryPlanner(pack_cat, config).plan(
+        "有多少个 accounts？", execute=True,
+        request=SemanticRequest.from_json({"question": "有多少个 accounts？", "metric_id": "billing_accounts_count"}),
+    )
+    assert refused.decision == "refused"
+    assert refused.reason == "metric_not_certified"
+
+    metric_yaml = out_dir / "billing" / "metric" / "billing_accounts_count.yaml"
+    assert main(["promote", "--path", str(metric_yaml), "--reviewer", "tester"]) == 0
+    promoted_cat = Catalog.load(cat_path, umodel_pack=out_dir)
+    executed = QueryPlanner(promoted_cat, config).plan(
+        "有多少个 accounts？", execute=True,
+        request=SemanticRequest.from_json({"question": "有多少个 accounts？", "metric_id": "billing_accounts_count"}),
+    )
+    assert executed.decision == "execute"
+    assert executed.execution["rows"] == [(3,)]

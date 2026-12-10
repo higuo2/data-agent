@@ -3,7 +3,15 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from .catalog import Catalog, catalog_from_sqlite, profile_catalog, promote_candidate, validate_pack, write_proposals
+from .catalog import (
+    Catalog,
+    catalog_from_sqlite,
+    enrich_proposals,
+    profile_catalog,
+    promote_candidate,
+    validate_pack,
+    write_proposals,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -14,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("--catalog", type=Path, required=True)
     profile.add_argument("--config", type=Path, required=True)
     profile.add_argument("--out", type=Path, required=True)
+    profile.add_argument("--enrich", action="store_true", help="Optionally draft aliases/descriptions via configured LLM (still candidate)")
 
     promote = sub.add_parser("promote")
     promote.add_argument("--path", type=Path, required=True)
@@ -31,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "profile":
-        return _profile(args.catalog, args.config, args.out)
+        return _profile(args.catalog, args.config, args.out, enrich=bool(args.enrich))
     if args.command == "promote":
         return _promote(args.path, args.reviewer, args.cardinality)
     if args.command == "catalog":
@@ -63,7 +72,7 @@ def _parse_systems(items: list[str]) -> list[tuple[str, Path]]:
     return parsed
 
 
-def _profile(catalog_path: Path, config_path: Path, out: Path) -> int:
+def _profile(catalog_path: Path, config_path: Path, out: Path, *, enrich: bool = False) -> int:
     if any(part.casefold() == "models" for part in out.parts):
         print(f"refusing to write proposals into {out}")
         return 1
@@ -74,6 +83,17 @@ def _profile(catalog_path: Path, config_path: Path, out: Path) -> int:
     except ValueError as exc:
         print(exc)
         return 1
+    if enrich:
+        from .agent.model import load_env_file, open_model
+
+        load_env_file(Path.cwd() / ".env")
+        enrich_cfg = json.loads(json.dumps(config))
+        enrich_cfg.setdefault("model", {})["enabled"] = True
+        client, err = open_model(enrich_cfg)
+        if err or client is None:
+            print(err or "model_unavailable")
+            return 1
+        docs = enrich_proposals(docs, client._complete)
     paths = write_proposals(docs, out)
     print(f"wrote {len(paths)} candidate files under {out}")
     return 0
