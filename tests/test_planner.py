@@ -1008,3 +1008,53 @@ def test_metric_default_dimensions_and_exact_alias_preserved(planner):
     assert explicit.decision == "execute"
     assert explicit.execution["columns"] == ["metric_0", "dim_0"]
     assert len(explicit.execution["rows"]) == len(omitted.execution["rows"])
+
+
+def test_relative_year_month_phrases_and_bucket_grain_aliases(catalog, config):
+    cfg = json.loads(json.dumps(config))
+    cfg["planner"]["as_of_date"] = "2026-01-15"
+    planner = QueryPlanner(catalog, cfg)
+
+    # Q009 形态：今年 + monthly/每月 粒度别名归一化为标准 [start, end_exclusive) 与 month 桶。
+    q009 = planner.plan("今年每月签约金额趋势？", execute=True, request=SemanticRequest.from_json({
+        "question": "今年每月签约金额趋势？",
+        "metric_id": "signed_contract_amount",
+        "time_phrases": ["今年"],
+        "time_bucket_grain": "monthly",
+    }))
+    assert q009.decision == "execute"
+    assert q009.plan.time == {
+        "field_id": "contracts.contract_header.signed_at",
+        "start": "2026-01-01",
+        "end_exclusive": "2027-01-01",
+        "timezone": "Asia/Hong_Kong",
+    }
+    assert q009.plan.time_bucket == {
+        "field_id": "contracts.contract_header.signed_at",
+        "grain": "month",
+    }
+
+    # 前年、本月、上月（含跨年 1 月回退到上年 12 月）归一化验证。
+    for phrase, expected_start, expected_end in (
+        ("前年", "2024-01-01", "2025-01-01"),
+        ("本月", "2026-01-01", "2026-02-01"),
+        ("上月", "2025-12-01", "2026-01-01"),
+    ):
+        res = planner.plan(f"{phrase}签约合同额是多少？", execute=False, request=SemanticRequest.from_json({
+            "question": f"{phrase}签约合同额是多少？",
+            "metric_id": "signed_contract_amount",
+            "time_phrases": [phrase],
+        }))
+        assert res.decision == "execute"
+        assert res.plan.time["start"] == expected_start
+        assert res.plan.time["end_exclusive"] == expected_end
+
+    # 未在允许表里的粒度仍拒绝 time_policy_required。
+    bad_grain = planner.plan("今年每周签约金额？", execute=False, request=SemanticRequest.from_json({
+        "question": "今年每周签约金额？",
+        "metric_id": "signed_contract_amount",
+        "time_phrases": ["今年"],
+        "time_bucket_grain": "week",
+    }))
+    assert bad_grain.decision == "refused"
+    assert bad_grain.reason == "time_policy_required"

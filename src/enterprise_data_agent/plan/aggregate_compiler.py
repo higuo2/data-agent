@@ -323,15 +323,35 @@ class AggregatePlanCompiler:
             regular.append(ident)
         return tuple(regular), grain
 
+    def _normalize_bucket_grain(self, grain: str) -> str:
+        raw = str(grain or "").strip().casefold()
+        aliases = {
+            "daily": "day",
+            "monthly": "month",
+            "quarterly": "quarter",
+            "yearly": "year",
+            "annually": "year",
+            "annual": "year",
+        }
+        if raw in aliases:
+            return aliases[raw]
+        for item in self.pcfg.get("time_bucket_phrases") or []:
+            phrase = str(item.get("phrase") or "").strip().casefold()
+            mapped = str(item.get("grain") or "").strip().casefold()
+            if phrase and mapped and phrase == raw:
+                return mapped
+        return raw
+
     def _time_bucket(self, fact_ref: str, grain: str) -> tuple[dict[str, Any] | None, str | None]:
         """事实表上必须恰好一列 time_role 维，grain 须在配置允许列表里。"""
+        norm = self._normalize_bucket_grain(grain)
         allowed = {str(g).casefold() for g in self.config.get("query_plan", {}).get("time_bucket_grains", [])}
-        if allowed and grain.casefold() not in allowed:
+        if allowed and norm not in allowed:
             return None, "time_policy_required"
         fields = self._time_role_fields(fact_ref)
         if len(fields) != 1:
             return None, "time_policy_required"
-        return {"field_id": fields[0], "grain": grain.casefold()}, None
+        return {"field_id": fields[0], "grain": norm}, None
 
     def _time_role_fields(self, fact_ref: str) -> list[str]:
         fields: list[str] = []
@@ -613,8 +633,7 @@ class AggregatePlanCompiler:
         source = " ".join(str(item) for item in phrases) if phrases else (question or "")
         hits = matched_time_phrases(source, self.config)
         if phrases and not hits and len(phrases) == 1:
-            year = self._phrase_year(phrases[0])
-            if year is not None:
+            if self._phrase_interval(phrases[0]) is not None:
                 hits = (phrases[0],)
         if phrases and len(hits) != 1:
             return None, "time_policy_required"
@@ -622,8 +641,8 @@ class AggregatePlanCompiler:
             return None, None
         if len(hits) != 1:
             return None, "time_policy_required"
-        year = self._phrase_year(hits[0])
-        if year is None:
+        interval = self._phrase_interval(hits[0])
+        if interval is None:
             return None, "time_policy_required"
         tz = str(self.pcfg.get("default_timezone") or "")
         allowed = {str(item) for item in self.config.get("query_plan", {}).get("timezones_allowed", [])}
@@ -632,17 +651,20 @@ class AggregatePlanCompiler:
         fields = self._time_role_fields(fact_ref)
         if len(fields) != 1:
             return None, "time_policy_required"
+        start, end_exclusive = interval
         return {
             "field_id": fields[0],
-            "start": f"{year:04d}-01-01",
-            "end_exclusive": f"{year + 1:04d}-01-01",
+            "start": start,
+            "end_exclusive": end_exclusive,
             "timezone": tz,
         }, None
 
-    def _phrase_year(self, text: str) -> int | None:
+    def _phrase_interval(self, text: str) -> tuple[str, str] | None:
+        """将配置中的相对年/月短语或绝对年份归一化为半开区间 [start, end_exclusive)。"""
         raw = str(text or "").strip()
         if re.fullmatch(r"\d{4}", raw):
-            return int(raw)
+            year = int(raw)
+            return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
         for item in self.pcfg.get("time_phrases") or []:
             regex = str(item.get("regex") or "").strip()
             if regex:
@@ -652,16 +674,31 @@ class AggregatePlanCompiler:
                     continue
                 if found and item.get("absolute"):
                     try:
-                        return int(found.group(1))
+                        year = int(found.group(1))
+                        return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
                     except (IndexError, TypeError, ValueError):
                         return None
                 continue
             phrase = str(item.get("phrase") or "")
             if phrase and phrase.casefold() == raw.casefold():
                 try:
-                    return date.fromisoformat(self._as_of_date()).year + int(item.get("year_offset"))
+                    ref = date.fromisoformat(self._as_of_date())
                 except (TypeError, ValueError):
                     return None
+                if "year_offset" in item and item.get("year_offset") is not None:
+                    try:
+                        year = ref.year + int(item["year_offset"])
+                        return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
+                    except (TypeError, ValueError):
+                        return None
+                if "month_offset" in item and item.get("month_offset") is not None:
+                    try:
+                        total = ref.year * 12 + (ref.month - 1) + int(item["month_offset"])
+                        start_y, start_m = divmod(total, 12)
+                        end_y, end_m = divmod(total + 1, 12)
+                        return f"{start_y:04d}-{start_m + 1:02d}-01", f"{end_y:04d}-{end_m + 1:02d}-01"
+                    except (TypeError, ValueError):
+                        return None
         return None
 
     def _as_of_date(self) -> str:

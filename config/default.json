@@ -128,8 +128,12 @@
     "as_of_date": "today",
     "approved_relationship_statuses": ["known"],
     "time_phrases": [
+      {"phrase": "前年", "year_offset": -2},
       {"phrase": "去年", "year_offset": -1},
       {"phrase": "今年", "year_offset": 0},
+      {"phrase": "上个月", "month_offset": -1},
+      {"phrase": "上月", "month_offset": -1},
+      {"phrase": "本月", "month_offset": 0},
       {"regex": "(\\d{4})\\s*年", "absolute": true}
     ],
     "currency_mentions": [
@@ -195,7 +199,7 @@
     "phrase_prompt": "Rewrite the question. Do not add metric ids."
   },
   "agent": {
-    "max_steps": 8,
+    "max_steps": 12,
     "max_retries": 1,
     "max_result_rows": 20,
     "data_intents": ["data_query", "data_exploration"],
