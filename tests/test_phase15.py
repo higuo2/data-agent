@@ -972,3 +972,50 @@ def test_planner_and_agent_init_perform_no_sqlite_io(catalog, config, monkeypatc
     assert calls == []
     assert planner.preflight.ambiguity._samples_cache is None
     assert agent.planner.preflight.ambiguity._samples_cache is None
+
+
+def test_dual_submit_unwraps_nested_request_and_recovers_from_single_output_error(catalog, config):
+    # Q019 形态：第二路 submit 既能解包模型仿写的嵌套 request 包装，也能在单次 ModelOutputError 后喂回重试一次。
+    question = "发票总额和到账金额分别是多少？"
+
+    class FlakyModel:
+        def __init__(self):
+            self.calls = 0
+
+        def pending(self) -> bool:
+            return True
+
+        def choose(self, _q, _steps):
+            self.calls += 1
+            if self.calls == 1:
+                return ToolChoice("submit_semantic_query", {
+                    "question": question,
+                    "metric_id": "invoiced_amount",
+                })
+            if self.calls == 2:
+                raise ModelOutputError("model_output_rejected")
+            if self.calls == 3:
+                return ToolChoice("submit_semantic_query", {
+                    "question": question,
+                    "request": {"question": question, "metric_id": "cash_collected"},
+                })
+            return ToolChoice("execute_plan", {})
+
+    result = DataAgent(catalog, _enabled(config), FlakyModel()).run(question)
+    assert result.decision == "execute"
+    assert any(
+        step["tool"] == "model_output" and step["observation"].get("accepted") is False
+        for step in result.steps
+    )
+    assert result.execution is not None and result.execution.get("ok") is True
+
+    # 嵌套 request 里的越权键仍必须被拦截，不得绕过 forbidden_keys。
+    blocked = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": question,
+            "request": {"question": question, "metric_id": "invoiced_amount", "joins": [{"bad": 1}]},
+        }),
+    ])).run(question)
+    assert blocked.decision == "refused"
+    assert "joins" in blocked.reason
+    assert blocked.execution is None

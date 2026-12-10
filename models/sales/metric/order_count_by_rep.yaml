@@ -13,4 +13,6 @@ spec:
   measure: order_id
   aggregation: count_distinct
   grain: order
+  default_dimensions:
+  - sales_rep
   authority: certified_for_fixture

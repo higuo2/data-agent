@@ -468,6 +468,10 @@ def dimension_evidence_score(
         roles = {str(r.get("dimension") or "") for r in case.get("roles", [])}
         if val and val in text and dim_id in roles:
             return 1.0
+    aliases = [str(alias) for alias in dim.get("aliases") or [] if alias]
+    cfg = _slot_config(config)
+    if _best_alias_hit(text, aliases, cfg) == "exact":
+        return 1.0
     stripped = text
     metric_aliases = sorted(
         (
@@ -481,7 +485,6 @@ def dimension_evidence_score(
     )
     for alias in metric_aliases:
         stripped = stripped.replace(alias, " ")
-    aliases = [str(alias) for alias in dim.get("aliases") or [] if alias]
     return _term_evidence_score(
         stripped, aliases,
         [str(dim.get("display_name") or ""), str(dim.get("concept") or ""), dim_id],

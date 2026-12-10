@@ -48,6 +48,7 @@ class _TurnState:
     retries: int = 0
     unknown_value_retried: bool = False
     refusal_feedback_used: bool = False
+    output_retried: bool = False
     mismatch_rejected: set[tuple[str, str]] = field(default_factory=set)
 
 
@@ -151,6 +152,8 @@ class DataAgent:
             choice, aborted = self._choose_step(question, last_refusal)
             if aborted is not None:
                 return aborted
+            if choice is None:
+                continue
             prepared = self._prepare_model_step(question, choice)
             if isinstance(prepared, AgentResult):
                 return prepared
@@ -187,6 +190,18 @@ class DataAgent:
         except ModelOutputError:
             choice = None
         if choice is None:
+            if (
+                self._model is not None
+                and self._model.pending()
+                and not self._turn.output_retried
+            ):
+                self._turn.output_retried = True
+                self._record_not_accepted(
+                    "model_output",
+                    {},
+                    'model_output_rejected; reply with a single JSON object {"tool", "arguments"}',
+                )
+                return None, None
             if last_refusal is not None:
                 return None, self._finish(question, last_refusal[0], last_refusal[1])
             return None, self._finish(question, "refused", "model_output_rejected")
@@ -219,6 +234,10 @@ class DataAgent:
         if choice.name != "execute_plan" and not str(arguments.get("question") or "").strip():
             arguments["question"] = question
         if choice.name == "submit_semantic_query":
+            if isinstance(arguments.get("request"), dict):
+                nested = dict(arguments["request"])
+                nested.setdefault("question", arguments.get("question") or question)
+                arguments = nested
             retained_plan = (
                 self._turn.compiled,
                 list(self._turn.compiled_many),

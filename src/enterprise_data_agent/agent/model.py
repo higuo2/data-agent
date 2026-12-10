@@ -177,7 +177,10 @@ class HttpModel:
         )
         with urllib.request.urlopen(request, timeout=self.settings["timeout_seconds"]) as response:
             raw = json.loads(response.read().decode("utf-8"))
-        content = str(raw["choices"][0]["message"]["content"])
+        content = str(raw["choices"][0]["message"]["content"]).strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.S | re.I)
+        if fenced:
+            content = fenced.group(1).strip()
         try:
             return json.loads(content)
         except json.JSONDecodeError as exc:

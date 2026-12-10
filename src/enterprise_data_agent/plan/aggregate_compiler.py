@@ -55,7 +55,7 @@ class AggregatePlanCompiler:
             return None, prep_reason
         currency_field = str(metric.get("currency_field") or "")
         dimensions, joins, dim_grain, canonical_filter, join_reason = self._resolve_aggregate_graph(
-            inspected, fact, measure, slots, filters, currency_field, snapshot,
+            inspected, fact, metric, measure, slots, filters, currency_field, snapshot,
         )
         if join_reason:
             return None, join_reason
@@ -130,6 +130,7 @@ class AggregatePlanCompiler:
         self,
         inspected: dict[str, Any],
         fact: Table,
+        metric: dict[str, Any],
         measure: str,
         slots: SemanticRequest,
         filters: list[dict[str, Any]],
@@ -137,6 +138,16 @@ class AggregatePlanCompiler:
         snapshot: dict[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, tuple[str, str] | None, str | None]:
         regular_ids, dim_grain = self._regular_dimension_ids(slots.dimension_ids)
+        if not regular_ids:
+            raw_defaults = metric.get("default_dimensions")
+            if isinstance(raw_defaults, str):
+                raw_defaults = [raw_defaults]
+            elif raw_defaults is None and metric.get("default_dimension"):
+                raw_defaults = [metric.get("default_dimension")]
+            default_ids = tuple(str(item).strip() for item in (raw_defaults or []) if str(item).strip())
+            if default_ids:
+                regular_ids, default_grain = self._regular_dimension_ids(default_ids)
+                dim_grain = dim_grain or default_grain
         dimensions, joins, dim_reason = self._dimensions_for_ids(regular_ids, fact.ref)
         if dim_reason:
             return [], [], None, None, dim_reason

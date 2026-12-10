@@ -984,3 +984,27 @@ def test_snapshot_single_date_phrases_and_in_values_normalize(planner):
     }))
     assert conflict.decision == "refused"
     assert conflict.reason == "time_policy_required"
+
+
+def test_metric_default_dimensions_and_exact_alias_preserved(planner):
+    # Q018 形态 1：模型未传 dimension_ids，但指标声明了 default_dimensions: [sales_rep] -> 自动补全分组与 JOIN。
+    question = "每个销售代表的订单数是多少？"
+    omitted = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "order_count_by_rep",
+    }))
+    assert omitted.decision == "execute"
+    assert omitted.plan.joins
+    assert omitted.plan.joins[0]["relationship_id"] == "order_to_rep"
+    assert omitted.execution["columns"] == ["metric_0", "dim_0"]
+    assert len(omitted.execution["rows"]) > 1
+
+    # Q018 形态 2：模型显式传了 dimension_ids=["sales_rep"]，即使别名被指标别名包含也不得被剥离。
+    explicit = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "order_count_by_rep",
+        "dimension_ids": ["sales_rep"],
+    }))
+    assert explicit.decision == "execute"
+    assert explicit.execution["columns"] == ["metric_0", "dim_0"]
+    assert len(explicit.execution["rows"]) == len(omitted.execution["rows"])
