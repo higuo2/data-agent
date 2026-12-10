@@ -1,7 +1,7 @@
 # 歧义检测：角色或指标口径不明确时返回澄清问题，不擅自选定字段。
 from __future__ import annotations
 import re
-from typing import Any
+from typing import Any, Callable
 
 
 # 分组词不是别名。剥掉之后「每个客户」才对得上名词「客户」。
@@ -30,14 +30,25 @@ class AmbiguityDetector:
         self,
         ontology: dict[str, Any],
         questions: dict[str, str] | None = None,
-        samples: dict[tuple[str, str], tuple[str, ...]] | None = None,
+        samples: dict[tuple[str, str], tuple[str, ...]] | Callable[[], dict[tuple[str, str], tuple[str, ...]]] | None = None,
     ):
         self.cases = ontology.get("ambiguity_cases", [])
         self.dimensions = ontology.get("dimensions", [])
         self.metrics = {str(m.get("id") or ""): m for m in ontology.get("metrics", [])}
         self.questions = questions or {}
-        # (field, role_filter) -> 该列在库里的取值。用来发现同一 concept 下撞车的值。
-        self.samples = samples or {}
+        # (field, role_filter) -> 该列在库里的取值。按需懒加载，避免 __init__ 期触发 DB I/O。
+        if callable(samples):
+            self._sample_loader: Callable[[], dict[tuple[str, str], tuple[str, ...]]] | None = samples
+            self._samples_cache: dict[tuple[str, str], tuple[str, ...]] | None = None
+        else:
+            self._sample_loader = None
+            self._samples_cache = samples or {}
+
+    @property
+    def samples(self) -> dict[tuple[str, str], tuple[str, ...]]:
+        if self._samples_cache is None:
+            self._samples_cache = self._sample_loader() if self._sample_loader is not None else {}
+        return self._samples_cache
 
     def detect(self, question: str) -> dict[str, Any] | None:
         q = (question or "").casefold()
@@ -75,19 +86,27 @@ class AmbiguityDetector:
 
     def _metric_option_labels(self, options: list) -> list[dict[str, Any]]:
         """澄清选项带上口径描述和所在模型，用户挑的是业务定义，不是裸 id。"""
-        labels = []
-        for option in options:
-            metric = self.metrics.get(str(option)) or {}
-            label = str(metric.get("display_name") or "")
-            if not label:
-                aliases = [str(a) for a in metric.get("aliases") or [] if a]
-                label = aliases[0] if aliases else str(option)
-            entry = {"id": str(option), "label": label, "model": str(metric.get("model") or "")}
-            description = str(metric.get("description") or "").strip()
-            if description:
-                entry["description"] = description
-            labels.append(entry)
-        return labels
+        return metric_option_labels(options, self.metrics)
+
+
+def metric_option_labels(
+    options: list[Any],
+    metrics_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """统一构造口径澄清选项的标签/模型/说明，供 AmbiguityDetector 与 QueryPlanner 共用。"""
+    labels = []
+    for option in options:
+        metric = metrics_by_id.get(str(option)) or {}
+        label = str(metric.get("display_name") or "")
+        if not label:
+            aliases = [str(a) for a in metric.get("aliases") or [] if a]
+            label = aliases[0] if aliases else str(option)
+        entry = {"id": str(option), "label": label, "model": str(metric.get("model") or "")}
+        description = str(metric.get("description") or "").strip()
+        if description:
+            entry["description"] = description
+        labels.append(entry)
+    return labels
 
 
 def _concept_conflict(

@@ -679,8 +679,11 @@ def test_hong_kong_keeps_metric_and_time_until_the_user_answers(catalog, config)
     second = DataAgent(catalog, cfg, FakeModel([])).run("买方", session=first.session)
     assert second.plan is not None
     assert second.plan["metrics"]
-    # 问句没有每月/趋势这类粒度词，模型写的 month 不分组。
-    assert second.plan["time_bucket"] is None
+    # 模型明确提交的 time_bucket_grain 在澄清恢复后继续生效，不再被词法强行抹掉。
+    assert second.plan["time_bucket"] == {
+        "field_id": "contracts.contract_header.signed_at",
+        "grain": "month",
+    }
     assert second.execution is not None and second.execution["ok"] is True
 
     mismatched = DataAgent(catalog, cfg, FakeModel([
@@ -886,3 +889,44 @@ def test_explore_submit_reaches_planner_and_clarifies_metric_case(catalog, confi
     assert {"signed_contract_amount", "current_contract_version_amount", "quoted_amount"} <= set(
         pending["options"])
     assert result.execution is None
+
+
+def test_session_semantic_request_does_not_leak_across_new_questions(catalog, config):
+    from enterprise_data_agent.plan import SessionState
+
+    session = SessionState()
+    first = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "去年签署的合同总金额是多少？",
+            "metric_id": "signed_contract_amount",
+            "system_id": "contracts",
+            "time_phrases": ["去年"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("去年签署的合同总金额是多少？", session=session)
+    assert first.decision == "execute"
+    assert first.session.semantic_request["metric_id"] == "signed_contract_amount"
+
+    second = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "买方"}),
+    ])).run("买方", session=session)
+    assert second.decision == "refused"
+    assert second.reason == "insufficient_evidence"
+    assert second.execution is None
+    # 快照隔离：第一轮结果里的 session 不被第二轮改写。
+    assert first.session.semantic_request["metric_id"] == "signed_contract_amount"
+
+
+def test_planner_and_agent_init_perform_no_sqlite_io(catalog, config, monkeypatch):
+    calls: list[str] = []
+
+    def fail_open(*_args, **_kwargs):
+        calls.append("called")
+        raise AssertionError("open_sqlite must not run during __init__")
+
+    monkeypatch.setattr("enterprise_data_agent.retrieve.preflight.open_sqlite", fail_open)
+    planner = QueryPlanner(catalog, config)
+    agent = DataAgent(catalog, config)
+    assert calls == []
+    assert planner.preflight.ambiguity._samples_cache is None
+    assert agent.planner.preflight.ambiguity._samples_cache is None

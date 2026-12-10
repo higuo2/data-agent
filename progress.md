@@ -54,13 +54,26 @@ B20：问句里的「是不是」不再挡住两个来源编号的对照。`FIN-
 
 ### 给下一个 session 的第一件事
 
-**先读本节和下方各「live」节，再决定做什么。** `python -m pytest` → **327 passed**（2026-12-10，含 Q038 修复新增 3 个）。live 真模型 40 题跑法：`python out/run_live.py`（需 `.env` 里的 SiliconFlow 密钥，`DATA_AGENT_MODEL_ENABLED=true`，约 4 分钟，逐题写 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 导出）。最近一轮 36/40：Q038 已修（见「2026-12-10 Q038 死循环修复记录」），残留 Q012/Q014（模型边界）+ Q021/Q031（本轮新波动，根因与可选方案见修复记录末节）。
+**先读本节和下方各「live」节，再决定做什么。** `python -m pytest` → **330 passed**（2026-12-10，P0-1/P0-2/P1/P2 架构重构后全绿）。live 真模型 40 题跑法：`python out/run_live.py`（需 `.env` 里的 SiliconFlow 密钥，`DATA_AGENT_MODEL_ENABLED=true`，约 4 分钟，逐题写 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 导出）。最近一轮 36/40：Q038 已修（见「2026-12-10 Q038 死循环修复记录」），残留 Q012/Q014（模型边界）+ Q021/Q031（本轮新波动，根因与可选方案见修复记录末节）；P0-2 现已支持 Q021 ISO 快照日期与防静默窄化见证，待下一轮真模型 live 复核。
 
 待办按优先级：
 
 1. ~~修 live 残留 4 题~~——已完成。~~修 Q038 死循环~~——已完成（planner 泄漏 + 自愈机制 + 提示词三件套）。
-2. **可选**：`time_policy_required` 加入 `agent.refusal_feedback_reasons`（Q021 类波动的喂回恢复）；Q031 暴露的「模型静默缩窄取值」缺口需要设计，先记录（见 Q038 修复记录末节）。
-3. **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**——规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
+2. ~~架构重构 P0–P2（`ARCHITECTURE_AUDIT.md` 路线图）~~——已完成（2026-12-10，见下方「2026-12-10 架构重构记录」）：
+   - P0-1：删除 `QueryPlanner._active_request` / `_model_metric_dropped` 与 `SqlRenderer._catalog` 隐式状态；`DataAgent` 收拢 `_TurnState` 并复用 `planner.preflight`；`AmbiguityDetector` 懒加载样本使 `__init__` 零 SQLite I/O；`SessionState.reset_for_new_question` 清零 `semantic_request` 且 `AgentResult` 保存快照。
+   - P0-2：`SlotProposal` 合并入 `SemanticRequest`；拆除模型路径字面别名剪枝（`_model_metric_ids` / `_grounded_dimension_ids` / `_model_in_values`），保留 B13 零证据闸与「防静默窄化见证」；模型路径尊重 `time_bucket_grain` 并支持快照 ISO 日期（Q021）。
+   - P1/P2：拆解 `_aggregate_plan`/`_run_model`/`_apply_mapping`/`_validate_detail`/`_point_lookup_plan`/`_identity_lookup_plan` 等巨无霸函数（>60 行函数从 11 个降至 1 个）；合并 `row_sample`/`validity`/标签查询/列采样/`expired_mapping_caveat`/`composition_sides`/`resolve_identifier_table`；`validate_pack` 迁入 `catalog/umodel.py`；修复 `retrieve/retrieval.py` 缺失 `divide` 左右键（`numerator`/`denominator`）的索引隐患。
+3. **可选**：跑一轮 `out/run_live.py` 验证 P0-2 上线后的真模型 40 题表现；按需将 `time_policy_required` 加入 `agent.refusal_feedback_reasons`。
+4. **Phase 16：MySQL Connector，以及 `rms` / `bird_*` 共存**——规格在文末「下一步」。动手前等用户说「执行 / 继续」。行样本和拒绝引导沿用 Phase 15 的计划，不为 MySQL 再写一条查询文本。
+
+### 2026-12-10 架构重构记录（P0-1 → P0-2 → P1/P2）
+
+按 [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md) 路线图分步完成，严守 `AGENTS.md` 零硬编码与安全不变式：
+
+- **P0-1（状态解耦与懒加载）**：`plan/planner.py` 移除 `_active_request` 与 `_model_metric_dropped`；`plan/executor.py` `SqlRenderer` 无状态化；`plan/slots.py` 增加 `SessionState.reset_for_new_question()` 与 `snapshot()`；`retrieve/ambiguity.py` + `retrieve/preflight.py` 改为懒加载 `_concept_value_samples`，`DataAgent` 共享 `planner.preflight` 并缓存同轮 `discover_schema`/`locate_value` 结果避免重复查库。新增 2 个回归测试（`test_session_semantic_request_does_not_leak_across_new_questions`、`test_planner_and_agent_init_perform_no_sqlite_io`）。
+- **P0-2（双轨语义统一）**：`plan/semantic.py` 统一 `SemanticRequest`（`slots.py` 保留 `SlotProposal = SemanticRequest` 兼容别名，删重复校验实现）；移除模型路径字面子串剪枝，改由 `_metric_evidence_score` 守住 B13 零证据闸、`_unknown_value_clarification(..., extra_values=missing_witness)` 守住防静默窄化见证；尊重模型 `time_bucket_grain` 并支持快照日期与 4 位年份。同步更新 5 处以旧词法覆盖为前提的白盒断言，新增 `test_model_paraphrase_and_iso_snapshot_generalize` 与防窄化验证。
+- **P1/P2（拆解与收敛）**：拆分 `_aggregate_plan`、`_run_model`、`_apply_mapping`、`_validate_detail` 等长函数；`catalog/catalog.py` 新增公共 `resolve_identifier_table` 与 `sample_distinct_values`；`catalog/umodel.py` 承接 `validate_pack`；`plan/queryplan.py` 统一 `composition_sides` 并修复 `retrieve/retrieval.py` `divide` 指标仅扫 `minuend`/`subtrahend` 的漏索引缺陷。
+- **验证**：`python -m pytest -q` → **330 passed**（`tests/test_architecture_hygiene.py`、`tests/test_phase12.py`、`tests/test_phase14.py`、`tests/test_phase6.py` 40 题行为矩阵全绿）。live 40 题真模型测试未在本轮重跑。
 
 ## live 残留问题（2026-12-09 晚记录，2026-12-10 已处理）
 

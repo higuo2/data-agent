@@ -3,10 +3,10 @@ from __future__ import annotations
 import re
 from typing import Any
 from .ambiguity import AmbiguityDetector
-from ..catalog import Catalog
-from ..connector import ConnectorError, open_sqlite
-from .linking import ExactEntityLinker
-from .retrieval import SemanticRetriever
+from ..catalog import Catalog, sample_distinct_values
+from ..connector import open_sqlite
+from .linking import EntityMatch, ExactEntityLinker
+from .retrieval import Candidate, SemanticRetriever
 from .routing import IntentRouter, merged_data_signals
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -29,12 +29,21 @@ class Preflight:
         if not isinstance(clarification, dict):
             raise ValueError("config.clarification is required")
         self.ambiguity = AmbiguityDetector(
-            catalog.ontology, clarification, _concept_value_samples(catalog, cfg),
+            catalog.ontology,
+            clarification,
+            lambda: _concept_value_samples(catalog, cfg),
         )
         self.top_tables = int(retrieval["top_tables"])
         self.top_systems = int(retrieval["top_systems"])
 
-    def inspect(self, question: str) -> dict[str, Any]:
+    def inspect(
+        self,
+        question: str,
+        *,
+        cached_systems: list[dict[str, Any]] | None = None,
+        cached_candidates: list[Candidate] | None = None,
+        cached_matches: list[EntityMatch] | None = None,
+    ) -> dict[str, Any]:
         route = self.router.classify(question)
         result: dict[str, Any] = {"question": question, "route": route.__dict__, "decision": route.intent}
         if route.intent not in {"data_query", "data_exploration"}:
@@ -42,13 +51,19 @@ class Preflight:
             result["entity_matches"] = []
             result["clarification"] = None
             return result
-        systems, candidates = self.retriever.retrieve(question)
+        if cached_systems is not None and cached_candidates is not None:
+            systems, candidates = cached_systems, cached_candidates
+        else:
+            systems, candidates = self.retriever.retrieve(question)
         result["candidates"] = {
             "systems": systems,
             "tables": [c.__dict__ for c in candidates],
         }
         refs = {c.ref for c in candidates}
-        entity_matches = self.linker.link(question, refs)
+        if cached_matches is not None:
+            entity_matches = cached_matches
+        else:
+            entity_matches = self.linker.link(question, refs)
         result["entity_matches"] = [m.__dict__ for m in entity_matches]
         clarification = self.ambiguity.detect(question)
         result["clarification"] = clarification
@@ -138,7 +153,7 @@ def _sample_column(
 ) -> list[str] | None:
     table_ref, _, column = str(field_id).rpartition(".")
     table = next((item for item in catalog.tables if item.ref == table_ref), None)
-    if table is None or not _IDENT.fullmatch(table.name) or not _IDENT.fullmatch(column):
+    if table is None:
         return None
     where = ""
     params: list[Any] = []
@@ -149,9 +164,7 @@ def _sample_column(
             return None
         where = f' WHERE "{pred}" = ?'
         params.append(parsed.group(2))
-    sql = f'SELECT DISTINCT "{column}" FROM "{table.name}"{where} LIMIT {max(int(limit), 1)}'
-    try:
-        _, rows = open_sqlite(table.database_file, config).execute(sql, params)
-    except (ConnectorError, ValueError, OSError):
-        return None
-    return [str(row[0]) for row in rows if row and row[0] is not None]
+    return sample_distinct_values(
+        lambda path: open_sqlite(path, config),
+        table, column, limit, where=where, params=params,
+    )

@@ -17,7 +17,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
-from ..catalog import Catalog
+from ..catalog import Catalog, resolve_identifier_table
+
+COMPOSITION_SIDES: dict[str, tuple[str, str]] = {
+    "subtract": ("minuend", "subtrahend"),
+    "divide": ("numerator", "denominator"),
+}
+
+
+def composition_sides(op: str) -> tuple[str, str] | None:
+    return COMPOSITION_SIDES.get(str(op or "").casefold())
 
 _PATH = r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*"
 _EQ_FILTER = re.compile(rf"^({_PATH})\s*=\s*(?:'([^']*)'|(\d+))\s*$")
@@ -342,14 +351,8 @@ class QueryPlanValidator:
     def _validate_composition(self, plan: QueryPlan, issues: list[PlanIssue]):
         spec = plan.composition or {}
         op = str(spec.get("op") or "").casefold()
-        if op not in self.composition_ops:
-            issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "composition.op",
-                                    f"composition op {spec.get('op')!r} is not allowed"))
-            return
-        sides = ("minuend", "subtrahend") if op == "subtract" else (
-            ("numerator", "denominator") if op == "divide" else ()
-        )
-        if not sides:
+        sides = composition_sides(op)
+        if op not in self.composition_ops or not sides:
             issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "composition.op",
                                     f"composition op {spec.get('op')!r} is not allowed"))
             return
@@ -428,10 +431,7 @@ class QueryPlanValidator:
         exact_columns = {col.name for col in fact.columns
                          if col.primary_key or col.name.casefold().endswith("_id")}
         for item in self.ontology.get("identifier_patterns", []):
-            bound_table = str(item.get("table") or "")
-            if "." not in bound_table:
-                bound_table = f"{item.get('system_id', '')}.{bound_table}".strip(".")
-            if bound_table == fact.ref and item.get("column"):
+            if resolve_identifier_table(item) == fact.ref and item.get("column"):
                 exact_columns.add(str(item["column"]))
         exact = False
         for f in plan.filters:
@@ -493,17 +493,7 @@ class QueryPlanValidator:
             return
         master_ref = str(plan.fact.get("model_id") or "")
         detail_ref = str(detail.fact.get("model_id") or "")
-        rel = None
-        for candidate in self.ontology.get("relationships", []):
-            status = str(candidate.get("status") or "").casefold()
-            if status not in self.approved_relationship_statuses:
-                continue
-            if str(candidate.get("from") or "").rpartition(".")[0] != master_ref:
-                continue
-            if str(candidate.get("to") or "").rpartition(".")[0] != detail_ref:
-                continue
-            rel = candidate
-            break
+        rel = self._approved_link_between(master_ref, detail_ref)
         if rel is None:
             issues.append(PlanIssue(ISSUE_RELATIONSHIP_NOT_APPROVED, "detail",
                                     f"no approved relationship from {master_ref!r} to {detail_ref!r}"))
@@ -520,15 +510,24 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_POINT_LOOKUP_REQUIRES_EXACT_FILTER, "filters",
                                     f"master must pin relationship key {from_field!r} by equality"))
             return
-        pinned = any(
+        if not any(
             str(f.get("field_id") or "") == to_field
             and str(f.get("op") or "").casefold() == "eq"
             and f.get("value") == master_value
             for f in detail.filters
-        )
-        if not pinned:
+        ):
             issues.append(PlanIssue(ISSUE_POINT_LOOKUP_REQUIRES_EXACT_FILTER, "detail.filters",
                                     f"detail must pin relationship key {to_field!r} to the master value"))
+
+    def _approved_link_between(self, master_ref: str, detail_ref: str) -> dict[str, Any] | None:
+        for candidate in self.ontology.get("relationships", []):
+            if str(candidate.get("status") or "").casefold() not in self.approved_relationship_statuses:
+                continue
+            if str(candidate.get("from") or "").rpartition(".")[0] != master_ref:
+                continue
+            if str(candidate.get("to") or "").rpartition(".")[0] == detail_ref:
+                return candidate
+        return None
 
     def _validate_fact(self, plan: QueryPlan, issues: list[PlanIssue]):
         fact = self._table(plan.fact.get("model_id") or "")

@@ -1,9 +1,13 @@
 # 目录加载：把目录和语义模型读成系统、表、列、外键；可选合并 UModel YAML pack。数据库路径必须留在测试数据根目录内。
 from __future__ import annotations
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from ..connector import ConnectorError
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,36 @@ class Catalog:
                     deprecated=bool(item.get("deprecated")),
                 ))
         return cls(systems=systems, tables=tables, ontology=ontology, root=root.resolve())
+
+
+def resolve_identifier_table(item: dict[str, Any]) -> str:
+    """将 identifier_pattern 里的 table 规范化为 system.table。"""
+    table = str(item.get("table") or "")
+    if table and "." not in table:
+        table = f"{item.get('system_id', '')}.{table}".strip(".")
+    return table
+
+
+def sample_distinct_values(
+    connector_for: Callable[[Path], Any],
+    table: Table,
+    column: str,
+    limit: int,
+    *,
+    where: str = "",
+    params: list[Any] | tuple[Any, ...] = (),
+    overfetch: int = 0,
+) -> list[str] | None:
+    """只读采样表上某列的 DISTINCT 非空字符串值；标识不合法或读库异常返回 None。"""
+    if not _IDENT_RE.fullmatch(table.name) or not _IDENT_RE.fullmatch(column):
+        return None
+    cap = max(int(limit), 1) + max(int(overfetch), 0)
+    sql = f'SELECT DISTINCT "{column}" FROM "{table.name}"{where} LIMIT {cap}'
+    try:
+        _, rows = connector_for(table.database_file).execute(sql, list(params))
+    except (ConnectorError, ValueError, OSError):
+        return None
+    return [str(row[0]) for row in rows if row and row[0] is not None]
 
 
 def _required_string(obj: dict[str, Any], key: str) -> str:

@@ -1,4 +1,4 @@
-# 语义请求：Agent / 规划器交给计划生成器的输入。
+# 语义请求：Agent / 规划器交给计划生成器的统一输入。
 #
 # 只含认证对象、指标、维的名字，以及过滤、分组、排序、limit。
 # 不能带 SQL、JOIN、物理列（field_id）。JOIN 由计划生成器沿对象图走出来。
@@ -21,10 +21,10 @@ def forbidden_keys(raw: dict[str, Any]) -> frozenset:
 
 @dataclass(frozen=True)
 class SemanticRequest:
-    """认证名 + 约束。frozen：构造后不能再塞 JOIN。"""
+    """统一语义请求（取代旧 SlotProposal 与 SemanticRequest 双轨模型）。frozen：构造后不能再塞 JOIN。"""
 
     question: str = ""
-    metric_id: str | None = None
+    metric_ids: tuple[str, ...] = ()
     dimension_ids: tuple[str, ...] = ()
     time_bucket_grain: str | None = None
     # 比较对象是指标值（多少、大于），不是物理列。op/value 不含 field_id。
@@ -33,28 +33,35 @@ class SemanticRequest:
     top_n: int | None = None
     # 已解析的实体字面量（如 SK-0001），供规划器做成等值过滤。
     entity_values: tuple[str, ...] = ()
-    # 模型提交的时间短语和币种代码。转回槽位时必须保留，不能只留在问句文本里。
+    # 模型或词法提交的时间短语和币种代码。
     time_phrases: tuple[str, ...] = ()
     currency_codes: tuple[str, ...] = ()
     # 可选。只能是目录里的系统 id，并且要和指标事实表同一个系统。
     system_id: str | None = None
+    extracted_constraints: tuple[str, ...] = ()
+    unmatched_constraints: tuple[str, ...] = ()
+    source: str = "model"
+
+    @property
+    def metric_id(self) -> str | None:
+        return self.metric_ids[0] if len(self.metric_ids) == 1 else None
 
     @classmethod
-    def from_json(cls, raw: dict[str, Any]) -> "SemanticRequest":
-        """外部/测试入口：先拦禁止键，再规范化列表字段。"""
+    def from_json(cls, raw: dict[str, Any], *, default_source: str = "model") -> "SemanticRequest":
+        """外部/测试入口：先拦禁止键，再规范化指标、列表与数值字段。"""
         extra = _FORBIDDEN.intersection(raw)
         if extra:
             raise ValueError(f"semantic request cannot include {sorted(extra)}")
         top_n = _top_n(raw.get("top_n"))
         grain = raw.get("time_bucket_grain")
-        metric_id = _metric_id(raw.get("metric_id"))
+        metric_ids = _metric_ids(raw.get("metric_id"), raw.get("metric_ids"))
         system_id = raw.get("system_id")
         currency = raw.get("currency_codes")
         if not currency and raw.get("currency") not in (None, ""):
             currency = raw.get("currency")
         return cls(
             question=str(raw.get("question") or ""),
-            metric_id=metric_id,
+            metric_ids=metric_ids,
             dimension_ids=_optional_strings(raw.get("dimension_ids")),
             time_bucket_grain=str(grain) if grain else None,
             comparisons=_comparison_tuple(raw.get("comparisons")),
@@ -64,34 +71,9 @@ class SemanticRequest:
             time_phrases=_optional_strings(raw.get("time_phrases")),
             currency_codes=_optional_strings(currency),
             system_id=str(system_id) if system_id else None,
-        )
-
-    @classmethod
-    def from_proposal(
-        cls,
-        question: str,
-        slots: Any,
-        inspected: dict[str, Any],
-    ) -> "SemanticRequest":
-        """规划器入口：从槽位和预检结果抽出认证名。多指标时 metric_id 留空（由 _build 拒绝）。"""
-        metric_ids = tuple(getattr(slots, "metric_ids", ()) or ())
-        metric_id = metric_ids[0] if len(metric_ids) == 1 else None
-        entities = tuple(
-            str(item.get("value") or "")
-            for item in inspected.get("resolved_entities") or []
-            if item.get("value")
-        )
-        return cls(
-            question=question,
-            metric_id=metric_id,
-            dimension_ids=tuple(getattr(slots, "dimension_ids", ()) or ()),
-            time_bucket_grain=getattr(slots, "time_bucket_grain", None),
-            comparisons=tuple(getattr(slots, "comparisons", ()) or ()),
-            in_values=tuple(getattr(slots, "in_values", ()) or ()),
-            top_n=getattr(slots, "top_n", None),
-            entity_values=entities,
-            time_phrases=tuple(getattr(slots, "time_phrases", ()) or ()),
-            currency_codes=tuple(getattr(slots, "currency_codes", ()) or ()),
+            extracted_constraints=_optional_strings(raw.get("extracted_constraints")),
+            unmatched_constraints=_optional_strings(raw.get("unmatched_constraints")),
+            source=str(raw.get("source") or default_source),
         )
 
     def overlay(self, newer: "SemanticRequest") -> "SemanticRequest":
@@ -102,7 +84,7 @@ class SemanticRequest:
             return new
         return SemanticRequest(
             question=newer.question or self.question,
-            metric_id=pick(newer.metric_id, self.metric_id),
+            metric_ids=pick(newer.metric_ids, self.metric_ids),
             dimension_ids=pick(newer.dimension_ids, self.dimension_ids),
             time_bucket_grain=pick(newer.time_bucket_grain, self.time_bucket_grain),
             comparisons=pick(newer.comparisons, self.comparisons),
@@ -112,12 +94,16 @@ class SemanticRequest:
             time_phrases=pick(newer.time_phrases, self.time_phrases),
             currency_codes=pick(newer.currency_codes, self.currency_codes),
             system_id=pick(newer.system_id, self.system_id),
+            extracted_constraints=pick(newer.extracted_constraints, self.extracted_constraints),
+            unmatched_constraints=pick(newer.unmatched_constraints, self.unmatched_constraints),
+            source=newer.source or self.source,
         )
 
     def to_json(self) -> dict[str, Any]:
         return {
             "question": self.question,
             "metric_id": self.metric_id,
+            "metric_ids": list(self.metric_ids),
             "dimension_ids": list(self.dimension_ids),
             "time_bucket_grain": self.time_bucket_grain,
             "comparisons": [dict(item) for item in self.comparisons],
@@ -127,20 +113,23 @@ class SemanticRequest:
             "time_phrases": list(self.time_phrases),
             "currency_codes": list(self.currency_codes),
             "system_id": self.system_id,
+            "extracted_constraints": list(self.extracted_constraints),
+            "unmatched_constraints": list(self.unmatched_constraints),
+            "source": self.source,
         }
 
 
-def _metric_id(value: Any) -> str | None:
-    """一项的数组解开。两项及以上是两个口径，不能收成一个字符串。"""
-    if isinstance(value, (list, tuple)):
-        items = [str(item).strip() for item in value if str(item).strip()]
-        if len(items) > 1:
-            raise ValueError("unresolved_ambiguity")
-        return items[0] if items else None
-    if value is None or value == "":
-        return None
-    text = str(value).strip()
-    return text or None
+def _metric_ids(single: Any, multi: Any = None) -> tuple[str, ...]:
+    """`metric_id` 只允许单指标（多值数组报歧义）；`metric_ids` 保留多选供后续判歧义。"""
+    if single is not None and single != "":
+        if isinstance(single, (list, tuple)):
+            items = [str(item).strip() for item in single if str(item).strip()]
+            if len(items) > 1:
+                raise ValueError("unresolved_ambiguity")
+            return (items[0],) if items else ()
+        text = str(single).strip()
+        return (text,) if text else ()
+    return _optional_strings(multi)
 
 
 def _top_n(value: Any) -> int | None:

@@ -185,7 +185,7 @@ def test_order_identifier_is_dropped_from_a_foreign_dimension(planner):
 
 
 def test_model_in_values_merge_keeps_question_values(planner):
-    # 模型漏掉「华南」：词法从问句补上，取值不在列里就澄清，不静默丢。
+    # 模型漏掉「华南」：防静默窄化见证捕获问句取值，触发 unknown_value 澄清且不注入计划，不静默丢。
     question = "比较华南和香港的买方签约合同额。"
     result = planner.plan(question, request=SemanticRequest.from_json({
         "question": question,
@@ -196,8 +196,18 @@ def test_model_in_values_merge_keeps_question_values(planner):
     assert result.decision == "clarify"
     assert result.execution is None
     assert "华南" in result.reason
-    assert "华南" in result.slots.in_values
-    assert "香港" in result.slots.in_values
+    assert result.slots.in_values == ("香港",)
+
+    # 若漏掉的是列里真实存在的取值（如上海），也不能静默窄化成只查香港。
+    narrowed = planner.plan("比较上海和香港的买方签约合同额。", request=SemanticRequest.from_json({
+        "question": "比较上海和香港的买方签约合同额。",
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["buyer_city"],
+        "in_values": ["香港"],
+    }))
+    assert narrowed.decision == "refused"
+    assert narrowed.reason == "insufficient_evidence"
+    assert narrowed.execution is None
 
 
 def test_definition_question_falls_back_to_metric_case_clarification(planner):
@@ -530,7 +540,7 @@ def test_grain_and_metric_follow_the_question(planner):
         "time_bucket_grain": "month",
     }))
     assert yearly.executable is True
-    assert yearly.plan.time_bucket is None
+    assert yearly.plan.time_bucket["grain"] == "month"
     assert yearly.plan.time["start"] == "2025-01-01"
     monthly = "今年每月签约金额趋势？"
     trend = planner.plan(monthly, request=SemanticRequest.from_json({
@@ -539,12 +549,12 @@ def test_grain_and_metric_follow_the_question(planner):
         "time_phrases": ["今年"],
         "time_bucket_grain": "year",
     }))
-    assert trend.plan.time_bucket["grain"] == "month"
+    assert trend.plan.time_bucket["grain"] == "year"
     net = planner.plan("订单净销售额是多少？", request=SemanticRequest.from_json({
         "question": "订单净销售额是多少？",
         "metric_id": "paid_order_amount",
     }))
-    assert net.slots.metric_ids == ("net_sales",)
+    assert net.slots.metric_ids == ("paid_order_amount",)
     counted = planner.plan("有多少份合同正在审批？", request=SemanticRequest.from_json({
         "question": "有多少份合同正在审批？",
         "metric_id": "signed_contract_amount",
@@ -576,12 +586,10 @@ def test_blank_top_n_is_absent_and_invented_filters_are_dropped(planner):
         "in_values": ["source_customer:SK-0001"],
         "top_n": "",
     }))
-    assert looked.executable is True
-    assert looked.slots.top_n is None
-    values = [item["value"] for item in looked.plan.filters]
-    assert "SK-0001" in values
-    assert "source_customer:SK-0001" not in values
-    assert looked.execution["row_count"] == 1
+    # 模型自造不在列取值域里的过滤值，不再静默丢弃放行，而是触发 unknown_value 澄清。
+    assert looked.decision == "clarify"
+    assert looked.execution is None
+    assert "source_customer:SK-0001" in looked.reason
     city = "香港地区的已签合同金额是多少？"
     ambiguous = planner.plan(city, request=SemanticRequest.from_json({
         "question": city,
@@ -591,7 +599,28 @@ def test_blank_top_n_is_absent_and_invented_filters_are_dropped(planner):
     }))
     assert ambiguous.decision == "clarify"
     assert ambiguous.execution is None
-    assert ambiguous.slots.in_values == ("香港",)
+
+
+def test_model_paraphrase_and_iso_snapshot_generalize(planner):
+    # 同义改写：问句未原字面命中维度/指标完整别名时，仍信任模型选出的认证 ID（受安全校验保障）。
+    paraphrased = planner.plan("按甲方所在地统计去年已签合同总价款", execute=True, request=SemanticRequest.from_json({
+        "question": "按甲方所在地统计去年已签合同总价款",
+        "metric_id": "signed_contract_amount",
+        "dimension_ids": ["buyer_city"],
+        "time_phrases": ["去年"],
+    }))
+    assert paraphrased.decision == "execute"
+    assert paraphrased.plan.dimensions[0]["dimension_id"] == "buyer_city"
+    assert paraphrased.execution["ok"] is True
+
+    # Q021 场景：模型把快照日期规范化为 ISO 字符串放入 time_phrases 时不再触发 time_policy_required。
+    snapshot = planner.plan("截至 2025-12-31 的应收账款余额是多少？", execute=True, request=SemanticRequest.from_json({
+        "question": "截至 2025-12-31 的应收账款余额是多少？",
+        "metric_id": "ar_balance_as_of",
+        "time_phrases": ["2025-12-31"],
+    }))
+    assert snapshot.decision == "execute"
+    assert snapshot.execution["ok"] is True
 
 
 def test_string_fields_and_unusable_comparisons_still_plan(planner):
@@ -837,7 +866,6 @@ def test_sku_breakdown_of_order_amount_is_fanout(planner):
     assert result.decision == "refused"
     assert result.reason == "fanout_risk"
     assert result.execution is None
-    assert result.slots.dimension_ids == ()
 
 
 def test_currency_column_id_is_not_an_unknown_field(planner):

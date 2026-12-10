@@ -12,9 +12,9 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from typing import Any, Callable
-from ..catalog import Catalog, Table
+from ..catalog import Catalog, Table, sample_distinct_values
 from ..connector import ConnectorError, SqliteConnector, open_sqlite
-from .queryplan import QueryPlan, QueryPlanValidator
+from .queryplan import QueryPlan, QueryPlanValidator, composition_sides
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -118,10 +118,9 @@ class SqlRenderer:
         }
 
     def render(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
-        self._catalog = catalog
         mode = str(plan.query_mode or "").casefold()
         if mode == "point_lookup":
-            return self._render_point_lookup(plan)
+            return self._render_point_lookup(plan, catalog)
         if mode == "row_sample":
             return self._render_row_sample(plan, catalog)
         return self._render_aggregate(plan, catalog)
@@ -129,8 +128,6 @@ class SqlRenderer:
     # -- helpers -----------------------------------------------------------
 
     def _rel(self, relationship_id: Any, catalog: Catalog) -> dict[str, Any]:
-        if catalog is None:
-            catalog = getattr(self, "_catalog", None)
         rel_map = {str(r.get("id")): r for r in catalog.ontology.get("relationships", [])}
         rel = rel_map.get(str(relationship_id or ""))
         if rel is None:
@@ -152,7 +149,6 @@ class SqlRenderer:
     # -- aggregate ---------------------------------------------------------
 
     def _render_aggregate(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
-        self._catalog = catalog
         params: list[Any] = []
         fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
 
@@ -221,14 +217,13 @@ class SqlRenderer:
                 params.append(extra.get("value"))
                 on += f" AND d{i}.{_quote(extra_col)} = ?"
             sql += f" INNER JOIN {_quote(d_tbl)} AS d{i} ON {on}"
-        where = self._build_where(plan.filters, plan, params)
-        where.extend(self._time_clauses(plan, params))
+        where = self._build_where(plan.filters, plan, catalog, params)
+        where.extend(self._time_clauses(plan, catalog, params))
         if where:
             sql += " WHERE " + " AND ".join(where)
         return sql
 
     def uniqueness_sql(self, plan: QueryPlan, catalog: Catalog, unique_key: str) -> tuple[str, list[Any]]:
-        self._catalog = catalog
         params: list[Any] = []
         field = unique_key if "." in unique_key else f"{plan.fact.get('model_id')}.{unique_key}"
         alias, _, column, _ = self._qualified(field, plan, catalog)
@@ -248,7 +243,7 @@ class SqlRenderer:
             raise ValueError(f"unknown fact model {fact_ref!r}")
         columns = ", ".join(f"f.{_quote(column.name)}" for column in fact.columns)
         params: list[Any] = []
-        where = self._build_where(list(plan.filters), plan, params)
+        where = self._build_where(list(plan.filters), plan, catalog, params)
         sql = f"SELECT {columns} FROM {_quote(fact.name)} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -264,11 +259,11 @@ class SqlRenderer:
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
-    def _render_point_lookup(self, plan: QueryPlan) -> tuple[str, list[Any]]:
+    def _render_point_lookup(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
         params: list[Any] = []
         fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
-        where = self._build_where(plan.filters, plan, params)
-        where.extend(self._time_clauses(plan, params))
+        where = self._build_where(plan.filters, plan, catalog, params)
+        where.extend(self._time_clauses(plan, catalog, params))
         validity = plan.validity or {}
         valid_from = str(validity.get("valid_from") or "")
         valid_to = str(validity.get("valid_to") or "")
@@ -290,11 +285,17 @@ class SqlRenderer:
 
     # -- filters -----------------------------------------------------------
 
-    def _build_where(self, filters: list[dict[str, Any]], plan: QueryPlan, params: list[Any]) -> list[str]:
+    def _build_where(
+        self,
+        filters: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+        plan: QueryPlan,
+        catalog: Catalog,
+        params: list[Any],
+    ) -> list[str]:
         clauses: list[str] = []
         for f in filters:
             field_ref = str(f.get("field_id") or "")
-            alias, _, column, _ = self._qualified(field_ref, plan, getattr(self, "_catalog", None))
+            alias, _, column, _ = self._qualified(field_ref, plan, catalog)
             op = str(f.get("op") or "").casefold()
             if op == "in":
                 value = f.get("value")
@@ -310,13 +311,13 @@ class SqlRenderer:
                 raise ValueError(f"unsupported filter op {op!r}")
         return clauses
 
-    def _time_clauses(self, plan: QueryPlan, params: list[Any]) -> list[str]:
+    def _time_clauses(self, plan: QueryPlan, catalog: Catalog, params: list[Any]) -> list[str]:
         """Half-open [start, end_exclusive) bounds. The validator already required a timezone."""
         window = plan.time or {}
         field_ref = str(window.get("field_id") or "")
         if not field_ref or (window.get("start") is None and window.get("end_exclusive") is None):
             return []
-        alias, _, column, _ = self._qualified(field_ref, plan, self._catalog)
+        alias, _, column, _ = self._qualified(field_ref, plan, catalog)
         clauses: list[str] = []
         if window.get("start") is not None:
             params.append(window.get("start"))
@@ -328,12 +329,10 @@ class SqlRenderer:
 
     # -- alias resolution --------------------------------------------------
 
-    def _table_alias(self, table_ref: str, plan: QueryPlan, catalog: Catalog | None = None) -> str:
+    def _table_alias(self, table_ref: str, plan: QueryPlan, catalog: Catalog) -> str:
         model_id = str(plan.fact.get("model_id") or "")
         if table_ref == model_id or table_ref == model_id.rsplit(".", 1)[-1]:
             return "f"
-        if catalog is None:
-            catalog = getattr(self, "_catalog", None)
         for i, join in enumerate(plan.joins):
             rel = self._rel(join.get("relationship_id"), catalog)
             dim_ref = self._rel_dim_table(join, rel)
@@ -405,18 +404,12 @@ class QueryExecutor:
         """(不在列里的值, 列上的取值样本)。列读不到时返回 None，调用方不要据此澄清。"""
         table_ref, _, column = str(field_id).rpartition(".")
         table = next((item for item in self.catalog.tables if item.ref == table_ref), None)
-        if table is None or not _IDENT_RE.fullmatch(table.name) or not _IDENT_RE.fullmatch(column):
+        if table is None:
             return None
         limit = max(int(sample_limit), 1)
-        try:
-            _, sampled = self._query(
-                table.database_file,
-                f'SELECT DISTINCT {_quote(column)} FROM {_quote(table.name)} LIMIT {limit + 1}',
-                [],
-            )
-        except (ConnectorError, ValueError, OSError):
+        values = sample_distinct_values(self._connector_for, table, column, limit, overfetch=1)
+        if values is None:
             return None
-        values = [str(row[0]) for row in sampled if row and row[0] is not None]
         truncated = len(values) > limit
         sample = values[:limit]
         missing: list[str] = []
@@ -485,9 +478,7 @@ class QueryExecutor:
     def _execute_composite(self, plan: QueryPlan) -> dict[str, Any]:
         spec = plan.composition or {}
         op = str(spec.get("op") or "").casefold()
-        sides = ("minuend", "subtrahend") if op == "subtract" else (
-            ("numerator", "denominator") if op == "divide" else ()
-        )
+        sides = composition_sides(op)
         if not sides:
             return {"ok": False, "issues": ["unsupported_query_mode"], "details": [f"composition op {op!r}"]}
         left = self.execute(QueryPlan.from_json(spec.get(sides[0]) or {}))
@@ -522,10 +513,6 @@ class QueryExecutor:
         )
         if entity is None:
             return {"ok": False, "issues": ["unknown_model"], "details": ["canonical entity missing"]}
-        map_ref = str(entity.get("mapping_table") or "")
-        map_table = next((t for t in self.catalog.tables if t.ref == map_ref), None)
-        if map_table is None:
-            return {"ok": False, "issues": ["unknown_model"], "details": [f"unknown mapping table {map_ref}"]}
         source_field = str(mapping.get("source_field_id") or "")
         dim_index = next(
             (i for i, d in enumerate(plan.dimensions) if d.get("field_id") == source_field),
@@ -536,48 +523,12 @@ class QueryExecutor:
         dim_col = f"dim_{dim_index}"
         if dim_col not in columns:
             return {"ok": False, "issues": ["unknown_field"], "details": [f"missing {dim_col}"]}
-        as_of = str(mapping.get("as_of") or "")
-        source_system = source_field.split(".", 1)[0]
-        cols = dict(entity.get("mapping_columns") or {})
-        source_col = str(cols.get("source_key") or "")
-        canonical_col = str(cols.get("canonical_key") or "")
-        system_col = str(cols.get("source_system") or "")
-        from_col = str(cols.get("valid_from") or "")
-        to_col = str(cols.get("valid_to") or "")
-        required = [source_col, canonical_col, system_col, from_col, to_col, map_table.name]
-        if any(not _IDENT_RE.fullmatch(name) for name in required):
-            return {"ok": False, "issues": ["unknown_field"], "details": ["mapping columns are not identifiers"]}
-        map_sql = (
-            f"SELECT {_quote(source_col)}, {_quote(canonical_col)} FROM {_quote(map_table.name)} "
-            f"WHERE {_quote(system_col)} = ? AND {_quote(from_col)} <= ? "
-            f"AND ({_quote(to_col)} IS NULL OR {_quote(to_col)} >= ?)"
-        )
-        _, map_rows = self._query(map_table.database_file, map_sql, [source_system, as_of, as_of])
-        mapped: dict[str, str] = {}
-        for source_id, canonical_id in map_rows:
-            if source_id in mapped and mapped[source_id] != canonical_id:
-                return {
-                    "ok": False,
-                    "issues": ["fanout_risk"],
-                    "details": [f"source id {source_id!r} maps to multiple canonical keys"],
-                }
-            mapped[str(source_id)] = str(canonical_id)
+        mapped, err = self._load_canonical_map(entity, source_field.split(".", 1)[0], str(mapping.get("as_of") or ""))
+        if err is not None:
+            return err
         metric_idx = columns.index("metric_0") if "metric_0" in columns else 0
         dim_idx = columns.index(dim_col)
-        grouped: dict[tuple, list] = {}
-        for row in rows:
-            canonical = mapped.get(str(row[dim_idx]))
-            if not canonical:
-                continue
-            new_row = list(row)
-            new_row[dim_idx] = canonical
-            key = tuple(new_row[i] if i != metric_idx else None for i in range(len(new_row)))
-            current = grouped.get(key)
-            if current is None:
-                grouped[key] = new_row
-            else:
-                current[metric_idx] = (current[metric_idx] or 0) + (new_row[metric_idx] or 0)
-        aligned = list(grouped.values())
+        aligned = self._merge_canonical_rows(rows, mapped or {}, dim_idx, metric_idx)
         canonical_filter = str(mapping.get("canonical_filter") or "")
         if canonical_filter:
             # 规范实体过滤在映射合并之后做：源 id 分组已并到 canonical，直接等值比。
@@ -598,6 +549,64 @@ class QueryExecutor:
             "row_count": len(out_rows),
         }
 
+    def _load_canonical_map(
+        self,
+        entity: dict[str, Any],
+        source_system: str,
+        as_of: str,
+    ) -> tuple[dict[str, str] | None, dict[str, Any] | None]:
+        map_ref = str(entity.get("mapping_table") or "")
+        map_table = next((t for t in self.catalog.tables if t.ref == map_ref), None)
+        if map_table is None:
+            return None, {"ok": False, "issues": ["unknown_model"], "details": [f"unknown mapping table {map_ref}"]}
+        cols = dict(entity.get("mapping_columns") or {})
+        source_col = str(cols.get("source_key") or "")
+        canonical_col = str(cols.get("canonical_key") or "")
+        system_col = str(cols.get("source_system") or "")
+        from_col = str(cols.get("valid_from") or "")
+        to_col = str(cols.get("valid_to") or "")
+        required = [source_col, canonical_col, system_col, from_col, to_col, map_table.name]
+        if any(not _IDENT_RE.fullmatch(name) for name in required):
+            return None, {"ok": False, "issues": ["unknown_field"], "details": ["mapping columns are not identifiers"]}
+        map_sql = (
+            f"SELECT {_quote(source_col)}, {_quote(canonical_col)} FROM {_quote(map_table.name)} "
+            f"WHERE {_quote(system_col)} = ? AND {_quote(from_col)} <= ? "
+            f"AND ({_quote(to_col)} IS NULL OR {_quote(to_col)} >= ?)"
+        )
+        _, map_rows = self._query(map_table.database_file, map_sql, [source_system, as_of, as_of])
+        mapped: dict[str, str] = {}
+        for source_id, canonical_id in map_rows:
+            if source_id in mapped and mapped[source_id] != canonical_id:
+                return None, {
+                    "ok": False,
+                    "issues": ["fanout_risk"],
+                    "details": [f"source id {source_id!r} maps to multiple canonical keys"],
+                }
+            mapped[str(source_id)] = str(canonical_id)
+        return mapped, None
+
+    @staticmethod
+    def _merge_canonical_rows(
+        rows: list[tuple],
+        mapped: dict[str, str],
+        dim_idx: int,
+        metric_idx: int,
+    ) -> list[list]:
+        grouped: dict[tuple, list] = {}
+        for row in rows:
+            canonical = mapped.get(str(row[dim_idx]))
+            if not canonical:
+                continue
+            new_row = list(row)
+            new_row[dim_idx] = canonical
+            key = tuple(new_row[i] if i != metric_idx else None for i in range(len(new_row)))
+            current = grouped.get(key)
+            if current is None:
+                grouped[key] = new_row
+            else:
+                current[metric_idx] = (current[metric_idx] or 0) + (new_row[metric_idx] or 0)
+        return list(grouped.values())
+
     @staticmethod
     def _top_n_per_currency(rows: list[list], columns: list[str], top_n: int) -> list[list]:
         """top_n 按币种分组取：跨币种按原始数值排名在方法学上不成立（汇率政策未建模），
@@ -615,23 +624,32 @@ class QueryExecutor:
             out.append(row)
         return out
 
-    def _relabel(self, entity: dict[str, Any], dim_idx: int, rows: list[list]) -> list[list]:
-        label_field = str(entity.get("label_field") or "")
-        table_ref, _, column = label_field.rpartition(".")
+    def _lookup_label_map(
+        self,
+        table_ref: str,
+        key_col: str,
+        label_col: str,
+        ids: list[Any],
+    ) -> dict[str, Any] | None:
         table = next((t for t in self.catalog.tables if t.ref == table_ref), None)
-        if table is None or not _IDENT_RE.fullmatch(column):
-            return rows
-        ids = [row[dim_idx] for row in rows]
+        if table is None or not ids:
+            return None
+        if not all(_IDENT_RE.fullmatch(name) for name in (table.name, key_col, label_col)):
+            return None
         marks = ", ".join("?" for _ in ids)
-        id_field = str(entity.get("canonical_key") or "").rpartition(".")[2]
-        if not _IDENT_RE.fullmatch(id_field):
-            return rows
         label_sql = (
-            f"SELECT {_quote(id_field)}, {_quote(column)} FROM {_quote(table.name)} "
-            f"WHERE {_quote(id_field)} IN ({marks})"
+            f"SELECT {_quote(key_col)}, {_quote(label_col)} FROM {_quote(table.name)} "
+            f"WHERE {_quote(key_col)} IN ({marks})"
         )
         _, labels = self._query(table.database_file, label_sql, ids)
-        names = {str(ident): label for ident, label in labels}
+        return {str(ident): label for ident, label in labels}
+
+    def _relabel(self, entity: dict[str, Any], dim_idx: int, rows: list[list]) -> list[list]:
+        table_ref, _, column = str(entity.get("label_field") or "").rpartition(".")
+        id_field = str(entity.get("canonical_key") or "").rpartition(".")[2]
+        names = self._lookup_label_map(table_ref, id_field, column, [row[dim_idx] for row in rows])
+        if names is None:
+            return rows
         for row in rows:
             row[dim_idx] = names.get(str(row[dim_idx]), row[dim_idx])
         return rows
@@ -657,23 +675,19 @@ class QueryExecutor:
         rows: list[tuple],
     ) -> tuple[list[str], list[tuple]]:
         spec = plan.label or {}
-        table = next((item for item in self.catalog.tables if item.ref == str(spec.get("table") or "")), None)
-        key = str(spec.get("key") or "")
-        column = str(spec.get("column") or "")
         source = str(spec.get("from_column") or "")
-        if table is None or source not in columns:
-            return columns, rows
-        if not all(_IDENT_RE.fullmatch(name) for name in (table.name, key, column)):
+        if source not in columns:
             return columns, rows
         index = columns.index(source)
-        ids = [row[index] for row in rows]
-        marks = ", ".join("?" for _ in ids)
-        label_sql = (
-            f"SELECT {_quote(key)}, {_quote(column)} FROM {_quote(table.name)} "
-            f"WHERE {_quote(key)} IN ({marks})"
+        column = str(spec.get("column") or "")
+        names = self._lookup_label_map(
+            str(spec.get("table") or ""),
+            str(spec.get("key") or ""),
+            column,
+            [row[index] for row in rows],
         )
-        _, labels = self._query(table.database_file, label_sql, ids)
-        names = {str(ident): label for ident, label in labels}
+        if names is None:
+            return columns, rows
         attached = [tuple(row) + (names.get(str(row[index])),) for row in rows]
         return [*columns, column], attached
 

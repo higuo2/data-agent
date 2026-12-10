@@ -1,73 +1,18 @@
 # 槽位：只提出指标、维度、时间和过滤值。不能带 SQL、连接或字段引用。
 from __future__ import annotations
+import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any
 from ..retrieve.ambiguity import term_in_question
 from ..retrieve.retrieval import _char_ngrams
+from .semantic import SemanticRequest
 
 _ANSWER_SPLIT = re.compile(r"[\s,，。；;、]+")
-
-_FORBIDDEN_SLOT_KEYS = frozenset({
-    "joins", "sql", "field_id", "field_ids", "query_mode", "metrics", "filters",
-})
 _ALIAS_MODES = frozenset({"exact", "subsequence"})
 
-
-@dataclass
-class SlotProposal:
-    metric_ids: tuple[str, ...] = ()
-    dimension_ids: tuple[str, ...] = ()
-    time_phrases: tuple[str, ...] = ()
-    currency_codes: tuple[str, ...] = ()
-    extracted_constraints: tuple[str, ...] = ()
-    unmatched_constraints: tuple[str, ...] = ()
-    source: str = "lexical"
-    time_bucket_grain: str | None = None
-    comparisons: tuple[dict[str, Any], ...] = ()
-    in_values: tuple[str, ...] = ()
-    top_n: int | None = None
-
-    @classmethod
-    def from_json(cls, raw: dict[str, Any]) -> "SlotProposal":
-        extra = _FORBIDDEN_SLOT_KEYS.intersection(raw)
-        if extra:
-            raise ValueError(f"slot proposal cannot include {sorted(extra)}")
-        comparisons = _comparison_tuple(raw.get("comparisons"))
-        top_n = raw.get("top_n")
-        if top_n is not None:
-            top_n = int(top_n)
-            if top_n < 1:
-                raise ValueError("top_n must be a positive integer")
-        grain = raw.get("time_bucket_grain")
-        return cls(
-            metric_ids=_string_tuple(raw.get("metric_ids")),
-            dimension_ids=_string_tuple(raw.get("dimension_ids")),
-            time_phrases=_string_tuple(raw.get("time_phrases")),
-            currency_codes=_string_tuple(raw.get("currency_codes")),
-            extracted_constraints=_string_tuple(raw.get("extracted_constraints")),
-            unmatched_constraints=_string_tuple(raw.get("unmatched_constraints")),
-            source=str(raw.get("source") or "injected"),
-            time_bucket_grain=str(grain) if grain else None,
-            comparisons=comparisons,
-            in_values=_string_tuple(raw.get("in_values")),
-            top_n=top_n,
-        )
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "metric_ids": list(self.metric_ids),
-            "dimension_ids": list(self.dimension_ids),
-            "time_phrases": list(self.time_phrases),
-            "currency_codes": list(self.currency_codes),
-            "extracted_constraints": list(self.extracted_constraints),
-            "unmatched_constraints": list(self.unmatched_constraints),
-            "source": self.source,
-            "time_bucket_grain": self.time_bucket_grain,
-            "comparisons": [dict(item) for item in self.comparisons],
-            "in_values": list(self.in_values),
-            "top_n": self.top_n,
-        }
+# 向后兼容别名：统一收口到 SemanticRequest，不再维护平行 SlotProposal 类。
+SlotProposal = SemanticRequest
 
 
 @dataclass
@@ -84,6 +29,16 @@ class SessionState:
         parts = [self.original_question, *self.answers]
         return " ".join(part for part in parts if part).strip()
 
+    def reset_for_new_question(self, question: str) -> None:
+        self.original_question = question
+        self.answers = []
+        self.resolved_choices = {}
+        self.partial_plan = None
+        self.semantic_request = None
+
+    def snapshot(self) -> "SessionState":
+        return copy.deepcopy(self)
+
     def to_json(self) -> dict[str, Any]:
         return {
             "original_question": self.original_question,
@@ -96,7 +51,7 @@ class SessionState:
         }
 
 
-def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any]) -> SlotProposal:
+def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any]) -> SemanticRequest:
     cfg = _slot_config(config)
     q = (question or "").casefold()
     usable = [item for item in ontology.get("metrics", []) if not _is_candidate(item)]
@@ -140,7 +95,8 @@ def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any
         if any(phrase.casefold() in q for phrase in phrases):
             unmatched.append(str(signal.get("id") or "unsupported_constraint"))
             extracted.append(str(signal.get("id") or "unsupported_constraint"))
-    return SlotProposal(
+    return SemanticRequest(
+        question=question or "",
         metric_ids=metrics,
         dimension_ids=dimensions,
         time_phrases=time_phrases,
@@ -341,35 +297,6 @@ def _best_alias_hit(question: str, aliases: list[str], cfg: dict[str, Any]) -> s
 def _is_subsequence(needle: str, haystack: str) -> bool:
     iterator = iter(haystack)
     return all(char in iterator for char in needle)
-
-
-def _string_tuple(value: Any) -> tuple[str, ...]:
-    if not value:
-        return ()
-    if not isinstance(value, list):
-        raise ValueError("slot list fields must be arrays of strings")
-    items = [str(item).strip() for item in value]
-    if any(not item for item in items):
-        raise ValueError("slot list fields cannot contain empty strings")
-    return tuple(items)
-
-
-def _comparison_tuple(value: Any) -> tuple[dict[str, Any], ...]:
-    if not value:
-        return ()
-    if not isinstance(value, list):
-        raise ValueError("comparisons must be an array")
-    items = []
-    for item in value:
-        if not isinstance(item, dict):
-            raise ValueError("each comparison must be an object")
-        if "field_id" in item:
-            raise ValueError("slot proposal cannot include field_id")
-        op = str(item.get("op") or "").casefold()
-        if not op:
-            raise ValueError("comparison requires op")
-        items.append({"op": op, "value": item.get("value")})
-    return tuple(items)
 
 
 def _time_bucket_grain(question: str, config: dict[str, Any]) -> tuple[str | None, bool]:

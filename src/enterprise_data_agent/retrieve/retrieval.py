@@ -2,7 +2,7 @@
 from __future__ import annotations
 import re
 from dataclasses import dataclass
-from ..catalog import Catalog, Table
+from ..catalog import Catalog, Table, resolve_identifier_table
 
 _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 
@@ -228,7 +228,7 @@ class SemanticRetriever:
             return {model}
         spec = metric.get("composition") or {}
         found: set[str] = set()
-        for side in ("minuend", "subtrahend"):
+        for side in ("minuend", "subtrahend", "numerator", "denominator"):
             child = self._metrics_by_id.get(str(spec.get(side) or ""))
             if child:
                 found.update(self._models_for_metric(child))
@@ -241,11 +241,10 @@ class SemanticRetriever:
                 found = re.search(str(item["regex"]), question or "", re.I)
             except (KeyError, re.error):
                 continue
-            if found and item.get("table"):
-                target = str(item["table"])
-                if "." not in target:
-                    target = f"{item.get('system_id', '')}.{target}".strip(".")
-                targets.add(target)
+            if found:
+                target = resolve_identifier_table(item)
+                if target:
+                    targets.add(target)
         return targets
 
     def ranked_systems(self, candidates: list[Candidate], limit: int = 3) -> list[dict[str, float | str]]:

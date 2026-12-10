@@ -1,9 +1,10 @@
 # UModel pack 加载：把 YAML 模型包转成现有 ontology dict，不执行 SPL。
 # 对象图计划生成读的是合并后的 ontology relationship 边。
 from __future__ import annotations
+import copy
+import json
 from pathlib import Path
 from typing import Any
-import copy
 
 try:
     import yaml
@@ -190,3 +191,100 @@ def _merge_list(base: list[dict[str, Any]], overlay: list[dict[str, Any]], bucke
         else:
             out.append(copied)
     return out
+
+
+_GRAIN_GUARD = ("current_filter", "role_filter", "role_filter_required")
+
+
+def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
+    """只读 YAML 和 catalog.json。返回 `路径: 原因`，空列表表示通过。"""
+    root = Path(pack)
+    tables = _catalog_tables(catalog_path)
+    files = sorted(root.rglob("*.yaml")) + sorted(root.rglob("*.yml"))
+    problems: list[str] = []
+    metric_ids: set[str] = set()
+    docs: list[tuple[Path, dict[str, Any]]] = []
+    for path in files:
+        obj = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(obj, dict):
+            problems.append(f"{path}: pack object must be a mapping")
+            continue
+        kind = obj.get("kind")
+        spec = obj.get("spec")
+        if kind not in _KIND_BUCKET:
+            problems.append(f"{path}: unsupported kind {kind!r}")
+            continue
+        if not isinstance(spec, dict):
+            problems.append(f"{path}: spec is required")
+            continue
+        status = spec.get("status")
+        if status is not None and str(status) != "known" and not str(status).startswith("candidate"):
+            problems.append(f"{path}: status {status!r} is not candidate or known")
+        name = str((obj.get("metadata") or {}).get("name") or "")
+        if kind == "metric_set" and name:
+            metric_ids.add(name)
+        docs.append((path, obj))
+    for path, obj in docs:
+        spec = obj["spec"]
+        kind = obj["kind"]
+        if kind == "entity_set_link" and _unsafe_known_link(spec):
+            problems.append(f"{path}: known one_to_many link has no role or current filter")
+        for ref, label in _pack_refs(kind, spec):
+            if _pack_table_ref(ref) not in tables:
+                problems.append(f"{path}: {label} {ref!r} is not a catalog table")
+        if kind == "metric_set":
+            composition = spec.get("composition")
+            if isinstance(composition, dict):
+                for key in ("numerator", "denominator", "minuend", "subtrahend"):
+                    if key not in composition:
+                        continue
+                    metric_id = str(composition.get(key) or "")
+                    if metric_id not in metric_ids:
+                        problems.append(f"{path}: composition {key} {metric_id!r} is not a metric id")
+    return problems
+
+
+def _unsafe_known_link(spec: dict[str, Any]) -> bool:
+    """known 的 1:N，又没有 role/current，也没有 fanout_warning。"""
+    if str(spec.get("status") or "") != "known":
+        return False
+    if str(spec.get("cardinality") or "") != "one_to_many":
+        return False
+    if any(spec.get(key) for key in _GRAIN_GUARD):
+        return False
+    if str(spec.get("fanout_warning") or "").strip():
+        return False
+    return True
+
+
+def _pack_refs(kind: str, spec: dict[str, Any]) -> list[tuple[str, str]]:
+    if kind == "metric_set" and spec.get("model"):
+        return [(str(spec["model"]), "model")]
+    if kind == "entity_set_link":
+        return [(str(spec.get("from") or ""), "from"), (str(spec.get("to") or ""), "to")]
+    if kind == "dimension" and spec.get("field"):
+        return [(str(spec["field"]), "field")]
+    if kind == "entity_set":
+        return [(str(spec.get("canonical_key") or ""), "canonical_key")]
+    return []
+
+
+def _pack_table_ref(value: str) -> str:
+    parts = [part for part in str(value).split(".") if part]
+    if len(parts) >= 3:
+        return ".".join(parts[:2])
+    if len(parts) == 2:
+        return ".".join(parts)
+    return ""
+
+
+def _catalog_tables(catalog_path: Path) -> set[str]:
+    raw = json.loads(Path(catalog_path).read_text(encoding="utf-8"))
+    tables: set[str] = set()
+    for system in raw.get("systems") or []:
+        sid = str(system.get("system_id") or "")
+        for table in system.get("tables") or []:
+            name = str(table.get("name") or "")
+            if sid and name:
+                tables.add(f"{sid}.{name}")
+    return tables

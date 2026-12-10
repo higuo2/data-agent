@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
-from ..catalog import Catalog, Table
+from ..catalog import Catalog, Table, resolve_identifier_table
 from ..connector import ConnectorError, SqliteConnector, open_sqlite
 
 _SQL_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -49,22 +49,15 @@ class ExactEntityLinker:
         matches: list[EntityMatch] = []
         for value, entity_type, item in values:
             # 这条模式自己声明了表和列，就只查那一列，不扫候选表上的其它文本列。
-            binding = item if item.get("table") and item.get("column") else None
-            if binding:
-                bound_table = str(binding["table"])
-                if "." not in bound_table:
-                    bound_table = f"{binding.get('system_id', '')}.{bound_table}".strip(".")
+            bound_table = resolve_identifier_table(item) if item.get("table") and item.get("column") else ""
+            if bound_table:
                 tables = [table for table in self.catalog.tables if table.ref == bound_table and table.ref in candidate_refs]
             else:
                 tables = [table for table in self.catalog.tables if table.ref in candidate_refs]
             for table in tables:
                 for column in table.columns:
-                    if binding:
-                        bound_table = str(binding["table"])
-                        if "." not in bound_table:
-                            bound_table = f"{binding.get('system_id', '')}.{bound_table}".strip(".")
-                        if table.ref != bound_table or column.name != str(binding["column"]):
-                            continue
+                    if bound_table and column.name != str(item["column"]):
+                        continue
                     if not (_SQL_IDENTIFIER.fullmatch(table.name) and _SQL_IDENTIFIER.fullmatch(column.name)):
                         continue
                     if column.primary_key or column.data_type.upper() in {"TEXT", "VARCHAR", "CHAR"}:

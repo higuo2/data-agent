@@ -2,16 +2,22 @@
 # model.enabled 为 false 时工具顺序是固定的。为 true 时由模型选下一步工具，并提交语义请求。
 # JOIN 由对象图计划生成器沿认证边产生。禁止 run_sql。
 from __future__ import annotations
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 from ..catalog import Catalog
-from ..plan.planner import PlanningResult, QueryPlanner, build_comparison, question_has_phrase
+from ..plan.planner import (
+    PlanningResult,
+    QueryPlanner,
+    build_comparison,
+    format_expired_caveat,
+    question_has_phrase,
+)
 from ..plan.queryplan import QueryPlan
 from ..plan.semantic import SemanticRequest, forbidden_keys
 from ..plan.slots import SessionState
-from ..retrieve.linking import ExactEntityLinker
-from ..retrieve.retrieval import SemanticRetriever
-from ..retrieve.routing import IntentRouter, Route, merged_data_signals
+from ..retrieve.linking import EntityMatch
+from ..retrieve.retrieval import Candidate
+from ..retrieve.routing import Route
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
 from .tools import ToolRegistry, ToolSpec
 
@@ -85,6 +91,27 @@ class AgentResult:
         }
 
 
+@dataclass
+class _TurnState:
+    """单轮对话的瞬时执行上下文。每轮 run() 重建，不跨请求污染 DataAgent 实例。"""
+
+    session: SessionState = field(default_factory=SessionState)
+    compiled: QueryPlan | None = None
+    compiled_many: list[tuple[str, QueryPlan]] = field(default_factory=list)
+    pair_question: str = ""
+    table_refs: set[str] = field(default_factory=set)
+    discovered_question: str = ""
+    discovered_systems: list[dict[str, Any]] | None = None
+    discovered_candidates: list[Candidate] | None = None
+    located_question: str = ""
+    located_matches: list[EntityMatch] | None = None
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    retries: int = 0
+    unknown_value_retried: bool = False
+    refusal_feedback_used: bool = False
+    mismatch_rejected: set[tuple[str, str]] = field(default_factory=set)
+
+
 class DataAgent:
     """无框架 harness。run() 调一串工具，看观察再决定停、澄清还是执行。"""
 
@@ -98,37 +125,34 @@ class DataAgent:
         self._model_block_reason = None
         if self.model_enabled and model is None:
             self._model, self._model_block_reason = open_model(self.config)
-        routing = self.config.get("routing", {})
-        retrieval = self.config.get("retrieval", {})
-        sqlite_cfg = self.config.get("sqlite", {})
-        # 下面四个是 Phase 1 零件，Agent 不重新实现，只封装成工具。
-        self.router = IntentRouter(
-            routing.get("supported_external_tools", []),
-            routing.get("mutation_verbs", []),
-            routing.get("greetings", []),
-            routing.get("external_tool_signals", {}),
-            merged_data_signals(self.config, catalog.ontology),
-            routing.get("confidence", {}),
-            identifier_patterns=catalog.ontology.get("identifier_patterns", []),
-            deny_phrases=routing.get("deny_phrases", []),
-        )
-        self.retriever = SemanticRetriever(catalog, retrieval)
-        self.linker = ExactEntityLinker(
-            catalog, int(sqlite_cfg["max_identifier_matches"]), config=self.config,
-        )
+        # 复用 QueryPlanner.preflight 里的检索/路由/链接组件，避免重复实例化与重复采样。
         self.planner = QueryPlanner(catalog, self.config)
+        self.router = self.planner.preflight.router
+        self.retriever = self.planner.preflight.retriever
+        self.linker = self.planner.preflight.linker
         self.registry = ToolRegistry()
         self._bind_tools()
-        self._session = SessionState()
-        self._compiled: QueryPlan | None = None  # 最近一次可执行计划；execute_plan 只跑这个
-        self._compiled_many: list[tuple[str, QueryPlan]] = []  # 两个认证指标时各一份
-        self._pair_question = ""
-        self._table_refs: set[str] = set()  # discover_schema 命中的表，给 locate_value 缩小范围
-        self.steps: list[dict[str, Any]] = []  # 本轮轨迹：tool / arguments / observation
-        self.retries = 0
-        self._unknown_value_retried = False  # unknown_value 澄清已喂回模型改错过一次
-        self._refusal_feedback_used = False  # 可恢复拒绝已喂回模型改错过一次
-        self._mismatch_rejected: set[tuple[str, str]] = set()  # 本轮被 system_mismatch 拒过的 (指标, 系统)
+        self._turn = _TurnState()
+
+    @property
+    def _session(self) -> SessionState:
+        return self._turn.session
+
+    @_session.setter
+    def _session(self, value: SessionState) -> None:
+        self._turn.session = value
+
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        return self._turn.steps
+
+    @property
+    def retries(self) -> int:
+        return self._turn.retries
+
+    @retries.setter
+    def retries(self, value: int) -> None:
+        self._turn.retries = value
 
     def _bind_tools(self) -> None:
         # 七个工具对应主管五个问题 + 编译 + 执行。没有 run_sql。
@@ -146,22 +170,15 @@ class DataAgent:
 
     def run(self, question: str, session: SessionState | None = None) -> AgentResult:
         """入口。有未回答的澄清走 _run_resume（例如用户回「买方」）；否则走 _run_new。"""
-        self._session = session if session is not None else SessionState()
-        self._compiled = None
-        self._compiled_many = []
-        self._pair_question = ""
-        self._table_refs = set()
-        self.steps = []
-        self.retries = 0
-        self._unknown_value_retried = False
-        self._refusal_feedback_used = False
-        self._mismatch_rejected = set()
-        if self._session.closed:
+        active_session = session if session is not None else SessionState()
+        self._turn = _TurnState(session=active_session)
+        if active_session.closed:
             return self._finish(question, "closed", "session closed")
         if self._model_block_reason:
             return self._finish(question, "refused", self._model_block_reason)
-        if self._session.pending_clarification:
+        if active_session.pending_clarification:
             return self._run_resume(question)
+        active_session.reset_for_new_question(question)
         if self.model_enabled:
             return self._run_model(question)
         return self._run_new(question)
@@ -190,87 +207,17 @@ class DataAgent:
 
     def _run_model(self, question: str) -> AgentResult:
         """模型每步选一个已注册工具。澄清当轮结束，不能接着执行。"""
-        last_refusal: tuple[str, str] | None = None  # 已喂回模型改错的拒绝；模型仍停步则回吐它
+        last_refusal: tuple[str, str] | None = None
         while len(self.steps) < int(self.acfg["max_steps"]):
-            try:
-                choice = self._model.choose(question, self.steps) if self._model else None
-            except ModelOutputError:
-                if last_refusal is not None:
-                    return self._finish(question, last_refusal[0], last_refusal[1])
-                return self._finish(question, "refused", "model_output_rejected")
-            if choice is None:
-                if last_refusal is not None:
-                    return self._finish(question, last_refusal[0], last_refusal[1])
-                return self._finish(question, "refused", "model_output_rejected")
-            refused = self._reject_tool(question, choice)
-            if refused is not None:
-                return refused
-            if choice.name in {"discover_schema", "search_systems", "locate_value"} and any(
-                step["tool"] == choice.name for step in self.steps
-            ):
-                self.steps.append({
-                    "tool": choice.name,
-                    "arguments": {},
-                    "observation": {"accepted": False, "reason": "already called; submit_semantic_query"},
-                })
+            choice, aborted = self._choose_step(question, last_refusal)
+            if aborted is not None:
+                return aborted
+            prepared = self._prepare_model_step(question, choice)
+            if isinstance(prepared, AgentResult):
+                return prepared
+            if prepared is None:
                 continue
-            if choice.name == "ask_user":
-                # 澄清由 submit 的结果产生。模型自己调用时不查库，也不因缺 answer 结束本轮。
-                self.steps.append({
-                    "tool": "ask_user",
-                    "arguments": {},
-                    "observation": {
-                        "accepted": False,
-                        "reason": "clarification is produced by submit_semantic_query",
-                    },
-                })
-                continue
-            arguments = dict(choice.arguments)
-            # 模型经常只回工具名。question 本轮已经有，缺了就补上，避免 route 直接抛错。
-            if choice.name != "execute_plan" and not str(arguments.get("question") or "").strip():
-                arguments["question"] = question
-            retained_plan = None
-            if choice.name == "submit_semantic_query":
-                retained_plan = (
-                    self._compiled,
-                    list(self._compiled_many),
-                    self._pair_question,
-                    dict(self._session.semantic_request) if self._session.semantic_request else None,
-                )
-                forbidden = forbidden_keys(arguments)
-                if forbidden:
-                    # 禁止键是越权（在写物理路径），终止；不是能改错重交的格式问题。
-                    return self._finish(
-                        str(arguments.get("question") or question),
-                        "refused", f"semantic request cannot include {sorted(forbidden)}",
-                    )
-                try:
-                    prepared = self._prepare_submit(arguments)
-                except ValueError as exc:
-                    # 字段形状不合法（如 top_n 不是正整数）：这次提交不成立，但记下原因
-                    # 让模型改错重交，不终止整轮。循环有界于 max_steps，不查库。
-                    self.steps.append({
-                        "tool": "submit_semantic_query",
-                        "arguments": arguments,
-                        "observation": {"accepted": False, "reason": str(exc)},
-                    })
-                    continue
-                if isinstance(prepared, AgentResult):
-                    return prepared
-                arguments = prepared
-            if choice.name == "execute_plan":
-                arguments = {}
-                if self._compiled is None and not self._compiled_many:
-                    # 没有编译过的计划：不查库，让模型先提交语义请求。
-                    self.steps.append({
-                        "tool": "execute_plan",
-                        "arguments": {},
-                        "observation": {
-                            "accepted": False,
-                            "reason": "no compiled plan; call submit_semantic_query first",
-                        },
-                    })
-                    continue
+            arguments, retained_plan = prepared
             try:
                 observed = self._step(choice.name, arguments)
             except ValueError as exc:
@@ -281,45 +228,118 @@ class DataAgent:
                 intent = str(observed.get("intent") or "")
                 if intent not in self.acfg["data_intents"]:
                     return self._finish(question, intent, str(observed.get("reason") or intent))
-            if choice.name == "execute_plan":
+            elif choice.name == "execute_plan":
                 return self._after_execute(question, observed, {"plan": observed})
-            if choice.name == "submit_semantic_query":
-                decision = str(observed.get("decision") or "refused")
-                reason = str(observed.get("reason") or decision)
-                if decision == "clarify":
-                    if self._retry_model_clarification():
-                        # 模型自造的取值被维域拒绝：澄清先喂回模型改错一次，再面向用户。
-                        continue
-                    if self._step("ask_user", {"answer": ""}) is None:
-                        return self._budget(question)
-                    return self._finish(question, "clarify", reason)
-                if decision != "execute" or not observed.get("executable"):
-                    if _all_reasons(reason, "system_mismatch"):
-                        # 重试只改语义请求里的系统选择（AGENTS.md 明文允许）。
-                        # 清掉错选的 system_id 让模型重交；记下被拒的 (指标, 系统)，
-                        # 模型原样重交同一组合时由 _prepare_submit 剥离后放行。
-                        self._record_mismatch(reason)
-                        self._clear_request_fields("system_id")
-                        continue
-                    kept_plan, kept_many, kept_pair, kept_request = retained_plan or (None, [], "", None)
-                    if (kept_plan is not None or kept_many) and any(
-                        _all_reasons(reason, item) for item in self.acfg["retain_plan_reasons"]
-                    ):
-                        # 后一次提交不成立（如自造指标 id）时，留下已经编译好的计划。
-                        # fanout_risk 不在 retain_plan_reasons 里，不会被带回再执行。
-                        self._compiled = kept_plan
-                        self._compiled_many = kept_many
-                        self._pair_question = kept_pair
-                        if kept_request is not None:
-                            self._session.semantic_request = kept_request
-                        continue
-                    if self._refusal_feedback_once(reason):
-                        # 可恢复拒绝（配置逐个列举）喂回模型改错一次：拒绝观察已在
-                        # steps 里，模型可补取值/换字段重交；第二次同拒绝即终止。
-                        last_refusal = (decision, reason)
-                        continue
-                    return self._finish(question, decision, reason)
+            elif choice.name == "submit_semantic_query":
+                outcome = self._handle_submit_outcome(question, observed, retained_plan)
+                if isinstance(outcome, AgentResult):
+                    return outcome
+                if outcome is not None:
+                    last_refusal = outcome
         return self._budget(question)
+
+    def _choose_step(
+        self,
+        question: str,
+        last_refusal: tuple[str, str] | None,
+    ) -> tuple[ToolChoice | None, AgentResult | None]:
+        try:
+            choice = self._model.choose(question, self.steps) if self._model else None
+        except ModelOutputError:
+            choice = None
+        if choice is None:
+            if last_refusal is not None:
+                return None, self._finish(question, last_refusal[0], last_refusal[1])
+            return None, self._finish(question, "refused", "model_output_rejected")
+        return choice, None
+
+    def _record_not_accepted(self, tool: str, arguments: dict[str, Any], reason: str) -> None:
+        self.steps.append({
+            "tool": tool,
+            "arguments": arguments,
+            "observation": {"accepted": False, "reason": reason},
+        })
+
+    def _prepare_model_step(
+        self,
+        question: str,
+        choice: ToolChoice,
+    ) -> tuple[dict[str, Any], tuple[Any, ...] | None] | AgentResult | None:
+        refused = self._reject_tool(question, choice)
+        if refused is not None:
+            return refused
+        if choice.name in {"discover_schema", "search_systems", "locate_value"} and any(
+            step["tool"] == choice.name for step in self.steps
+        ):
+            self._record_not_accepted(choice.name, {}, "already called; submit_semantic_query")
+            return None
+        if choice.name == "ask_user":
+            self._record_not_accepted("ask_user", {}, "clarification is produced by submit_semantic_query")
+            return None
+        arguments = dict(choice.arguments)
+        if choice.name != "execute_plan" and not str(arguments.get("question") or "").strip():
+            arguments["question"] = question
+        if choice.name == "submit_semantic_query":
+            retained_plan = (
+                self._turn.compiled,
+                list(self._turn.compiled_many),
+                self._turn.pair_question,
+                dict(self._session.semantic_request) if self._session.semantic_request else None,
+            )
+            forbidden = forbidden_keys(arguments)
+            if forbidden:
+                return self._finish(
+                    str(arguments.get("question") or question),
+                    "refused", f"semantic request cannot include {sorted(forbidden)}",
+                )
+            try:
+                prepared = self._prepare_submit(arguments)
+            except ValueError as exc:
+                self._record_not_accepted("submit_semantic_query", arguments, str(exc))
+                return None
+            if isinstance(prepared, AgentResult):
+                return prepared
+            return prepared, retained_plan
+        if choice.name == "execute_plan":
+            if self._turn.compiled is None and not self._turn.compiled_many:
+                self._record_not_accepted("execute_plan", {}, "no compiled plan; call submit_semantic_query first")
+                return None
+            return {}, None
+        return arguments, None
+
+    def _handle_submit_outcome(
+        self,
+        question: str,
+        observed: dict[str, Any],
+        retained_plan: tuple[Any, ...] | None,
+    ) -> AgentResult | tuple[str, str] | None:
+        decision = str(observed.get("decision") or "refused")
+        reason = str(observed.get("reason") or decision)
+        if decision == "clarify":
+            if self._retry_model_clarification():
+                return None
+            if self._step("ask_user", {"answer": ""}) is None:
+                return self._budget(question)
+            return self._finish(question, "clarify", reason)
+        if decision == "execute" and observed.get("executable"):
+            return None
+        if _all_reasons(reason, "system_mismatch"):
+            self._record_mismatch(reason)
+            self._clear_request_fields("system_id")
+            return None
+        kept_plan, kept_many, kept_pair, kept_request = retained_plan or (None, [], "", None)
+        if (kept_plan is not None or kept_many) and any(
+            _all_reasons(reason, item) for item in self.acfg["retain_plan_reasons"]
+        ):
+            self._turn.compiled = kept_plan
+            self._turn.compiled_many = kept_many
+            self._turn.pair_question = kept_pair
+            if kept_request is not None:
+                self._session.semantic_request = kept_request
+            return None
+        if self._refusal_feedback_once(reason):
+            return (decision, reason)
+        return self._finish(question, decision, reason)
 
     def _reject_tool(self, question: str, choice: ToolChoice) -> AgentResult | None:
         if choice.name == "run_sql" or choice.name not in self.registry.names():
@@ -362,23 +382,23 @@ class DataAgent:
         if not metrics:
             metrics = [str(stored.get("metric_id") or "")]
         for metric_id in metrics:
-            self._mismatch_rejected.add((metric_id, system_id))
+            self._turn.mismatch_rejected.add((metric_id, system_id))
 
     def _refusal_feedback_once(self, reason: str) -> bool:
         """可恢复拒绝喂回模型一次（有界：每轮一次，观察已在 steps 里）。
         集合来自 config.agent.refusal_feedback_reasons，逐个显式列举；
         fanout_risk 由配置校验挡在门外，越权键/角色歧义走别的分支，永不可恢复。"""
-        if self._refusal_feedback_used:
+        if self._turn.refusal_feedback_used:
             return False
         if not any(_all_reasons(reason, item) for item in self.acfg["refusal_feedback_reasons"]):
             return False
-        self._refusal_feedback_used = True
+        self._turn.refusal_feedback_used = True
         return True
 
     def _retry_model_clarification(self) -> bool:
         """unknown_value 澄清且取值是模型自己提交的：清掉取值字段，给一次改错重交。
         问句里词法抽出的取值（如华南）模型改不掉，第二次澄清即面向用户。"""
-        if self._unknown_value_retried:
+        if self._turn.unknown_value_retried:
             return False
         pending = self._session.pending_clarification or {}
         if str(pending.get("kind") or "") != "unknown_value":
@@ -389,7 +409,7 @@ class DataAgent:
         self._clear_request_fields("in_values", "entity_values")
         # 这次澄清是给模型看的，不挂起；否则模型重交会被当成用户在回答澄清。
         self._session.pending_clarification = None
-        self._unknown_value_retried = True
+        self._turn.unknown_value_retried = True
         return True
 
     def _prepare_submit(self, arguments: dict[str, Any]) -> dict[str, Any] | AgentResult:
@@ -401,7 +421,7 @@ class DataAgent:
         if stored:
             incoming = SemanticRequest.from_json(stored).overlay(incoming)
         pair = (str(incoming.metric_id or ""), str(incoming.system_id or ""))
-        if pair[1] and pair in self._mismatch_rejected:
+        if pair[1] and pair in self._turn.mismatch_rejected:
             # 同一 (指标, 系统) 已被 system_mismatch 拒过还原样重交：进 planner 前
             # 剥离冗余 system_id，各指标按语义目录声明的归属系统各自路由，
             # planner 与 validator 的校验链不变（错配仍会拒，安全语义不松）。
@@ -446,14 +466,8 @@ class DataAgent:
         if "fanout_risk" in issues:
             return self._finish(question, "refused", "fanout_risk")
         if "mapping_expired" in issues:
-            # 与 planner 直跑同一口径：映射过期带告诫答出历史归属，不裸拒绝。
-            template = str((self.config.get("planner") or {}).get("expired_mapping_caveat") or "").strip()
-            expired = executed.get("expired") or {}
-            reason = template.format(
-                canonical=str(expired.get("canonical") or ""),
-                valid_to=str(expired.get("valid_to") or ""),
-            ) if template else "mapping_expired"
-            return self._finish(question, "answer_with_caveat", reason)
+            decision, reason = format_expired_caveat(self.config, executed.get("expired"))
+            return self._finish(question, decision, reason)
         # 查到 0 行：按 max_retries 再用同一问句编译+执行一次，不改 JOIN。
         empty = bool(executed.get("ok")) and int(executed.get("row_count") or 0) == 0
         if empty and self.retries < int(self.acfg["max_retries"]):
@@ -513,10 +527,10 @@ class DataAgent:
             if step["tool"] == "execute_plan" and "ok" in step["observation"]:
                 execution = step["observation"]
                 break
-        plan = self._compiled.to_json() if self._compiled is not None else None
+        plan = self._turn.compiled.to_json() if self._turn.compiled is not None else None
         return AgentResult(
             question, decision, reason, list(self.steps),
-            self._session, plan, execution, self.retries,
+            self._turn.session.snapshot(), plan, execution, self.retries,
         )
 
     # --- 工具实现：每项对应 registry 里的一个名字 ---
@@ -547,8 +561,11 @@ class DataAgent:
         ranked = self.retriever.rank_systems(question, top_systems)
         allowed = {str(item["system_id"]) for item in ranked}
         tables = self.retriever.search(question, int(self.config["retrieval"]["top_tables"]), allowed)
-        self._table_refs = {item.ref for item in tables}
-        refs = self._table_refs
+        self._turn.discovered_question = question
+        self._turn.discovered_systems = ranked
+        self._turn.discovered_candidates = tables
+        self._turn.table_refs = {item.ref for item in tables}
+        refs = self._turn.table_refs
         metrics = []
         for metric in self.catalog.ontology.get("metrics", []):
             if str(metric.get("status") or "").casefold() == "candidate":
@@ -579,8 +596,12 @@ class DataAgent:
 
     def _tool_locate_value(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """SK-0001 这类编号：只在声明过的表/列上参数绑定精确查找。"""
-        refs = self._table_refs or {table.ref for table in self.catalog.tables}
-        matches = self.linker.link(str(arguments["question"]), refs)
+        question = str(arguments["question"])
+        refs = self._turn.table_refs or {table.ref for table in self.catalog.tables}
+        matches = self.linker.link(question, refs)
+        if self._turn.discovered_question == question and self._turn.table_refs:
+            self._turn.located_question = question
+            self._turn.located_matches = matches
         return {
             "matches": [
                 {"value": m.value, "table": m.table, "column": m.column, "rows": m.rows, "entity_type": m.entity_type}
@@ -607,28 +628,34 @@ class DataAgent:
             request = SemanticRequest.from_json(raw_request)
         elif self._session.semantic_request:
             request = SemanticRequest.from_json(self._session.semantic_request)
+        question = str(arguments["question"])
+        use_discovered = self._turn.discovered_question == question
+        use_located = use_discovered and self._turn.located_question == question
         result: PlanningResult = self.planner.plan(
-            str(arguments["question"]),
+            question,
             execute=False,
             session=self._session,
             request=request,
+            cached_systems=self._turn.discovered_systems if use_discovered else None,
+            cached_candidates=self._turn.discovered_candidates if use_discovered else None,
+            cached_matches=self._turn.located_matches if use_located else None,
         )
         self._session = result.session or self._session
         if request is not None and self._session.semantic_request is None:
             self._session.semantic_request = request.to_json()
         self._polish_guidance()
-        self._compiled = None
-        self._compiled_many = []
-        self._pair_question = ""
+        self._turn.compiled = None
+        self._turn.compiled_many = []
+        self._turn.pair_question = ""
         if result.decision == "execute" and result.parts:
-            self._compiled_many = [
+            self._turn.compiled_many = [
                 (str(part.get("metric_id") or ""), part["plan"])
                 for part in result.parts
                 if part.get("plan") is not None
             ]
-            self._pair_question = str(arguments.get("question") or "")
+            self._turn.pair_question = str(arguments.get("question") or "")
         elif result.decision == "execute" and result.plan is not None:
-            self._compiled = result.plan
+            self._turn.compiled = result.plan
         validation = None
         if result.validation is not None:
             validation = {
@@ -661,12 +688,12 @@ class DataAgent:
         pending["options"] = options
 
     def _tool_execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """只执行 _compiled。没有计划就失败，不会自己拼 SQL。"""
-        if self._compiled_many:
+        """只执行 _turn.compiled。没有计划就失败，不会自己拼 SQL。"""
+        if self._turn.compiled_many:
             ran = []
             ok = True
             issues: list[str] = []
-            for metric_id, plan in self._compiled_many:
+            for metric_id, plan in self._turn.compiled_many:
                 raw = self.planner.executor.execute(plan)
                 part_ok = bool(raw.get("ok"))
                 ok = ok and part_ok
@@ -684,15 +711,15 @@ class DataAgent:
             return {
                 "ok": ok,
                 "parts": ran,
-                "comparison": build_comparison(self._pair_question, self.config, ran) if ok else None,
+                "comparison": build_comparison(self._turn.pair_question, self.config, ran) if ok else None,
                 "rows": [],
                 "columns": [],
                 "row_count": sum(int(item["row_count"]) for item in ran),
                 "issues": issues,
             }
-        if self._compiled is None:
+        if self._turn.compiled is None:
             return {"ok": False, "issues": ["no_compiled_plan"], "rows": [], "row_count": 0}
-        raw = self.planner.executor.execute(self._compiled)
+        raw = self.planner.executor.execute(self._turn.compiled)
         if "row_count" not in raw:
             raw = dict(raw)
             raw["row_count"] = len(raw.get("rows") or [])
