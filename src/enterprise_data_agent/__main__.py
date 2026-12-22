@@ -79,7 +79,11 @@ def format_brief(result) -> dict:
         brief["clarification"] = pending
     executions = payload.get("executions") or []
     if len(executions) > 1:
-        brief["executions"] = [_brief_execution(item) for item in executions if isinstance(item, dict)]
+        brief["executions"] = [
+            _brief_execution(item.get("execution") if isinstance(item.get("execution"), dict) else item)
+            for item in executions
+            if isinstance(item, dict)
+        ]
     elif isinstance(payload.get("execution"), dict):
         brief["execution"] = _brief_execution(payload["execution"])
     return brief

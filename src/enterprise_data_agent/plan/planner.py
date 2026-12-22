@@ -32,12 +32,14 @@ from .slots import (
     _slot_config,
     _term_evidence_score,
     _time_bucket_grain,
+    apply_session_slots,
     clarification_kind_key,
     dimension_evidence_score,
     extract_slots,
     is_abandon,
     is_explicit_group_by,
     merge_clarification_answer,
+    record_clarification_choice,
 )
 
 
@@ -137,10 +139,7 @@ class QueryPlanner:
                 str((session.pending_clarification or {}).get("question") or "clarification required"),
                 plan, validation, False, None, session,
             )
-        session.resolved_choices[clarification_kind_key(session.pending_clarification or {})] = chosen
-        session.answers.append(answer)
-        session.pending_clarification = None
-        session.partial_plan = None
+        record_clarification_choice(session, chosen, answer)
         return None
 
     def _plan_question(
@@ -386,16 +385,8 @@ class QueryPlanner:
         )
 
     def _apply_session_slots(self, slots: SemanticRequest, session: SessionState) -> SemanticRequest:
-        """把澄清选定的指标/维角色写回请求。"""
-        metric_ids = list(slots.metric_ids)
-        dimension_ids = list(slots.dimension_ids)
-        chosen_metric = session.resolved_choices.get("metric")
-        if chosen_metric:
-            metric_ids = [chosen_metric]
-        chosen_dim = session.resolved_choices.get("dimension_role")
-        if chosen_dim and chosen_dim not in dimension_ids:
-            dimension_ids.append(chosen_dim)
-        return replace(slots, metric_ids=tuple(metric_ids), dimension_ids=tuple(dimension_ids))
+        """把澄清选定的指标/维角色与对应被澄清值写回请求。"""
+        return apply_session_slots(slots, session)
 
     def _clarification_satisfied(
         self,
@@ -611,13 +602,19 @@ class QueryPlanner:
                     metric_ids = ()
                     dropped = request.metric_id
 
-        # 维度零证据闸：保留 currency、未知维（交 validator 报 unknown_field）、时间/快照维、
-        # 带显式 in_values 时的单维（交 unknown_value 校验）、以及在问句中有证据的维。
+        lex_grain, conflict = _time_bucket_grain(question.casefold(), self.config)
+
+        # 维度零证据闸：保留 currency、未知维（交 validator 报 unknown_field）、快照维、
+        # 带显式 in_values 时的单维（交 unknown_value 校验）、以及在问句中有证据的维；
+        # time_role 维仅当问句存在时间分桶词或维度自身证据时保留，避免总计问句被误拆按月。
         kept_dims: list[str] = []
         keep_for_in_values = bool(request.in_values) and len(request.dimension_ids) == 1
         for dim_id in request.dimension_ids:
             dim = self.dimensions_by_id.get(dim_id)
-            if dim_id.casefold() in {"currency", "currency_code"} or dim is None or dim.get("time_role") or dim.get("snapshot_role") or keep_for_in_values:
+            if dim_id.casefold() in {"currency", "currency_code"} or dim is None or dim.get("snapshot_role") or keep_for_in_values:
+                kept_dims.append(dim_id)
+                continue
+            if dim.get("time_role") and (lex_grain is not None or conflict):
                 kept_dims.append(dim_id)
                 continue
             if dimension_evidence_score(
@@ -635,7 +632,6 @@ class QueryPlanner:
         # 优先尊重模型明确给出的 time_bucket_grain；未提供时回退词法粒度。
         grain = request.time_bucket_grain
         if grain is None:
-            lex_grain, conflict = _time_bucket_grain(question.casefold(), self.config)
             grain = None if conflict else lex_grain
 
         # 词法抽取的取值仅作「防静默窄化见证」校验用，不直接合并注入模型请求；

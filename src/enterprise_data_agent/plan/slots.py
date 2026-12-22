@@ -21,6 +21,7 @@ class SessionState:
     answers: list[str] = field(default_factory=list)
     pending_clarification: dict[str, Any] | None = None
     resolved_choices: dict[str, str] = field(default_factory=dict)
+    resolved_choice_values: dict[str, str] = field(default_factory=dict)
     partial_plan: dict[str, Any] | None = None
     closed: bool = False
     semantic_request: dict[str, Any] | None = None
@@ -33,6 +34,7 @@ class SessionState:
         self.original_question = question
         self.answers = []
         self.resolved_choices = {}
+        self.resolved_choice_values = {}
         self.partial_plan = None
         self.semantic_request = None
 
@@ -40,7 +42,7 @@ class SessionState:
         return copy.deepcopy(self)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "original_question": self.original_question,
             "answers": list(self.answers),
             "pending_clarification": dict(self.pending_clarification) if self.pending_clarification else None,
@@ -49,6 +51,46 @@ class SessionState:
             "closed": self.closed,
             "semantic_request": dict(self.semantic_request) if self.semantic_request else None,
         }
+        if self.resolved_choice_values:
+            payload["resolved_choice_values"] = dict(self.resolved_choice_values)
+        return payload
+
+
+def record_clarification_choice(session: SessionState, chosen: str, answer: str) -> None:
+    """记录澄清选定的指标/维角色；若澄清本身绑定了具体值（如城市「上海」），一并保留供恢复过滤。"""
+    pending = session.pending_clarification or {}
+    kind = clarification_kind_key(pending)
+    session.resolved_choices[kind] = chosen
+    val = str(pending.get("value") or "").strip()
+    if val:
+        session.resolved_choice_values[kind] = val
+    session.answers.append(answer)
+    session.pending_clarification = None
+    session.partial_plan = None
+
+
+def apply_session_slots(slots: SemanticRequest, session: SessionState) -> SemanticRequest:
+    """把澄清选定的指标/维角色与对应被澄清值写回请求，避免角色澄清后丢失原值过滤。"""
+    from dataclasses import replace
+
+    metric_ids = list(slots.metric_ids)
+    dimension_ids = list(slots.dimension_ids)
+    in_values = list(slots.in_values)
+    chosen_metric = session.resolved_choices.get("metric")
+    if chosen_metric:
+        metric_ids = [chosen_metric]
+    chosen_dim = session.resolved_choices.get("dimension_role")
+    if chosen_dim and chosen_dim not in dimension_ids:
+        dimension_ids.append(chosen_dim)
+    clarified_val = str(session.resolved_choice_values.get("dimension_role") or "").strip()
+    if chosen_dim and clarified_val and clarified_val not in in_values:
+        in_values.append(clarified_val)
+    return replace(
+        slots,
+        metric_ids=tuple(metric_ids),
+        dimension_ids=tuple(dimension_ids),
+        in_values=tuple(in_values),
+    )
 
 
 def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any]) -> SemanticRequest:

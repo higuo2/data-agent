@@ -278,12 +278,6 @@ class QueryPlanValidator:
             if name not in names:
                 issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, "projection",
                                         f"unknown column {name!r}"))
-        validity = plan.validity or {}
-        for key in ("valid_from", "valid_to", "canonical"):
-            column = str(validity.get(key) or "")
-            if column and column not in names:
-                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"validity.{key}",
-                                        f"unknown column {column!r}"))
 
     def _validate_detail(self, plan: QueryPlan, issues: list[PlanIssue]):
         """master_detail: the detail side must be a row_sample sub-plan pinned by equality
@@ -345,6 +339,12 @@ class QueryPlanValidator:
                 continue
             if str(candidate.get("to") or "").rpartition(".")[0] == detail_ref:
                 return candidate
+        for entity in self.ontology.get("canonical_entities", []):
+            canon_key = str(entity.get("canonical_key") or "")
+            map_table = str(entity.get("mapping_table") or "")
+            map_canon = str((entity.get("mapping_columns") or {}).get("canonical_key") or "")
+            if canon_key.rpartition(".")[0] == master_ref and map_table == detail_ref and map_canon:
+                return {"from": canon_key, "to": f"{map_table}.{map_canon}"}
         return None
 
     def _validate_fact(self, plan: QueryPlan, issues: list[PlanIssue]):
@@ -353,6 +353,12 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_UNKNOWN_MODEL, "fact.model_id",
                                     f"unknown fact model {plan.fact.get('model_id')}"))
             return
+        if plan.validity:
+            fnames = {col.name for col in fact.columns}
+            for key in ("valid_from", "valid_to", "canonical"):
+                col_name = str(plan.validity.get(key) or "")
+                if col_name and col_name not in fnames:
+                    issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"validity.{key}", f"unknown column {col_name!r}"))
         grain = str(plan.fact.get("grain") or "")
         if grain and not _grain_compatible(grain, fact.grain):
             issues.append(PlanIssue(ISSUE_GRAIN_MISMATCH, "fact.grain",

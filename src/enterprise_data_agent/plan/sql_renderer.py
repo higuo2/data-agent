@@ -183,6 +183,7 @@ class SqlRenderer:
         columns = ", ".join(f"f.{_quote(column.name)}" for column in fact.columns)
         params: list[Any] = []
         where = self._build_where(list(plan.filters), plan, catalog, params)
+        where.extend(self._validity_clauses(plan, params))
         sql = f"SELECT {columns} FROM {_quote(fact.name)} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
@@ -203,15 +204,7 @@ class SqlRenderer:
         fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
         where = self._build_where(plan.filters, plan, catalog, params)
         where.extend(self._time_clauses(plan, catalog, params))
-        validity = plan.validity or {}
-        valid_from = str(validity.get("valid_from") or "")
-        valid_to = str(validity.get("valid_to") or "")
-        as_of = str(validity.get("as_of") or "")
-        if valid_from and valid_to and as_of:
-            where.append(f"f.{_quote(valid_from)} <= ?")
-            params.append(as_of)
-            where.append(f"(f.{_quote(valid_to)} IS NULL OR f.{_quote(valid_to)} >= ?)")
-            params.append(as_of)
+        where.extend(self._validity_clauses(plan, params))
         if plan.projection:
             selected = ", ".join(f"f.{_quote(name)}" for name in plan.projection)
         else:
@@ -221,6 +214,18 @@ class SqlRenderer:
             sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
+
+    @staticmethod
+    def _validity_clauses(plan: QueryPlan, params: list[Any]) -> list[str]:
+        validity = plan.validity or {}
+        valid_from = str(validity.get("valid_from") or "")
+        valid_to = str(validity.get("valid_to") or "")
+        as_of = str(validity.get("as_of") or "")
+        if not (valid_from and valid_to and as_of):
+            return []
+        params.append(as_of)
+        params.append(as_of)
+        return [f"f.{_quote(valid_from)} <= ?", f"(f.{_quote(valid_to)} IS NULL OR f.{_quote(valid_to)} >= ?)"]
 
     # -- filters -----------------------------------------------------------
 

@@ -303,7 +303,10 @@ def build_actionable_feedback(
         grains = list((config.get("query_plan") or {}).get("time_bucket_grains") or [])
         return {
             "allowed_time_bucket_grains": grains,
-            "hint": "Use an allowed time_bucket_grain or valid relative/ISO time_phrases; omit time_bucket_grain for point lookups.",
+            "hint": (
+                "If the question has no time filter or time grouping, omit BOTH time_phrases and time_bucket_grain. "
+                "Otherwise use an allowed time_bucket_grain or valid relative/ISO time_phrases."
+            ),
         }
     if reason == "currency_policy_required":
         return {
@@ -315,14 +318,38 @@ def build_actionable_feedback(
     return {"hint": f"Request refused ({reason}); adjust SemanticRequest fields based on discover_schema."}
 
 
+def _has_multiple_currencies(columns: list[str], rows: list[Any]) -> bool:
+    if "currency" not in columns:
+        return False
+    idx = columns.index("currency")
+    seen = {str(row[idx]).strip() for row in rows if len(row) > idx and str(row[idx] or "").strip()}
+    return len(seen) > 1
+
+
 def annotate_execution_semantics(
     observation: dict[str, Any],
     plan_json: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """为 execute_plan 返回结果补充可读的语义列映射（metric_0 -> metric_id, dim_0 -> dimension_id），
-    方便多步分析与 final_answer 准确解读每列含义，不改变原始 rows/columns 契约。"""
-    if not isinstance(plan_json, dict) or not observation.get("ok"):
+    """为 execute_plan 返回结果补充可读的语义列映射与多币种禁加警告，不改变原始 rows/columns 契约。"""
+    if not observation.get("ok"):
         return observation
+    out = dict(observation)
+    multi_ccy = False
+    if isinstance(observation.get("parts"), list):
+        for part in observation["parts"]:
+            if isinstance(part, dict) and _has_multiple_currencies(
+                list(part.get("columns") or []), list(part.get("rows") or []),
+            ):
+                multi_ccy = True
+                break
+    elif _has_multiple_currencies(list(observation.get("columns") or []), list(observation.get("rows") or [])):
+        multi_ccy = True
+    if multi_ccy:
+        out["currency_warning"] = (
+            "Multiple currencies present; report each currency separately and NEVER sum across currencies without FX conversion."
+        )
+    if not isinstance(plan_json, dict):
+        return out
     col_map: dict[str, str] = {}
     for i, metric in enumerate(plan_json.get("metrics") or []):
         mid = str(metric.get("metric_id") or "").strip()
@@ -341,7 +368,6 @@ def annotate_execution_semantics(
         col_map["currency"] = "currency"
     if "time_bucket" in cols:
         col_map["time_bucket"] = str((plan_json.get("time_bucket") or {}).get("grain") or "time_bucket")
-    out = dict(observation)
     if col_map:
         out["semantic_columns"] = col_map
     if plan_json.get("query_mode"):
@@ -399,6 +425,12 @@ def compact_steps_for_model(steps: list[dict[str, Any]]) -> list[dict[str, Any]]
                     "Plan is ready; call execute_plan next unless another metric must be submitted first."
                 )
             compacted.append({"tool": tool, "arguments": step.get("arguments"), "observation": slim_obs})
+        elif tool == "execute_plan" and isinstance(obs, dict) and obs.get("truncated"):
+            noted = dict(obs)
+            noted["truncation_note"] = (
+                "Rows are truncated to max_result_rows; row_count is the number of groups/rows, NOT the sum of metrics."
+            )
+            compacted.append({"tool": tool, "arguments": step.get("arguments"), "observation": noted})
         else:
             compacted.append(step)
     return compacted

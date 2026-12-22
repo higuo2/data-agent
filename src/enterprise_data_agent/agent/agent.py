@@ -764,7 +764,7 @@ class DataAgent:
                     "sql": raw.get("sql"),
                     "issues": list(raw.get("issues") or []),
                 })
-            return {
+            return annotate_execution_semantics({
                 "ok": ok,
                 "parts": ran,
                 "comparison": build_comparison(self._turn.pair_question, self.config, ran) if ok else None,
@@ -772,7 +772,7 @@ class DataAgent:
                 "columns": [],
                 "row_count": sum(int(item["row_count"]) for item in ran),
                 "issues": issues,
-            }
+            }, None)
         if self._turn.compiled is None:
             return {"ok": False, "issues": ["no_compiled_plan"], "rows": [], "row_count": 0}
         raw = self.planner.executor.execute(self._turn.compiled)

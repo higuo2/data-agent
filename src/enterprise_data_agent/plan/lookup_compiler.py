@@ -519,7 +519,7 @@ class LookupPlanCompiler:
             if any(term_in_question(text, alias.casefold()) for alias in aliases):
                 matches.append(rel)
         if not matches:
-            return None, None
+            return self._canonical_mapping_detail(question, fact, entity, active_request=active_request)
         if len(matches) > 1:
             return None, "unresolved_ambiguity"
         rel = matches[0]
@@ -534,6 +534,40 @@ class LookupPlanCompiler:
         return self._build_row_sample_plan(
             detail_fact, [{"field_id": to_field, "op": "eq", "value": entity["value"]}],
         ), None
+
+    def _canonical_mapping_detail(
+        self,
+        question: str,
+        fact: Table,
+        entity: dict[str, Any],
+        *,
+        active_request: SemanticRequest | None = None,
+    ) -> tuple[QueryPlan | None, str | None]:
+        """当点查命中规范主实体主键且问句询问源系统映射/编码时，附加有效映射表 row_sample 子计划。"""
+        if not question_has_phrase(question, self.config, "mapping_lookup_phrases"):
+            return None, None
+        canonical = self._agg._canonical_entity(fact.ref)
+        if canonical is None:
+            return None, None
+        from_field = f"{fact.ref}.{entity['column']}"
+        if str(canonical.get("canonical_key") or "") != from_field:
+            return None, None
+        map_ref = str(canonical.get("mapping_table") or "")
+        canon_col = str((canonical.get("mapping_columns") or {}).get("canonical_key") or "")
+        detail_fact = self.tables.get(map_ref)
+        if not map_ref or not canon_col or detail_fact is None:
+            return None, None
+        mismatch = self._system_mismatch(map_ref, active_request)
+        if mismatch:
+            return None, mismatch
+        detail_plan = self._build_row_sample_plan(
+            detail_fact, [{"field_id": f"{map_ref}.{canon_col}", "op": "eq", "value": entity["value"]}],
+        )
+        if canonical.get("validity_required"):
+            validity, _ = self._mapping_validity_and_label(canonical, detail_fact, [])
+            if validity is not None:
+                detail_plan = replace(detail_plan, validity=validity)
+        return detail_plan, None
 
     def _should_route_metric_to_master_detail(
         self,

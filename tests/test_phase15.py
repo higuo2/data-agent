@@ -1443,3 +1443,60 @@ def test_interactive_repl_supports_clarification_resume_and_resume_context(catal
     assert seen[0][0]["tool"] == "clarification_context"
     assert seen[0][0]["observation"]["original_question"] == "上海的已签合同金额是多少？"
     assert all(step["tool"] != "clarification_context" for step in resumed.steps)
+    # 角色澄清恢复后必须继续按被澄清的值「上海」过滤，不得把深圳/香港也查出来。
+    dim_idx = resumed.execution["columns"].index("dim_0")
+    assert resumed.execution["rows"]
+    assert all(row[dim_idx] == "上海" for row in resumed.execution["rows"])
+
+
+def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(catalog, config):
+    from enterprise_data_agent.__main__ import format_brief
+    from enterprise_data_agent.agent.discovery import compact_steps_for_model
+
+    # 1) 多币种结果自动附带 currency_warning，禁止大模型跨币种相加；截断结果附带 truncation_note。
+    res_ccy = DataAgent(catalog, config).run("按币种看，我们目前已经签署的合同金额分别是多少？")
+    assert "NEVER sum across currencies" in res_ccy.execution.get("currency_warning", "")
+    compacted = compact_steps_for_model([{
+        "tool": "execute_plan",
+        "arguments": {},
+        "observation": {"ok": True, "truncated": True, "row_count": 26, "rows": []},
+    }])
+    assert "NOT the sum of metrics" in compacted[0]["observation"].get("truncation_note", "")
+
+    # 2) 时间分桶零证据闸：总计问句被模型误传 invoice_month 时自动剥离，避免按月拆行。
+    q_inv = "我们一共开出了多少张发票？"
+    res_inv = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q_inv,
+            "metric_id": "finance_invoices_count",
+            "dimension_ids": ["invoice_month"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_inv)
+    assert res_inv.decision == "execute"
+    assert res_inv.plan["time_bucket"] is None
+    assert res_inv.execution["row_count"] == 1
+    assert res_inv.execution["rows"][0][0] > 26
+
+    # 3) 规范客户主实体正向查询有效源系统映射（master_detail + validity），排除过期映射。
+    q_map = "规范客户编号 C001 对应的各个源系统有效客户编码有哪些？"
+    res_map = DataAgent(catalog, config).run(q_map)
+    assert res_map.decision == "execute"
+    assert res_map.plan["query_mode"] == "master_detail"
+    detail = res_map.execution.get("detail") or {}
+    assert detail.get("row_count", 0) >= 2
+    flat_detail = [str(cell) for row in detail.get("rows", []) for cell in row]
+    assert "PTY-001" in flat_detail and "FIN-001" in flat_detail
+    assert "PTY-001-OLD" not in flat_detail
+
+    # 4) 多步执行时 format_brief 正确解包 executions 里的每步 execution 字段（不再全为 null）。
+    multi = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "已签合同金额是多少？", "metric_id": "signed_contract_amount"}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {"question": "我们一共开出了多少张发票？", "metric_id": "finance_invoices_count"}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "已完成两步查询。"}),
+    ])).run("已签合同金额和发票张数分别是多少？")
+    brief = format_brief(multi)
+    assert len(brief["executions"]) == 2
+    assert all(ex["ok"] is True and ex["row_count"] >= 1 for ex in brief["executions"])
