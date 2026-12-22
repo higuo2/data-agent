@@ -208,6 +208,10 @@ class HttpModel:
                 if wait is None:
                     wait = base_delay * (2 ** attempt) + random.uniform(0.0, 0.5 * base_delay)
                 time.sleep(wait)
+            except (TimeoutError, urllib.error.URLError):
+                if attempt >= max_retries:
+                    raise
+                time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.5 * base_delay))
         content = str(raw["choices"][0]["message"]["content"]).strip()
         fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.S | re.I)
         if fenced:

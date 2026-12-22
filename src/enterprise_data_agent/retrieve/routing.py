@@ -36,7 +36,8 @@ def merged_data_signals(config: dict, ontology: dict | None = None) -> list[str]
 
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
-    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None):
+    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None, char_fold: dict[str, str] | None = None):
+        self._fold_table = str.maketrans(char_fold) if isinstance(char_fold, dict) and char_fold else None
         self.external_tools = set(supported_external_tools or [])
         self.mutation_verbs = [v.casefold() for v in (mutation_verbs or [])]
         self.greetings = [v.casefold() for v in (greetings or [])]
@@ -62,7 +63,8 @@ class IntentRouter:
 
     def classify(self, question: str) -> Route:
         q = (question or "").strip()
-        low = q.casefold()
+        folded = q.translate(self._fold_table) if self._fold_table else q
+        low = folded.casefold()
         if not q:
             return Route("unsupported", self._confidence("unsupported_empty"), "empty question")
         if any(term in low for term in self.mutation_verbs):

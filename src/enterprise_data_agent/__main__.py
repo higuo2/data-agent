@@ -119,7 +119,15 @@ def run_interactive(
             session = SessionState()
             output_fn("Session reset.")
             continue
-        result = agent.run(text, session=session)
+        try:
+            result = agent.run(text, session=session)
+        except Exception as exc:
+            output_fn(json.dumps({
+                "question": text,
+                "decision": "error",
+                "reason": f"{type(exc).__name__}: {exc}",
+            }, ensure_ascii=False, indent=2))
+            continue
         session = result.session or session
         output = format_brief(result) if brief else result.to_json()
         output_fn(json.dumps(output, ensure_ascii=False, indent=2))

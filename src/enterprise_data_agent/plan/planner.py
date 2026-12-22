@@ -268,7 +268,12 @@ class QueryPlanner:
                     question, inspected, "refused", "fanout_risk",
                     session=session, slots=proposal,
                 )
-        unknown = self._lookup._unknown_value_clarification(proposal, extra_values=missing_witness)
+        has_entity = any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
+        unknown = (
+            self._lookup._unknown_value_clarification(proposal, extra_values=missing_witness)
+            if (proposal.metric_ids or has_entity)
+            else None
+        )
         if unknown is not None:
             session.pending_clarification = unknown
             return PlanningResult(

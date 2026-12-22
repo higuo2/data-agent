@@ -1561,3 +1561,63 @@ def test_option_a_resume_verbatim_char_fold_metric_retry_and_refusal_suggestions
     brief_ref = format_brief(refused)
     suggestion = brief_ref.get("suggestion") or {}
     assert "signed_contract_amount" in suggestion.get("alternative_metrics_with_time", [])
+
+
+def test_timeout_retry_repl_containment_unmodeled_refusal_and_traditional_routing(catalog, config, monkeypatch):
+    from enterprise_data_agent.__main__ import run_interactive
+    from enterprise_data_agent.agent.model import HttpModel
+
+    # 1) HttpModel 遇到 TimeoutError 时按有界退避重试并在恢复后正常解析 JSON。
+    calls = {"n": 0}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": '{"tool": "route", "arguments": {"question": "hi"}}'}}]}).encode("utf-8")
+
+    def fake_urlopen(_req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("The read operation timed out")
+        return _FakeResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    mcfg = dict(config["model"])
+    mcfg.update({"base_url": "https://example.invalid", "name": "test-model", "retry_max_attempts": 2, "retry_base_seconds": 0.01})
+    out = HttpModel(mcfg, "test-key")._complete([{"role": "user", "content": "hi"}])
+    assert out["tool"] == "route" and calls["n"] == 2
+
+    # 2) run_interactive 遇到单轮异常不崩溃退出，继续接受下一轮输入。
+    class _FlakyAgent:
+        def __init__(self):
+            self.n = 0
+
+        def run(self, text, session=None):
+            self.n += 1
+            if self.n == 1:
+                raise TimeoutError("read timed out")
+            return DataAgent(catalog, config).run(text, session=session)
+
+    inputs = iter(["第一句超时", "你好", "exit"])
+    outputs: list[str] = []
+    run_interactive(_FlakyAgent(), brief=True, input_fn=lambda _p: next(inputs), output_fn=outputs.append)
+    json_outs = [json.loads(item) for item in outputs if item.startswith("{")]
+    assert json_outs[0]["decision"] == "error" and "TimeoutError" in json_outs[0]["reason"]
+    assert json_outs[1]["decision"] == "smalltalk"
+
+    # 3) 未建模指标（ROI/流失率）无有效指标与实体时直接拒答，不误把中文短语当成 unknown_value 反问客户编号。
+    unmodeled = DataAgent(catalog, config).run("我们今年的市场推广 ROI 和客户流失率是多少？")
+    assert unmodeled.decision == "refused"
+    assert unmodeled.reason == "insufficient_evidence"
+
+    # 4) 繁体问句经配置 char_fold 与简体路由结果完全一致（识别为未配置的外部天气工具，不再落入 needs_classification）。
+    weather_tc = DataAgent(catalog, config).run("今天天氣怎麽樣")
+    weather_sc = DataAgent(catalog, config).run("今天天气怎么样")
+    assert weather_tc.decision == weather_sc.decision == "unsupported"
+    assert "external tool" in weather_tc.reason

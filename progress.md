@@ -32,10 +32,10 @@
 
 - **已完成范围**：**Phase 1 – Phase 15.5** 全部核心能力 + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - `python -m pytest -q` → **352 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固与交互式 REPL 单测全绿，不读 API key、不访问外网）
+  - `python -m pytest -q` → **353 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固与交互式 REPL 单测全绿，不读 API key、不访问外网）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
-  - 代码体量与依赖健康度：全库单文件最大 **795 行**（`plan/planner.py` 795 行、`plan/queryplan.py` 794 行、`agent/agent.py` 789 行、`plan/aggregate_compiler.py` 789 行、`plan/lookup_compiler.py` 786 行），AST 内部导入环检测 **0 circular dependencies**。
+  - 代码体量与依赖健康度：全库单文件最大 **800 行**（`plan/planner.py` 800 行、`plan/queryplan.py` 794 行、`agent/agent.py` 789 行、`plan/aggregate_compiler.py` 789 行、`plan/lookup_compiler.py` 786 行），AST 内部导入环检测 **0 circular dependencies**。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
   - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
