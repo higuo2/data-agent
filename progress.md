@@ -32,10 +32,10 @@
 
 - **已完成范围**：**Phase 1 – Phase 15.5** 全部核心能力 + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - `python -m pytest -q` → **341 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈单测全绿，不读 API key、不访问外网）
+  - `python -m pytest -q` → **350 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固与交互式 REPL 单测全绿，不读 API key、不访问外网）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
-  - 代码体量与依赖健康度：全库单文件最大 **794 行**（`plan/planner.py` 794 行、`plan/aggregate_compiler.py` 789 行、`plan/queryplan.py` 788 行），AST 内部导入环检测 **0 circular dependencies**。
+  - 代码体量与依赖健康度：全库单文件最大 **799 行**（`plan/planner.py` 799 行、`plan/aggregate_compiler.py` 789 行、`plan/queryplan.py` 788 行、`agent/agent.py` 782 行），AST 内部导入环检测 **0 circular dependencies**。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
   - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
@@ -94,7 +94,7 @@ src/enterprise_data_agent/
 | **Phase 10–11** | `ontology_profile` 只读扫库起草 `candidate` 候选对象与人工 `promote`；包根唯一只读 `SqliteConnector`（`mode=ro`、`query_only`、`busy_timeout_ms`，拒绝写 SQL）。 |
 | **Phase 12–14** | 代码按 `catalog/retrieve/plan/agent` 分层、模型包迁入 `models/`、`semantic_model.json` 退出运行时；运维 CLI（`catalog`/`profile`/`promote`/`validate`）与 `Makefile`；GitHub Actions CI 与密钥防泄漏扫描（`test_phase14.py`）。 |
 | **Phase 15** | 标准库 `HttpModel` + `FakeModel`；模型选工具与提交 `SemanticRequest`（含 `system_id`）；单表 `row_sample`、主从双查询 `master_detail`（安全替代 `fanout_warning` JOIN）、`dimension_value`/`unknown_value` 值域澄清、规范实体过滤与跨系统只读主键解析、`expired_mapping_caveat` 告诫回答、模型可恢复拒绝有界喂回（永不含 `fanout_risk` 与越权键）。 |
-| **Phase 15.5** | **厚 Agent 增厚升级**：① `execute_plan` 不再强制退出循环，新增 `final_answer` 工具支持单轮多步取数 + 观察结果 + 综合回答（未执行认证计划前硬拒 `final_answer` 防编造）；② `discover_schema` 通过内存 `ObjectGraph` 静态暴露每个指标的 `allowed_dimensions`/`system_id`/`aggregation`/`grain`/`description`；③ `submit_semantic_query` 被拒时附带结构化 Actionable Error `feedback`（`invalid_dimensions`/`allowed_dimensions`/`expected_system_ids`/`available_metrics`/`allowed_time_bucket_grains`），支持有界自修正。 |
+| **Phase 15.5** | **厚 Agent 增厚与多库接入前加固**：① `execute_plan` 不再强制退出循环，新增 `final_answer` 工具支持单轮多步取数 + 观察结果 + 综合回答（含 `mapping_expired` caveat 多步延续；未执行认证计划前硬拒 `final_answer` 防编造）；② `discover_schema` 支持 Agent 显式传入 `system_id`/`system_ids` 自主选系统并按 `(tool, args)` 精确去重，静态暴露每个指标的 `allowed_dimensions`/`system_id`/`aggregation`/`grain`/`description`；③ 新增有界只读工具 `list_dimension_values` 采样已声明维度真实枚举值（禁止任意物理列）；④ `execute_plan` 补充 `semantic_columns`/`source_id`/`applied_filters` 可读口径与配置驱动的浮点精度归一化（`query_plan.float_round_digits`），`choose` 传入精简步骤视图（含 `currency_policy`/`time`/`time_bucket`/`filters`、`next_hint` 与澄清恢复上下文）防多步 token 膨胀；⑤ `submit_semantic_query` 被拒时附带结构化 Actionable Error `feedback`（含 `unknown_system`、`currency_policy_required`），支持有界自修正与合法计划保留；⑥ CLI 支持 `--brief` 简洁输出（含 `params`/生效口径）与 `--interactive` 多轮澄清恢复 REPL；底层 `HttpModel` 支持 HTTP 429/5xx 指数退避重试，离线 `cli profile` 支持主键计数、时间/快照维、外键建议基数与 `--enrich` 分批富化。 |
 
 ### 2026-12-10 架构重构（P0 – P2-2）
 

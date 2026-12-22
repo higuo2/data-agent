@@ -24,8 +24,11 @@ from .discovery import (
     _all_reasons,
     _entity_tables,
     _metric_models,
+    annotate_execution_semantics,
     build_actionable_feedback,
     build_schema_payload,
+    compact_steps_for_model,
+    with_resume_context,
 )
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
 from .tools import ToolRegistry, ToolSpec
@@ -53,6 +56,7 @@ class _TurnState:
     mismatch_rejected: set[tuple[str, str]] = field(default_factory=set)
     executions: list[dict[str, Any]] = field(default_factory=list)
     last_plan: dict[str, Any] | None = None
+    caveat_reason: str | None = None
     answer: str | None = None
 
 
@@ -105,6 +109,7 @@ class DataAgent:
             ToolSpec("search_systems", "Rank business systems from UModel/catalog summaries.", ("question",), self._tool_search_systems),
             ToolSpec("discover_schema", "Find 1–3 relevant tables inside the selected systems.", ("question",), self._tool_discover_schema),
             ToolSpec("locate_value", "Exact identifier lookup on declared columns.", ("question",), self._tool_locate_value),
+            ToolSpec("list_dimension_values", "Inspect bounded distinct values of a declared dimension; read-only.", ("dimension_id",), self._tool_list_dimension_values),
             ToolSpec("ask_user", "Emit or record a typed clarification; does not query.", ("answer",), self._tool_ask_user),
             ToolSpec("submit_semantic_query", "Compile a semantic request into a QueryPlan; no SQL string from the caller.", ("question",), self._tool_submit),
             ToolSpec("execute_plan", "Run the last compiled plan through the read-only executor.", (), self._tool_execute),
@@ -176,23 +181,34 @@ class DataAgent:
                 if intent not in self.acfg["data_intents"]:
                     return self._finish(question, intent, str(observed.get("reason") or intent))
             elif choice.name == "execute_plan":
-                if not observed.get("ok") or "mapping_expired" in (observed.get("issues") or []):
+                issues = [str(item) for item in observed.get("issues") or []]
+                if "mapping_expired" in issues:
+                    caveat_dec, caveat_rsn = format_expired_caveat(self.config, observed.get("expired"))
+                    if caveat_dec == "answer_with_caveat" and self._model is not None and self._model.pending():
+                        plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
+                        self._turn.executions.append({"plan": plan_snap, "execution": observed})
+                        if plan_snap is not None:
+                            self._turn.last_plan = plan_snap
+                        self._turn.caveat_reason = caveat_rsn
+                        self._reset_subquery_state()
+                        last_refusal = None
+                        continue
+                    return self._after_execute(question, observed, {"plan": observed})
+                if not observed.get("ok"):
                     return self._after_execute(question, observed, {"plan": observed})
                 plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
                 self._turn.executions.append({"plan": plan_snap, "execution": observed})
                 if plan_snap is not None:
                     self._turn.last_plan = plan_snap
                 if self._model is not None and self._model.pending():
-                    self._turn.compiled = None
-                    self._turn.compiled_many = []
-                    self._turn.pair_question = ""
-                    self._session.semantic_request = None
-                    self._turn.refusal_feedback_used = False
+                    self._reset_subquery_state()
                     last_refusal = None
                     continue
                 return self._after_execute(question, observed, {"plan": observed})
             elif choice.name == "final_answer":
                 self._turn.answer = str(observed.get("summary") or "").strip() or None
+                if self._turn.caveat_reason:
+                    return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
                 return self._finish(question, "execute", "ready")
             elif choice.name == "submit_semantic_query":
                 outcome = self._handle_submit_outcome(question, observed, retained_plan)
@@ -201,8 +217,19 @@ class DataAgent:
                 if outcome is not None:
                     last_refusal = outcome
         if self._turn.executions:
+            if self._turn.caveat_reason:
+                return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
             return self._finish(question, "execute", "ready")
         return self._budget(question)
+
+    def _reset_subquery_state(self) -> None:
+        """一次 execute_plan 落袋后清空子查询暂存，让同轮下一跳独立提交新语义请求。"""
+        self._turn.compiled = None
+        self._turn.compiled_many = []
+        self._turn.pair_question = ""
+        self._session.semantic_request = None
+        self._turn.refusal_feedback_used = False
+        self._turn.unknown_value_retried = False
 
     def _choose_step(
         self,
@@ -210,7 +237,8 @@ class DataAgent:
         last_refusal: tuple[str, str] | None,
     ) -> tuple[ToolChoice | None, AgentResult | None]:
         try:
-            choice = self._model.choose(question, self.steps) if self._model else None
+            model_steps = with_resume_context(compact_steps_for_model(self.steps), self._session, question)
+            choice = self._model.choose(question, model_steps) if self._model else None
         except ModelOutputError:
             choice = None
         if choice is None:
@@ -248,16 +276,21 @@ class DataAgent:
         refused = self._reject_tool(question, choice)
         if refused is not None:
             return refused
-        if choice.name in {"discover_schema", "search_systems", "locate_value"} and any(
-            step["tool"] == choice.name for step in self.steps
-        ):
-            self._record_not_accepted(choice.name, {}, "already called; submit_semantic_query")
-            return None
+        if choice.name in {"discover_schema", "search_systems", "locate_value", "list_dimension_values"}:
+            probe_args = dict(choice.arguments)
+            if choice.name != "list_dimension_values" and not str(probe_args.get("question") or "").strip():
+                probe_args["question"] = question
+            if any(
+                step["tool"] == choice.name and step.get("arguments") == probe_args
+                for step in self.steps
+            ):
+                self._record_not_accepted(choice.name, {}, "already called with same arguments; adjust parameters or submit_semantic_query")
+                return None
         if choice.name == "ask_user":
             self._record_not_accepted("ask_user", {}, "clarification is produced by submit_semantic_query")
             return None
         arguments = dict(choice.arguments)
-        if choice.name != "execute_plan" and not str(arguments.get("question") or "").strip():
+        if choice.name not in {"execute_plan", "final_answer", "list_dimension_values"} and not str(arguments.get("question") or "").strip():
             arguments["question"] = question
         if choice.name == "submit_semantic_query":
             if isinstance(arguments.get("request"), dict):
@@ -552,17 +585,57 @@ class DataAgent:
         return {"systems": systems}
 
     def _tool_discover_schema(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """在打分靠前的系统里找表，并把命中的表引用留给 locate_value。"""
+        """在选定系统（支持 Agent 显式指定 system_id / system_ids）或打分靠前的系统里找表。"""
         question = str(arguments["question"])
-        top_systems = int(self.config["retrieval"]["top_systems"])
-        ranked = self.retriever.rank_systems(question, top_systems)
-        allowed = {str(item["system_id"]) for item in ranked}
+        valid_systems = {str(item.get("system_id") or "") for item in self.catalog.systems if item.get("system_id")}
+        raw_sys = arguments.get("system_ids")
+        if raw_sys is None and arguments.get("system_id"):
+            raw_sys = [arguments.get("system_id")]
+        elif isinstance(raw_sys, str):
+            raw_sys = [raw_sys]
+        chosen_systems = [str(s).strip() for s in (raw_sys or []) if str(s).strip()]
+        if chosen_systems:
+            invalid = [s for s in chosen_systems if s not in valid_systems]
+            if invalid:
+                return {"ok": False, "reason": "unknown_system", "invalid_systems": invalid, "valid_systems": sorted(valid_systems)}
+            ranked = [{"system_id": sid, "score": 1.0} for sid in dict.fromkeys(chosen_systems)]
+            allowed = set(chosen_systems)
+        else:
+            top_systems = int(self.config["retrieval"]["top_systems"])
+            ranked = self.retriever.rank_systems(question, top_systems)
+            allowed = {str(item["system_id"]) for item in ranked}
         tables = self.retriever.search(question, int(self.config["retrieval"]["top_tables"]), allowed)
         self._turn.discovered_question = question
         self._turn.discovered_systems = ranked
         self._turn.discovered_candidates = tables
         self._turn.table_refs = {item.ref for item in tables}
         return build_schema_payload(self.catalog, tables, self.planner.generator)
+
+    def _tool_list_dimension_values(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """只读采样已声明维度的去重取值（有界），供 Agent 在过滤前核对真实枚举值，禁止任意物理列。"""
+        dim_id = str(arguments.get("dimension_id") or "").strip()
+        dim = self.planner.dimensions_by_id.get(dim_id)
+        if dim is None:
+            return {
+                "ok": False,
+                "reason": "unknown_dimension",
+                "available_dimensions": sorted(self.planner.dimensions_by_id),
+            }
+        pcfg = self.config.get("ontology_profile") or {}
+        default_limit = int(pcfg.get("max_distinct_labels") or 6)
+        max_limit = int(pcfg.get("max_distinct_labels_max") or 50)
+        req_limit = arguments.get("limit")
+        try:
+            limit = int(req_limit) if req_limit is not None else default_limit
+        except (TypeError, ValueError):
+            limit = default_limit
+        limit = max(1, min(limit, max_limit))
+        field_ref = str(dim.get("field") or "")
+        found = self.planner._value_lookup(field_ref, (), limit)
+        if found is None:
+            return {"ok": False, "reason": "dimension_lookup_unavailable", "dimension_id": dim_id}
+        _missing, sample = found
+        return {"ok": True, "dimension_id": dim_id, "values": list(sample), "count": len(sample)}
 
     def _tool_locate_value(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """SK-0001 这类编号：只在声明过的表/列上参数绑定精确查找。"""
@@ -706,4 +779,4 @@ class DataAgent:
         if "row_count" not in raw:
             raw = dict(raw)
             raw["row_count"] = len(raw.get("rows") or [])
-        return raw
+        return annotate_execution_semantics(raw, self._turn.compiled.to_json())

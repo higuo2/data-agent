@@ -1226,3 +1226,220 @@ def test_http_model_exponential_backoff_on_429_and_no_retry_on_401(config, monke
     assert exc_401.value.code == 401
     assert calls["n"] == 1
     assert sleeps == []
+
+
+def test_discover_schema_accepts_explicit_system_id_and_allows_different_system_calls(catalog, config):
+    # Agent 自主选定 system_id 传入 discover_schema：只返回该系统的表与指标，且允许跨系统二次调用；
+    # 相同参数重复调用仍被拦下。
+    q = "合同和回款分别是多少？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": q, "system_id": "finance"}),
+        ToolChoice("discover_schema", {"question": q, "system_id": "finance"}),
+        ToolChoice("discover_schema", {"question": q, "system_id": "contracts"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "已签合同金额是多少？",
+            "metric_id": "signed_contract_amount",
+            "system_id": "contracts",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
+    assert result.decision == "execute"
+    first_tables = result.steps[0]["observation"]["tables"]
+    assert first_tables and all(t["system_id"] == "finance" for t in first_tables)
+    assert result.steps[1]["observation"]["accepted"] is False
+    third_tables = result.steps[2]["observation"]["tables"]
+    assert third_tables and all(t["system_id"] == "contracts" for t in third_tables)
+
+    bad = DataAgent(catalog, config)._tool_discover_schema({"question": q, "system_id": "nonexistent_sys"})
+    assert bad["ok"] is False
+    assert bad["reason"] == "unknown_system"
+    assert "finance" in bad["valid_systems"]
+
+
+def test_list_dimension_values_returns_bounded_values_and_rejects_unknown(catalog, config):
+    # Agent 可在过滤前只读采样已声明维度的枚举值；未知维度被拒绝。
+    agent = DataAgent(catalog, config)
+    ok = agent._tool_list_dimension_values({"dimension_id": "sales_orders_channel", "limit": 9999})
+    assert ok["ok"] is True
+    assert set(ok["values"]) == {"direct", "partner", "web"}
+    assert ok["count"] <= int(config["ontology_profile"]["max_distinct_labels_max"])
+
+    unknown = agent._tool_list_dimension_values({"dimension_id": "not_a_real_dim"})
+    assert unknown["ok"] is False
+    assert unknown["reason"] == "unknown_dimension"
+    assert "sales_orders_channel" in unknown["available_dimensions"]
+
+
+def test_execute_plan_semantic_columns_and_model_step_compaction(catalog, config):
+    seen_steps: list[list[dict]] = []
+
+    class SpyModel:
+        def __init__(self):
+            self.n = 0
+
+        def pending(self) -> bool:
+            return self.n < 3
+
+        def choose(self, _q, steps):
+            seen_steps.append(steps)
+            self.n += 1
+            if self.n == 1:
+                return ToolChoice("submit_semantic_query", {
+                    "question": "按买方城市统计已签合同金额？",
+                    "metric_id": "signed_contract_amount",
+                    "dimension_ids": ["buyer_city"],
+                })
+            if self.n == 2:
+                return ToolChoice("execute_plan", {})
+            return ToolChoice("final_answer", {"summary": "按买方城市统计完成。"})
+
+    res = DataAgent(catalog, _enabled(config), SpyModel()).run("按买方城市统计已签合同金额？")
+    assert res.decision == "execute"
+    assert res.execution["semantic_columns"] == {
+        "metric_0": "signed_contract_amount",
+        "dim_0": "buyer_city",
+        "currency": "currency",
+    }
+    assert res.execution["query_mode"] == "aggregate"
+    # 传给模型的步骤已剥离冗长物理 plan，替换为精简 plan_summary（保留 currency_policy 与 next_hint）；AgentResult.steps 保留完整 plan。
+    model_submit_obs = seen_steps[1][0]["observation"]
+    assert "plan" not in model_submit_obs
+    assert model_submit_obs["plan_summary"]["query_mode"] == "aggregate"
+    assert model_submit_obs["plan_summary"]["currency_policy"]["mode"] == "group_by_currency"
+    assert "execute_plan" in model_submit_obs.get("next_hint", "")
+    assert res.steps[0]["observation"]["plan"] is not None
+
+
+def test_currency_policy_required_retains_valid_plan_and_gives_actionable_feedback(catalog, config):
+    # 复现真实手动测试场景：第 1 次提交已编译为 group_by_currency 的合法计划，第 2 次误传多币种触发
+    # currency_policy_required 时，应返回明确自愈提示并保留第 1 次合法计划，允许第 3 步执行查库。
+    from enterprise_data_agent.__main__ import format_brief
+
+    q = "按币种看，我们目前已经签署的合同金额分别是多少？"
+    res = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+        ToolChoice("submit_semantic_query", {
+            "question": q,
+            "metric_id": "signed_contract_amount",
+            "currency_codes": ["CNY", "USD", "EUR", "HKD"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
+    assert res.decision == "execute"
+    assert res.execution is not None and res.execution["ok"] is True
+    assert res.execution["row_count"] >= 2
+    refused_obs = res.steps[1]["observation"]
+    assert refused_obs["reason"] == "currency_policy_required"
+    assert "currency_codes" in refused_obs["feedback"]["hint"]
+
+    brief = format_brief(res)
+    assert brief["decision"] == "execute"
+    assert "steps" not in brief
+    assert brief["execution"]["row_count"] == res.execution["row_count"]
+
+
+def test_multi_step_expired_mapping_continues_and_preserves_caveat(catalog, config):
+    # 多步中第一步命中 mapping_expired caveat，Agent 可继续查第二步并在 final_answer 保留 answer_with_caveat。
+    q = "统计客户 C001 的合同时，PTY-001-OLD 这个编号还能一起算进去吗？"
+    res = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "PTY-001-OLD 现在属于哪个客户？",
+            "entity_values": ["PTY-001-OLD"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": "C001 有多少份合同？",
+            "metric_id": "contract_count",
+            "entity_values": ["C001"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "PTY-001-OLD 已于 2023-12-31 过期不能计入；C001 当前有效合同为 2 份。"}),
+    ])).run(q)
+    assert res.decision == "answer_with_caveat"
+    assert "2023-12-31" in res.reason
+    assert len(res.executions) == 2
+    assert res.answer is not None and "2 份" in res.answer
+
+
+def test_executor_float_rounding_and_brief_transparency(catalog, config):
+    # 1) 浮点尾数按 config.query_plan.float_round_digits 归一化；改配置立刻生效，非法值报错。
+    from enterprise_data_agent.__main__ import format_brief
+    from enterprise_data_agent.plan.executor import QueryExecutor
+
+    q = "按币种看，我们目前已经签署的合同金额分别是多少？"
+    res = DataAgent(catalog, config).run(q)
+    assert res.decision == "execute"
+    assert res.execution is not None
+    usd_val = next(row[0] for row in res.execution["rows"] if row[1] == "USD")
+    assert usd_val == 1109169.61
+
+    brief = format_brief(res)
+    ex = brief["execution"]
+    assert ex["source_id"] == "contracts"
+    assert ex["params"] == ["SIGNED"]
+    assert any(f["field_id"] == "contracts.contract_header.status" and f["value"] == "SIGNED" for f in ex["applied_filters"])
+
+    cfg_zero = copy.deepcopy(config)
+    cfg_zero["query_plan"]["float_round_digits"] = 0
+    res_zero = DataAgent(catalog, cfg_zero).run(q)
+    usd_zero = next(row[0] for row in res_zero.execution["rows"] if row[1] == "USD")
+    assert usd_zero == 1109170.0
+
+    bad = copy.deepcopy(config)
+    bad["query_plan"]["float_round_digits"] = 99
+    with pytest.raises(ValueError, match="float_round_digits"):
+        QueryExecutor(catalog, bad)
+
+
+def test_interactive_repl_supports_clarification_resume_and_resume_context(catalog, config):
+    from enterprise_data_agent.__main__ import run_interactive
+
+    # 1) 交互式 REPL：第一轮触发角色澄清（提示符切为 [clarify]> ），第二轮回答「买方」恢复执行。
+    inputs = iter(["上海的已签合同金额是多少？", "买方", "exit"])
+    prompts: list[str] = []
+    outputs: list[str] = []
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(inputs)
+
+    run_interactive(DataAgent(catalog, config), brief=True, input_fn=fake_input, output_fn=outputs.append)
+    assert prompts == ["> ", "[clarify]> ", "> "]
+    first_out = json.loads(outputs[1])
+    second_out = json.loads(outputs[2])
+    assert first_out["decision"] == "clarify"
+    assert first_out["clarification"]["kind"] == "dimension_role"
+    assert second_out["decision"] == "execute"
+    assert second_out["execution"]["ok"] is True
+
+    # 2) 模型模式澄清恢复：模型可见步骤前部自动注入 clarification_context，不污染 result.steps，
+    # 且恢复时 planner 用 working_question() 验证继承的 semantic_request 指标证据并成功执行。
+    first = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "上海的已签合同金额是多少？",
+            "metric_id": "signed_contract_amount",
+        }),
+    ])).run("上海的已签合同金额是多少？")
+    assert first.decision == "clarify"
+    seen: list[list[dict]] = []
+
+    class ResumeSpy:
+        def __init__(self):
+            self.n = 0
+
+        def pending(self) -> bool:
+            return self.n < 2
+
+        def choose(self, _q, steps):
+            seen.append(steps)
+            self.n += 1
+            if self.n == 1:
+                return ToolChoice("submit_semantic_query", {"question": "买方"})
+            return ToolChoice("execute_plan", {})
+
+    resumed = DataAgent(catalog, _enabled(config), ResumeSpy()).run("买方", session=first.session)
+    assert resumed.decision == "execute"
+    assert resumed.execution is not None and resumed.execution["ok"] is True
+    assert seen[0][0]["tool"] == "clarification_context"
+    assert seen[0][0]["observation"]["original_question"] == "上海的已签合同金额是多少？"
+    assert all(step["tool"] != "clarification_context" for step in resumed.steps)

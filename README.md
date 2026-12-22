@@ -12,7 +12,17 @@
 PYTHONPATH=src python -m enterprise_data_agent \
   --catalog testdata/fixture/catalog.json \
   --umodel-pack models \
+  --brief \
   --question "SK-0001 的含税合同金额是多少？"
+```
+
+加上 `--interactive`（可配合 `--brief`）进入多轮交互式问数模式，支持澄清反问后在同一会话中直接回复并恢复执行（输入 `reset` 清空会话，`exit` 退出）：
+
+```sh
+PYTHONPATH=src python -m enterprise_data_agent \
+  --catalog testdata/fixture/catalog.json \
+  --umodel-pack models \
+  --interactive --brief
 ```
 
 调用模型时，三件套用通用变量名：`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`。写在项目目录的 `.env` 里，或写在不入库的 `config/local.json` 的 `model.base_url`、`model.api_key`、`model.name`。环境变量优先。开关仍是 `DATA_AGENT_MODEL_ENABLED`。`config/default.json` 只写变量名、协议和上限，不写供应商或模型名。`provider` 为 `openai` 表示 OpenAI 兼容的 `chat/completions`，不是某一家供应商。命令行启动时读取当前目录的 `.env`，不覆盖已经存在的环境变量。`.env` 不进 Git。pytest 不读 `.env`。

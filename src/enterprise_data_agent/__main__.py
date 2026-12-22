@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Callable
 from .agent import DataAgent
 from .agent.model import load_env_file
 from .catalog import Catalog
+from .plan.slots import SessionState
 
 
 def merge_config(base: dict, overlay: dict) -> dict:
@@ -29,18 +31,113 @@ def load_config(path: Path) -> dict:
     return config
 
 
+def _brief_execution(item: dict) -> dict:
+    out: dict = {
+        "ok": item.get("ok"),
+        "row_count": item.get("row_count"),
+        "columns": item.get("columns"),
+        "rows": item.get("rows"),
+    }
+    for key in (
+        "source_id",
+        "query_mode",
+        "semantic_columns",
+        "applied_filters",
+        "truncated",
+        "sql",
+        "params",
+        "comparison",
+    ):
+        val = item.get(key)
+        if val not in (None, [], {}):
+            out[key] = val
+    if isinstance(item.get("detail"), dict):
+        det = item["detail"]
+        out["detail"] = {
+            "row_count": det.get("row_count"),
+            "truncated": det.get("truncated"),
+            "columns": det.get("columns"),
+            "rows": det.get("rows"),
+        }
+    if isinstance(item.get("parts"), list) and item["parts"]:
+        out["parts"] = [_brief_execution(part) for part in item["parts"] if isinstance(part, dict)]
+    return out
+
+
+def format_brief(result) -> dict:
+    payload = result.to_json()
+    brief: dict = {
+        "question": payload.get("question"),
+        "decision": payload.get("decision"),
+        "reason": payload.get("reason"),
+        "tool_names": payload.get("tool_names") or [],
+    }
+    if payload.get("answer") is not None:
+        brief["answer"] = payload["answer"]
+    pending = (payload.get("session") or {}).get("pending_clarification")
+    if pending:
+        brief["clarification"] = pending
+    executions = payload.get("executions") or []
+    if len(executions) > 1:
+        brief["executions"] = [_brief_execution(item) for item in executions if isinstance(item, dict)]
+    elif isinstance(payload.get("execution"), dict):
+        brief["execution"] = _brief_execution(payload["execution"])
+    return brief
+
+
+def run_interactive(
+    agent: DataAgent,
+    brief: bool = True,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = print,
+) -> None:
+    """多轮交互式问数循环，保持 SessionState 以支持澄清反问与恢复。"""
+    session = SessionState()
+    output_fn("Data Agent interactive mode (type 'exit' or 'quit' to stop, 'reset' to clear session).")
+    while True:
+        prompt = "[clarify]> " if session.pending_clarification else "> "
+        try:
+            line = input_fn(prompt)
+        except (EOFError, KeyboardInterrupt):
+            break
+        text = line.strip()
+        if not text:
+            continue
+        if text.casefold() in {"exit", "quit", ":q"}:
+            break
+        if text.casefold() in {"reset", ":reset"}:
+            session = SessionState()
+            output_fn("Session reset.")
+            continue
+        result = agent.run(text, session=session)
+        session = result.session or session
+        output = format_brief(result) if brief else result.to_json()
+        output_fn(json.dumps(output, ensure_ascii=False, indent=2))
+        if session.closed:
+            session = SessionState()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Run a data question through the Agent loop")
     p.add_argument("--catalog", type=Path, required=True)
     p.add_argument("--umodel-pack", type=Path, required=True)
     p.add_argument("--config", type=Path, default=Path("config/default.json"))
-    p.add_argument("--question", required=True)
+    p.add_argument("--question", default=None)
+    p.add_argument("--interactive", "-i", action="store_true", help="Start multi-turn interactive REPL")
+    p.add_argument("--brief", action="store_true", help="Print compact summary without full schema/plan trace")
     args = p.parse_args()
+    if not args.interactive and not args.question:
+        p.error("Provide --question or --interactive")
     load_env_file(Path.cwd() / ".env")
     config = load_config(args.config)
     catalog = Catalog.load(args.catalog, umodel_pack=args.umodel_pack)
-    result = DataAgent(catalog, config).run(args.question)
-    print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+    agent = DataAgent(catalog, config)
+    if args.interactive:
+        run_interactive(agent, brief=bool(args.brief))
+        return
+    result = agent.run(args.question)
+    output = format_brief(result) if args.brief else result.to_json()
+    print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

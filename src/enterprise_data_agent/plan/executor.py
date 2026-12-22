@@ -74,6 +74,23 @@ def _subtract_metric_rows(left: dict[str, Any], right: dict[str, Any]) -> list[t
     return _combine_metric_rows(left, right, "subtract")
 
 
+def _float_round_digits(qcfg: dict[str, Any]) -> int:
+    raw = qcfg.get("float_round_digits", 6)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0 or raw > 12:
+        raise ValueError("config.query_plan.float_round_digits must be an integer between 0 and 12")
+    return raw
+
+
+def _normalize_rows(rows: list[tuple], digits: int) -> list[tuple]:
+    return [
+        tuple(
+            round(cell, digits) if isinstance(cell, float) and not isinstance(cell, bool) else cell
+            for cell in row
+        )
+        for row in rows
+    ]
+
+
 class QueryExecutor:
     """Execute a validated plan against its read-only SQLite source; never mutates."""
 
@@ -87,6 +104,7 @@ class QueryExecutor:
         self.config = config or {}
         self.validator = QueryPlanValidator(catalog, config)
         qcfg = self.config.get("query_plan", {})
+        self._float_round_digits = _float_round_digits(qcfg)
         self.renderer = SqlRenderer(qcfg.get("time_bucket_sql"))
         self._connector_for = connector_for or (lambda path: open_sqlite(path, self.config))
 
@@ -126,6 +144,7 @@ class QueryExecutor:
             cols, rows = self._attach_label(plan, cols, rows)
         if plan.entity_mapping:
             return self._apply_mapping(plan, sql, params, cols, rows)
+        rows = _normalize_rows(rows, self._float_round_digits)
         return {"ok": True, "sql": sql, "params": params, "columns": cols, "rows": rows, "row_count": len(rows)}
 
     def lookup_values(
@@ -220,7 +239,7 @@ class QueryExecutor:
         right = self.execute(QueryPlan.from_json(spec.get(sides[1]) or {}))
         if not right.get("ok"):
             return right
-        rows = _combine_metric_rows(left, right, op)
+        rows = _normalize_rows(_combine_metric_rows(left, right, op), self._float_round_digits)
         return {
             "ok": True,
             "sql": f"{left.get('sql')}; {right.get('sql')}",
@@ -272,7 +291,7 @@ class QueryExecutor:
             aligned = self._top_n_per_currency(aligned, columns, int(top_n))
         if entity.get("label_field") and aligned:
             aligned = self._relabel(entity, dim_idx, aligned)
-        out_rows = [tuple(item) for item in aligned]
+        out_rows = _normalize_rows([tuple(item) for item in aligned], self._float_round_digits)
         return {
             "ok": True,
             "sql": sql,

@@ -289,13 +289,143 @@ def build_actionable_feedback(
             "available_metrics": available,
             "hint": "Pick a certified metric_id from available_metrics, or stop if none matches.",
         }
+    if reason == "unknown_system":
+        valid_systems = [
+            {"system_id": str(s.get("system_id") or ""), "description": str(s.get("description") or "")}
+            for s in catalog.systems
+            if s.get("system_id")
+        ]
+        return {
+            "valid_systems": valid_systems,
+            "hint": "Use one of valid_systems for system_id, or omit system_id.",
+        }
     if reason == "time_policy_required":
         grains = list((config.get("query_plan") or {}).get("time_bucket_grains") or [])
         return {
             "allowed_time_bucket_grains": grains,
             "hint": "Use an allowed time_bucket_grain or valid relative/ISO time_phrases; omit time_bucket_grain for point lookups.",
         }
+    if reason == "currency_policy_required":
+        return {
+            "hint": (
+                "Multi-currency metrics automatically group by currency when currency_codes is omitted. "
+                "Leave currency_codes empty to group by all currencies, or pass exactly one code to filter a single currency."
+            ),
+        }
     return {"hint": f"Request refused ({reason}); adjust SemanticRequest fields based on discover_schema."}
+
+
+def annotate_execution_semantics(
+    observation: dict[str, Any],
+    plan_json: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """为 execute_plan 返回结果补充可读的语义列映射（metric_0 -> metric_id, dim_0 -> dimension_id），
+    方便多步分析与 final_answer 准确解读每列含义，不改变原始 rows/columns 契约。"""
+    if not isinstance(plan_json, dict) or not observation.get("ok"):
+        return observation
+    col_map: dict[str, str] = {}
+    for i, metric in enumerate(plan_json.get("metrics") or []):
+        mid = str(metric.get("metric_id") or "").strip()
+        if mid:
+            col_map[f"metric_{i}"] = mid
+    if not col_map and plan_json.get("query_mode") == "composite":
+        resolved_metric = str(((plan_json.get("resolved_slots") or {}).get("metric") or {}).get("value") or "").strip()
+        if resolved_metric:
+            col_map["metric_0"] = resolved_metric
+    for i, dim in enumerate(plan_json.get("dimensions") or []):
+        did = str(dim.get("dimension_id") or "").strip()
+        if did:
+            col_map[f"dim_{i}"] = did
+    cols = list(observation.get("columns") or [])
+    if "currency" in cols:
+        col_map["currency"] = "currency"
+    if "time_bucket" in cols:
+        col_map["time_bucket"] = str((plan_json.get("time_bucket") or {}).get("grain") or "time_bucket")
+    out = dict(observation)
+    if col_map:
+        out["semantic_columns"] = col_map
+    if plan_json.get("query_mode"):
+        out["query_mode"] = str(plan_json["query_mode"])
+    if plan_json.get("source_id"):
+        out["source_id"] = str(plan_json["source_id"])
+    applied: list[dict[str, Any]] = []
+    for flt in plan_json.get("filters") or []:
+        if isinstance(flt, dict) and flt.get("field_id"):
+            applied.append({
+                "field_id": flt.get("field_id"),
+                "op": flt.get("op"),
+                "value": flt.get("value"),
+            })
+    time_win = plan_json.get("time")
+    if isinstance(time_win, dict) and time_win.get("field_id"):
+        applied.append({
+            "field_id": time_win.get("field_id"),
+            "op": "between",
+            "start": time_win.get("start"),
+            "end_exclusive": time_win.get("end_exclusive"),
+        })
+    if applied:
+        out["applied_filters"] = applied
+    return out
+
+
+def compact_steps_for_model(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """构造传给 LLM 的紧凑步骤视图：剥离冗余内部 QueryPlan 物理 JSON，保留决策/反馈/结果行与语义列，
+    降低多系统多步推理时的 token 膨胀与上下文干扰。原始 steps 在 AgentResult 中完整保留。"""
+    compacted: list[dict[str, Any]] = []
+    for step in steps:
+        tool = str(step.get("tool") or "")
+        obs = step.get("observation")
+        if tool == "submit_semantic_query" and isinstance(obs, dict) and obs.get("plan") is not None:
+            slim_obs = {k: v for k, v in obs.items() if k != "plan"}
+            plan = obs.get("plan") if isinstance(obs.get("plan"), dict) else {}
+            summary: dict[str, Any] = {
+                "query_mode": plan.get("query_mode"),
+                "source_id": plan.get("source_id"),
+                "metrics": [m.get("metric_id") for m in (plan.get("metrics") or []) if isinstance(m, dict)],
+                "dimensions": [d.get("dimension_id") for d in (plan.get("dimensions") or []) if isinstance(d, dict)],
+            }
+            if plan.get("currency_policy") is not None:
+                summary["currency_policy"] = plan.get("currency_policy")
+            if plan.get("time") is not None:
+                summary["time"] = plan.get("time")
+            if plan.get("time_bucket") is not None:
+                summary["time_bucket"] = plan.get("time_bucket")
+            if plan.get("filters"):
+                summary["filters"] = plan.get("filters")
+            slim_obs["plan_summary"] = summary
+            if slim_obs.get("executable"):
+                slim_obs["next_hint"] = (
+                    "Plan is ready; call execute_plan next unless another metric must be submitted first."
+                )
+            compacted.append({"tool": tool, "arguments": step.get("arguments"), "observation": slim_obs})
+        else:
+            compacted.append(step)
+    return compacted
+
+
+def with_resume_context(
+    steps: list[dict[str, Any]],
+    session: SessionState | None,
+    user_answer: str,
+) -> list[dict[str, Any]]:
+    """澄清恢复轮次把原问句与待回答的澄清项拼到模型可见轨迹前部，不污染 AgentResult.steps。"""
+    if session is None or not session.pending_clarification:
+        return steps
+    ctx = {
+        "tool": "clarification_context",
+        "arguments": {},
+        "observation": {
+            "original_question": session.original_question,
+            "pending_clarification": dict(session.pending_clarification),
+            "user_answer": user_answer,
+            "hint": (
+                "User is answering pending_clarification for original_question. "
+                "Call submit_semantic_query with question=user_answer (previous semantic_request is preserved), then execute_plan."
+            ),
+        },
+    }
+    return [ctx] + list(steps)
 
 
 @dataclass

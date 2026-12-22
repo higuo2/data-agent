@@ -110,6 +110,7 @@ class QueryPlanner:
             if result is not None:
                 return result
             question = session.working_question()
+            request = replace(request, question=question) if request is not None else None
         else:
             session.reset_for_new_question(question)
 
