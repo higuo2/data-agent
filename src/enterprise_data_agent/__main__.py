@@ -77,6 +77,12 @@ def format_brief(result) -> dict:
     pending = (payload.get("session") or {}).get("pending_clarification")
     if pending:
         brief["clarification"] = pending
+    if payload.get("decision") == "refused":
+        for step in reversed(payload.get("steps") or []):
+            obs = step.get("observation") if isinstance(step, dict) else None
+            if step.get("tool") == "submit_semantic_query" and isinstance(obs, dict) and obs.get("feedback"):
+                brief["suggestion"] = obs["feedback"]
+                break
     executions = payload.get("executions") or []
     if len(executions) > 1:
         brief["executions"] = [
@@ -117,6 +123,8 @@ def run_interactive(
         session = result.session or session
         output = format_brief(result) if brief else result.to_json()
         output_fn(json.dumps(output, ensure_ascii=False, indent=2))
+        if session.pending_clarification:
+            output_fn("(提示：请直接回复以上选项，或输入 reset / 放弃 取消当前澄清并提问新问题)")
         if session.closed:
             session = SessionState()
 

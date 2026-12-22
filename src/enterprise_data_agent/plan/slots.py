@@ -153,15 +153,27 @@ def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any
     )
 
 
+def fold_text(text: str, config: dict[str, Any] | None) -> str:
+    """按 config.slot_filling.char_fold 做可配置字符折疊（如繁簡統一），零硬編碼。"""
+    raw = text or ""
+    if not raw or not config:
+        return raw
+    mapping = _slot_config(config).get("char_fold") or {}
+    if not mapping:
+        return raw
+    return raw.translate(str.maketrans(mapping))
+
+
 def merge_clarification_answer(
     answer: str,
     clarification: dict[str, Any],
     ontology: dict[str, Any],
+    config: dict[str, Any] | None = None,
 ) -> str | None:
     options = [str(item) for item in clarification.get("options") or []]
     if not options:
         return None
-    text = (answer or "").strip().casefold()
+    text = fold_text((answer or "").strip(), config).casefold()
     if not text:
         return None
     exact = [item for item in options if item.casefold() == text]
@@ -175,7 +187,7 @@ def merge_clarification_answer(
         labels = [option]
         record = dims.get(option) or metrics.get(option) or {}
         labels.extend(str(a) for a in record.get("aliases", []) if a)
-        folded_labels = [label.casefold() for label in labels if label]
+        folded_labels = [fold_text(label, config).casefold() for label in labels if label]
         if any(_label_hit(text, label) or any(_label_hit(part, label) for part in parts) for label in folded_labels):
             hits.append(option)
     unique = list(dict.fromkeys(hits))
@@ -189,8 +201,8 @@ def _label_hit(text: str, label: str) -> bool:
 
 
 def is_abandon(answer: str, config: dict[str, Any]) -> bool:
-    phrases = {str(p).casefold() for p in _slot_config(config)["abandon_phrases"] if p}
-    return (answer or "").strip().casefold() in phrases
+    phrases = {fold_text(str(p), config).casefold() for p in _slot_config(config)["abandon_phrases"] if p}
+    return fold_text((answer or "").strip(), config).casefold() in phrases
 
 
 def clarification_kind_key(clarification: dict[str, Any]) -> str:
@@ -227,6 +239,12 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     overlap = 1.0 if overlap is None else float(overlap)
     if overlap <= 0 or overlap > 1:
         raise ValueError("slot_filling.min_metric_ngram_overlap must be in (0, 1]")
+    raw_fold = raw.get("char_fold") or {}
+    if not isinstance(raw_fold, dict) or any(
+        not isinstance(k, str) or not isinstance(v, str) or len(k) != 1 or len(v) != 1
+        for k, v in raw_fold.items()
+    ):
+        raise ValueError("slot_filling.char_fold must be a mapping of single characters")
     return {
         "alias_match": mode,
         "min_alias_length": min_len,
@@ -237,6 +255,7 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
         "value_reject_markers": [str(item) for item in reject_markers if str(item).strip()],
         "metric_ngram_sizes": ngram_sizes,
         "min_metric_ngram_overlap": overlap,
+        "char_fold": dict(raw_fold),
     }
 
 

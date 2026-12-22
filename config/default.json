@@ -209,7 +209,7 @@
     "max_result_rows": 20,
     "data_intents": ["data_query", "data_exploration"],
     "retain_plan_reasons": ["metric_not_certified", "insufficient_evidence", "currency_policy_required"],
-    "refusal_feedback_reasons": ["insufficient_evidence", "time_policy_required", "dimension_not_reachable", "unknown_field", "currency_policy_required"]
+    "refusal_feedback_reasons": ["insufficient_evidence", "metric_not_certified", "time_policy_required", "dimension_not_reachable", "unknown_field", "currency_policy_required"]
   },
   "slot_filling": {
     "alias_match": "subsequence",
@@ -220,6 +220,36 @@
     "metric_ngram_sizes": [2],
     "min_metric_ngram_overlap": 0.5,
     "strip_tokens": ["比较", "查找", "统计", "的", "是", "多少", "按", "里", "名", "所有", "趋势", "每个"],
+    "char_fold": {
+      "買": "买",
+      "賣": "卖",
+      "幣": "币",
+      "簽": "签",
+      "約": "约",
+      "額": "额",
+      "發": "发",
+      "開": "开",
+      "訂": "订",
+      "單": "单",
+      "數": "数",
+      "報": "报",
+      "價": "价",
+      "銷": "销",
+      "貨": "货",
+      "戶": "户",
+      "編": "编",
+      "號": "号",
+      "碼": "码",
+      "棄": "弃",
+      "歸": "归",
+      "屬": "属",
+      "應": "应",
+      "總": "总",
+      "計": "计",
+      "區": "区",
+      "聯": "联",
+      "繫": "系"
+    },
     "unsupported_constraint_signals": [
       {"id": "window", "phrases": ["窗口函数", "同比", "环比"]},
       {"id": "approval_status_unmodeled", "phrases": ["审批"]}

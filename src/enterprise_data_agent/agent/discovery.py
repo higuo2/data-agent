@@ -264,11 +264,23 @@ def build_actionable_feedback(
         )
         submitted = [str(d) for d in (req.get("dimension_ids") or []) if d]
         invalid = [d for d in submitted if d not in allowed]
-        return {
+        alternatives: list[str] = []
+        if invalid:
+            for item in all_metrics:
+                mid = str(item.get("id") or "")
+                if not mid or mid == metric_id or str(item.get("status") or "").casefold() == "candidate":
+                    continue
+                cand_allowed = set(_allowed_dimensions_for_metric(item, metrics_by_id, catalog, generator, refs=None))
+                if all(d in cand_allowed for d in invalid):
+                    alternatives.append(mid)
+        out_fb: dict[str, Any] = {
             "invalid_dimensions": invalid,
             "allowed_dimensions": allowed,
             "hint": "Use only allowed_dimensions for this metric; currency grouping is automatic.",
         }
+        if alternatives:
+            out_fb["alternative_metrics"] = sorted(alternatives)
+        return out_fb
     if "system_mismatch" in reason:
         models = _metric_models(metric, metrics_by_id) if metric is not None else set()
         expected = sorted({m.split(".", 1)[0] for m in models if "." in m})
@@ -301,13 +313,33 @@ def build_actionable_feedback(
         }
     if reason == "time_policy_required":
         grains = list((config.get("query_plan") or {}).get("time_bucket_grains") or [])
-        return {
+        time_models = {
+            str(d.get("field") or "").rpartition(".")[0]
+            for d in catalog.ontology.get("dimensions", [])
+            if d.get("time_role") and "." in str(d.get("field") or "")
+        }
+        out_time: dict[str, Any] = {
             "allowed_time_bucket_grains": grains,
             "hint": (
                 "If the question has no time filter or time grouping, omit BOTH time_phrases and time_bucket_grain. "
                 "Otherwise use an allowed time_bucket_grain or valid relative/ISO time_phrases."
             ),
         }
+        if metric is not None and not (_metric_models(metric, metrics_by_id) & time_models):
+            alt_time = sorted({
+                str(item.get("id") or "")
+                for item in all_metrics
+                if item.get("id")
+                and str(item.get("status") or "").casefold() != "candidate"
+                and (_metric_models(item, metrics_by_id) & time_models)
+            })
+            if alt_time:
+                out_time["alternative_metrics_with_time"] = alt_time
+                out_time["hint"] = (
+                    f"Metric {metric_id} has no time dimension; omit time grouping to query overall {metric_id}, "
+                    "or switch to one of alternative_metrics_with_time."
+                )
+        return out_time
     if reason == "currency_policy_required":
         return {
             "hint": (

@@ -1405,8 +1405,10 @@ def test_interactive_repl_supports_clarification_resume_and_resume_context(catal
 
     run_interactive(DataAgent(catalog, config), brief=True, input_fn=fake_input, output_fn=outputs.append)
     assert prompts == ["> ", "[clarify]> ", "> "]
-    first_out = json.loads(outputs[1])
-    second_out = json.loads(outputs[2])
+    json_outs = [json.loads(item) for item in outputs if item.startswith("{")]
+    assert len(json_outs) == 2
+    assert any("reset" in item for item in outputs)
+    first_out, second_out = json_outs[0], json_outs[1]
     assert first_out["decision"] == "clarify"
     assert first_out["clarification"]["kind"] == "dimension_role"
     assert second_out["decision"] == "execute"
@@ -1500,3 +1502,62 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
     brief = format_brief(multi)
     assert len(brief["executions"]) == 2
     assert all(ex["ok"] is True and ex["row_count"] >= 1 for ex in brief["executions"])
+
+
+def test_option_a_resume_verbatim_char_fold_metric_retry_and_refusal_suggestions(catalog, config):
+    from enterprise_data_agent.__main__ import format_brief
+    from enterprise_data_agent.plan.slots import merge_clarification_answer
+
+    # 1) 澄清恢复时即使模型把 question 改回原问句，也用用户原话恢复；且繁体「賣方城市」通过配置 char_fold 命中 seller_city。
+    q_city = "按城市看，已签署的合同金额分别是多少？"
+    first = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q_city, "metric_id": "signed_contract_amount"}),
+    ])).run(q_city)
+    assert first.decision == "clarify"
+    resumed = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q_city,  # 模型误填回原问句，Agent 须以用户本轮输入「賣方城市」送入 _resume
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["seller_city"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("賣方城市", session=first.session)
+    assert resumed.decision == "execute"
+    assert resumed.execution is not None and resumed.execution["ok"] is True
+    assert "SELLER" in (resumed.execution.get("params") or [])
+
+    # 2) char_fold 完全由配置驱动：清空配置即不再折叠，非法配置报错。
+    cl = {"kind": "dimension_role", "term": "城市", "options": ["buyer_city", "seller_city"]}
+    assert merge_clarification_answer("賣方城市", cl, catalog.ontology, config) == "seller_city"
+    no_fold = copy.deepcopy(config)
+    no_fold["slot_filling"]["char_fold"] = {}
+    assert merge_clarification_answer("賣方城市", cl, catalog.ontology, no_fold) is None
+    bad_fold = copy.deepcopy(config)
+    bad_fold["slot_filling"]["char_fold"] = {"賣方": "卖方"}
+    with pytest.raises(ValueError, match="char_fold"):
+        merge_clarification_answer("賣方", cl, catalog.ontology, bad_fold)
+
+    # 3) metric_not_certified 纳入有界自愈：模型首跳猜错指标名后，根据 available_metrics 改选认证指标成功执行。
+    q_sign = "已签署的合同金额是多少？"
+    healed = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q_sign, "metric_id": "total_signed_amount"}),
+        ToolChoice("submit_semantic_query", {"question": q_sign, "metric_id": "signed_contract_amount"}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_sign)
+    assert healed.decision == "execute"
+    assert healed.execution is not None and healed.execution["ok"] is True
+    assert "signed_contract_amount" in healed.steps[0]["observation"]["feedback"]["available_metrics"]
+
+    # 4) 不可达时间分组（quoted_amount 按签约月份）拒答时，format_brief 附带确定性替代指标建议。
+    q_quote = "按签约月份看，我们的报价金额分别是多少？"
+    refused = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q_quote,
+            "metric_id": "quoted_amount",
+            "time_bucket_grain": "month",
+        }),
+    ])).run(q_quote)
+    assert refused.decision == "refused"
+    brief_ref = format_brief(refused)
+    suggestion = brief_ref.get("suggestion") or {}
+    assert "signed_contract_amount" in suggestion.get("alternative_metrics_with_time", [])

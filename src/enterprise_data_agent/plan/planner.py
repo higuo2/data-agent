@@ -129,7 +129,7 @@ class QueryPlanner:
             session.closed = True
             session.pending_clarification = None
             return PlanningResult(answer, {}, "closed", "clarification abandoned", session=session)
-        chosen = merge_clarification_answer(answer, session.pending_clarification or {}, self.catalog.ontology)
+        chosen = merge_clarification_answer(answer, session.pending_clarification or {}, self.catalog.ontology, self.config)
         if chosen is None:
             inspected = self.preflight.inspect(session.working_question() or session.original_question)
             plan = self._lookup._unresolved_plan(session.original_question, inspected)

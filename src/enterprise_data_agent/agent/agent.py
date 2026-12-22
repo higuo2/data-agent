@@ -39,6 +39,7 @@ class _TurnState:
     """单轮对话的瞬时执行上下文。每轮 run() 重建，不跨请求污染 DataAgent 实例。"""
 
     session: SessionState = field(default_factory=SessionState)
+    user_input: str = ""
     compiled: QueryPlan | None = None
     compiled_many: list[tuple[str, QueryPlan]] = field(default_factory=list)
     pair_question: str = ""
@@ -121,7 +122,7 @@ class DataAgent:
     def run(self, question: str, session: SessionState | None = None) -> AgentResult:
         """入口。有未回答的澄清走 _run_resume（例如用户回「买方」）；否则走 _run_new。"""
         active_session = session if session is not None else SessionState()
-        self._turn = _TurnState(session=active_session)
+        self._turn = _TurnState(session=active_session, user_input=question)
         if active_session.closed:
             return self._finish(question, "closed", "session closed")
         if self._model_block_reason:
@@ -164,7 +165,7 @@ class DataAgent:
                 return aborted
             if choice is None:
                 continue
-            prepared = self._prepare_model_step(question, choice)
+            prepared = self._prepare_model_step(question, choice, last_refusal)
             if isinstance(prepared, AgentResult):
                 return prepared
             if prepared is None:
@@ -272,6 +273,7 @@ class DataAgent:
         self,
         question: str,
         choice: ToolChoice,
+        last_refusal: tuple[str, str] | None = None,
     ) -> tuple[dict[str, Any], tuple[Any, ...] | None] | AgentResult | None:
         refused = self._reject_tool(question, choice)
         if refused is not None:
@@ -319,6 +321,8 @@ class DataAgent:
             return prepared, retained_plan
         if choice.name == "execute_plan":
             if self._turn.compiled is None and not self._turn.compiled_many:
+                if last_refusal is not None:
+                    return self._finish(question, last_refusal[0], last_refusal[1])
                 self._record_not_accepted("execute_plan", {}, "no compiled plan; call submit_semantic_query first")
                 return None
             return {}, None
@@ -672,6 +676,9 @@ class DataAgent:
         elif self._session.semantic_request:
             request = SemanticRequest.from_json(self._session.semantic_request)
         question = str(arguments["question"])
+        if self._session.pending_clarification and self._turn.user_input:
+            # 澄清恢复轮次始终把用户本轮原话交给 planner._resume，防止模型改写回原问句吞掉用户回复。
+            question = self._turn.user_input
         use_discovered = self._turn.discovered_question == question
         use_located = use_discovered and self._turn.located_question == question
         result: PlanningResult = self.planner.plan(
