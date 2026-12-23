@@ -319,6 +319,26 @@ def build_actionable_feedback(
         }
     if reason == "time_policy_required":
         grains = list((config.get("query_plan") or {}).get("time_bucket_grains") or [])
+        time_dim_ids = {
+            str(d.get("id") or "")
+            for d in catalog.ontology.get("dimensions", [])
+            if d.get("time_role") and d.get("id")
+        }
+        bad_time_filters = [
+            str(df.get("dimension_id") or "")
+            for df in (req.get("dimension_filters") or [])
+            if isinstance(df, dict) and str(df.get("dimension_id") or "") in time_dim_ids
+        ]
+        if bad_time_filters:
+            return {
+                "invalid_time_filters": bad_time_filters,
+                "allowed_time_bucket_grains": grains,
+                "hint": (
+                    f"Time dimension(s) {bad_time_filters} (time_role=true) cannot be placed in dimension_filters. "
+                    'Remove them from dimension_filters and pass date ranges in time_phrases (e.g. ["2025-10-01/2025-12-31"] or ["2025年第四季度"]), '
+                    "or grouping in time_bucket_grain."
+                ),
+            }
         time_models = {
             str(d.get("field") or "").rpartition(".")[0]
             for d in catalog.ontology.get("dimensions", [])

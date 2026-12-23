@@ -33,6 +33,8 @@ class SemanticRequest:
     dimension_filters: tuple[dict[str, Any], ...] = ()
     in_values: tuple[str, ...] = ()
     top_n: int | None = None
+    # 可选排序方向（"asc" | "desc"），缺省由编译器按降序处理。
+    sort_order: str | None = None
     # 已解析的实体字面量（如 SK-0001），供规划器做成等值过滤。
     entity_values: tuple[str, ...] = ()
     # 模型或词法提交的时间短语和币种代码。
@@ -72,6 +74,7 @@ class SemanticRequest:
             dimension_filters=_dimension_filter_tuple(raw.get("dimension_filters")),
             in_values=_optional_strings(raw.get("in_values")),
             top_n=top_n,
+            sort_order=_optional_sort_order(raw.get("sort_order")),
             entity_values=_optional_strings(raw.get("entity_values")),
             time_phrases=_optional_strings(raw.get("time_phrases")),
             currency_codes=_optional_strings(currency),
@@ -97,6 +100,7 @@ class SemanticRequest:
             dimension_filters=pick(newer.dimension_filters, self.dimension_filters),
             in_values=pick(newer.in_values, self.in_values),
             top_n=pick(newer.top_n, self.top_n),
+            sort_order=pick(newer.sort_order, self.sort_order),
             entity_values=pick(newer.entity_values, self.entity_values),
             time_phrases=pick(newer.time_phrases, self.time_phrases),
             currency_codes=pick(newer.currency_codes, self.currency_codes),
@@ -121,6 +125,7 @@ class SemanticRequest:
             ],
             "in_values": list(self.in_values),
             "top_n": self.top_n,
+            "sort_order": self.sort_order,
             "entity_values": list(self.entity_values),
             "time_phrases": list(self.time_phrases),
             "currency_codes": list(self.currency_codes),
@@ -162,6 +167,15 @@ def _top_n(value: Any) -> int | None:
     if number < 1:
         raise ValueError("top_n must be a positive integer")
     return number
+
+
+def _optional_sort_order(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    norm = str(value).strip().casefold()
+    if norm not in {"asc", "desc"}:
+        raise ValueError("sort_order must be 'asc' or 'desc'")
+    return norm
 
 
 def _optional_bool(value: Any) -> bool:

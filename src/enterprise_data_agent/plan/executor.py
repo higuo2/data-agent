@@ -304,7 +304,7 @@ class QueryExecutor:
         if canonical_filter:
             # 规范实体过滤在映射合并之后做：源 id 分组已并到 canonical，直接等值比。
             aligned = [row for row in aligned if str(row[dim_idx]) == canonical_filter]
-        aligned.sort(key=lambda item: item[metric_idx] or 0, reverse=True)
+        aligned.sort(key=lambda item: item[metric_idx] or 0, reverse=bool(mapping.get("descending", True)))
         top_n = mapping.get("top_n")
         if top_n:
             aligned = self._top_n_per_currency(aligned, columns, int(top_n))

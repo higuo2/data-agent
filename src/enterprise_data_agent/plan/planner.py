@@ -277,7 +277,11 @@ class QueryPlanner:
             )
         if len(proposal.metric_ids) == 1:
             metric = self.metrics_by_id.get(proposal.metric_ids[0])
-            if metric is not None and self._agg._named_parent_fanout(question, str(metric.get("model") or "")):
+            if (
+                metric is not None
+                and self._agg._named_parent_fanout(question, str(metric.get("model") or ""))
+                and not self._lookup._should_route_metric_to_master_detail(question, inspected, metric, proposal)
+            ):
                 return PlanningResult(
                     question, inspected, "refused", "fanout_risk",
                     session=session, slots=proposal,
@@ -601,17 +605,45 @@ class QueryPlanner:
         return None
 
     def _metric_evidence_score(self, question: str, metric: dict[str, Any]) -> float:
-        """诊断分：评估模型提交的指标与问句之间的语义/词法证据（替代字面子串剪枝）。"""
+        """诊断分：评估模型提交的指标与问句之间的业务主体证据（剥离通用聚合后缀，避免「银行交易总额」误撞「贷款总额」）。"""
         mid = str(metric.get("id") or "").strip()
         if mid and mid.casefold() in (question or "").casefold():
             return 1.0
         aliases = [str(alias) for alias in metric.get("aliases") or [] if alias]
         score = _term_evidence_score(
-            question, aliases, [str(metric.get("display_name") or ""), str(metric.get("description") or "")], self.config,
+            question,
+            aliases,
+            [str(metric.get("display_name") or ""), str(metric.get("grain") or "")],
+            self.config,
+            strip_generic=True,
         )
         if 0.0 < score < 0.7 and str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"} and question_has_phrase(question, self.config, "count_phrases"):
             return 0.7
         return score
+
+    def _is_shadowed_by_unmodeled_table(self, metric: dict[str, Any], inspected: dict[str, Any]) -> bool:
+        """同系统未建模表影子拦截：若同系统内某张无任何认证指标的表在检索分上显著高于所选指标表，说明问句指向未建模业务对象。"""
+        model_ref = str(metric.get("model") or "")
+        if "." not in model_ref:
+            return False
+        sys_id = model_ref.split(".", 1)[0]
+        modeled_tables = {
+            str(m.get("model") or "")
+            for m in self.catalog.ontology.get("metrics", [])
+            if not _is_candidate(m) and m.get("model")
+        }
+        cand_scores = {
+            str(item.get("table") or ""): float(item.get("score") or 0.0)
+            for item in (inspected.get("candidate_tables") or [])
+            if item.get("table")
+        }
+        chosen_score = cand_scores.get(model_ref, 0.0)
+        for tref, tscore in cand_scores.items():
+            if not tref.startswith(f"{sys_id}.") or tref == model_ref or tref in modeled_tables:
+                continue
+            if tscore > chosen_score + 0.05:
+                return True
+        return False
 
     def _prepare_model_request(
         self,
@@ -631,10 +663,11 @@ class QueryPlanner:
             metric = self.metrics_by_id.get(metric_ids[0])
             if metric is not None and not _is_candidate(metric):
                 score = self._metric_evidence_score(question, metric)
-                # B13 零证据闸：实体单号问句（如「还欠多少钱」）要求达到配置 ngram 阈值；
-                # 一般语义改写仅阻断完全零证据（0.0）的胡乱套用。
+                # B13 零证据闸 + 未建模表影子拦截：实体单号问句要求达到配置 ngram 阈值；
+                # 一般语义改写阻断业务主体零证据（0.0）或同系统未建模表显著更匹配的偷换套用。
                 min_score = cfg["min_metric_ngram_overlap"] if has_entity else 0.0
-                blocked = (score < min_score) if has_entity else (score <= 0.0)
+                shadowed = (score < 1.0) and self._is_shadowed_by_unmodeled_table(metric, inspected)
+                blocked = (score < min_score) if has_entity else (score <= 0.0 or shadowed)
                 if blocked:
                     metric_ids = ()
                     dropped = request.metric_id

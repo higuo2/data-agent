@@ -247,6 +247,9 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     strip_tokens = raw.get("strip_tokens") or []
     if not isinstance(strip_tokens, list):
         raise ValueError("slot_filling.strip_tokens must be a list")
+    generic_terms = raw.get("generic_metric_terms") or []
+    if not isinstance(generic_terms, list):
+        raise ValueError("slot_filling.generic_metric_terms must be a list")
     reject_markers = raw.get("value_reject_markers") or []
     if not isinstance(reject_markers, list):
         raise ValueError("slot_filling.value_reject_markers must be a list")
@@ -270,6 +273,7 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
         "abandon_phrases": abandon,
         "value_connectors": connectors,
         "strip_tokens": strip_tokens,
+        "generic_metric_terms": [str(item).strip() for item in generic_terms if str(item).strip()],
         "value_reject_markers": [str(item) for item in reject_markers if str(item).strip()],
         "metric_ngram_sizes": ngram_sizes,
         "min_metric_ngram_overlap": overlap,
@@ -529,7 +533,27 @@ def _evidence_tokens(text: str) -> set[str]:
     return {x.casefold() for x in _EVIDENCE_TOKEN.findall(text or "") if len(x) > 1}
 
 
-def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[str], config: dict[str, Any]) -> float:
+def _strip_generic_terms(text: str, generics: list[str]) -> str:
+    cleaned = text
+    for term in sorted(generics, key=len, reverse=True):
+        if not term:
+            continue
+        low = term.casefold()
+        if low.isascii():
+            cleaned = re.sub(r"(?<![a-z0-9_])" + re.escape(low) + r"(?![a-z0-9_])", " ", cleaned)
+        else:
+            cleaned = cleaned.replace(low, " ")
+    return cleaned
+
+
+def _term_evidence_score(
+    question: str,
+    aliases: list[str],
+    extra_terms: list[str],
+    config: dict[str, Any],
+    *,
+    strip_generic: bool = False,
+) -> float:
     """评估模型提交的认证指标/维度与问句之间的词法/子串/ngram 重叠证据分。"""
     cfg = _slot_config(config)
     text = fold_text(question or "", config).casefold()
@@ -538,18 +562,24 @@ def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[st
         return 1.0
     if hit == "subsequence":
         return 0.8
+    generics = cfg.get("generic_metric_terms") or []
+    q_eff = _strip_generic_terms(text, generics) if strip_generic and generics else text
     sizes = cfg["metric_ngram_sizes"]
-    qgrams = _char_ngrams(text, sizes) if sizes else set()
-    qtokens = _evidence_tokens(text)
+    qgrams = _char_ngrams(q_eff, sizes) if sizes else set()
+    qtokens = _evidence_tokens(q_eff)
     best = 0.0
     for term in (*aliases, *extra_terms):
         if not term:
             continue
-        if sizes and qgrams and _has_cjk(term):
-            grams = _char_ngrams(term, sizes)
+        folded_term = fold_text(term, config).casefold()
+        t_eff = _strip_generic_terms(folded_term, generics) if strip_generic and generics else folded_term
+        if not t_eff.strip():
+            continue
+        if sizes and qgrams and _has_cjk(t_eff):
+            grams = _char_ngrams(t_eff, sizes)
             if grams:
                 best = max(best, len(grams & qgrams) / len(grams))
-        ttokens = _evidence_tokens(term)
+        ttokens = _evidence_tokens(t_eff)
         if qtokens and ttokens:
             best = max(best, len(qtokens & ttokens) / len(ttokens))
     return best

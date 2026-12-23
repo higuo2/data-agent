@@ -15,7 +15,7 @@ from .semantic import SemanticRequest
 from .slots import (
     SessionState, _is_candidate, bind_in_values_dimension,
     build_dimension_filter_clause, check_unknown_value_filters,
-    extract_slots, fold_text,
+    dimension_evidence_score, extract_slots, fold_text,
 )
 
 
@@ -382,6 +382,12 @@ class LookupPlanCompiler:
                 return None, "insufficient_evidence"
             flt = {"field_id": str(bound_dim["field"]), "op": "eq" if len(vals) == 1 else "in", "value": vals[0] if len(vals) == 1 else vals}
             return self._build_row_sample_plan(fact, [flt], question=question), "ready"
+        if slots.source == "model":
+            if not any(
+                dimension_evidence_score(question, d, self.catalog.ontology, self.metrics_by_id, (), self.config) > 0.0
+                for d in proj_dims
+            ):
+                return None, "insufficient_evidence"
         return self._distinct_values_plan(fact, proj_dims, []), "ready"
 
     def _distinct_values_plan(self, fact: Table, dims: list[dict[str, Any]], filters: list[dict[str, Any]]) -> QueryPlan:
@@ -806,7 +812,10 @@ class LookupPlanCompiler:
         checks = [
             (d, tuple(str(v) for v in df.get("values") or [] if str(v).strip()))
             for df in slots.dimension_filters
-            if (d := self.dimensions_by_id.get(str(df.get("dimension_id") or ""))) is not None and not _is_candidate(d)
+            if (d := self.dimensions_by_id.get(str(df.get("dimension_id") or ""))) is not None
+            and not _is_candidate(d)
+            and not d.get("time_role")
+            and not d.get("snapshot_role")
         ]
         dims = self._value_dimensions(slots)
         legacy_vals = tuple(dict.fromkeys([*slots.in_values, *extra_values]))

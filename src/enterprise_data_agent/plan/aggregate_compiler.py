@@ -5,7 +5,7 @@ window/bucket resolution, currency policy, and canonical entity mapping.
 """
 from __future__ import annotations
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Callable
 from ..catalog import Catalog, Table
 from ..retrieve.ambiguity import term_in_question
@@ -73,11 +73,16 @@ class AggregatePlanCompiler:
         }
         limit = int(self.pcfg["default_limit"])
         order_by: list[dict[str, Any]] = []
+        descending = (slots.sort_order != "asc")
         if slots.top_n and mapping is None:
             limit = int(slots.top_n)
-            order_by = [{"target": "metric_0", "descending": True}]
-        if mapping is not None and slots.top_n:
-            mapping["top_n"] = int(slots.top_n)
+            order_by = [{"target": "metric_0", "descending": descending}]
+        elif slots.sort_order and mapping is None:
+            order_by = [{"target": "metric_0", "descending": descending}]
+        if mapping is not None and (slots.top_n or slots.sort_order):
+            if slots.top_n:
+                mapping["top_n"] = int(slots.top_n)
+            mapping["descending"] = descending
         return QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
             "source_id": fact.system_id,
@@ -174,6 +179,8 @@ class AggregatePlanCompiler:
             fdim = self.dimensions_by_id.get(str(df.get("dimension_id") or ""))
             if fdim is None or _is_candidate(fdim):
                 return [], [], None, None, ("unknown_field" if fdim is None else "dimension_not_reachable")
+            if fdim.get("time_role"):
+                return [], [], None, None, "time_policy_required"
             if fdim.get("snapshot_role"):
                 snap_val = str(snapshot.get("value") or "") if snapshot else ""
                 snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
@@ -657,8 +664,11 @@ class AggregatePlanCompiler:
         }, None
 
     def _phrase_interval(self, text: str) -> tuple[str, str] | None:
-        """将配置中的相对年/月短语或绝对年份归一化为半开区间 [start, end_exclusive)。"""
+        """将配置中的相对年/月短语、绝对年份或标准 ISO 日期/区间归一化为半开区间 [start, end_exclusive)。"""
         raw = str(text or "").strip()
+        iso = self._iso_interval(raw)
+        if iso is not None:
+            return iso
         if re.fullmatch(r"\d{4}", raw):
             year = int(raw)
             return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
@@ -706,6 +716,49 @@ class AggregatePlanCompiler:
                         return f"{start_y:04d}-{start_m + 1:02d}-01", f"{end_y:04d}-{end_m + 1:02d}-01"
                     except (TypeError, ValueError):
                         return None
+        return None
+
+    @staticmethod
+    def _iso_interval(raw: str) -> tuple[str, str] | None:
+        """标准 ISO 日期/区间解析：YYYY-MM-DD/YYYY-MM-DD、YYYY-MM-DD..YYYY-MM-DD、YYYY-MM/YYYY-MM、YYYY-MM、YYYY-MM-DD。"""
+        m_days = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\s*(?:/|\.\.|~|\bto\b)\s*(\d{4}-\d{2}-\d{2})", raw, re.I)
+        if m_days:
+            try:
+                start = date.fromisoformat(m_days.group(1))
+                end = date.fromisoformat(m_days.group(2))
+            except ValueError:
+                return None
+            if start > end:
+                return None
+            return start.isoformat(), (end + timedelta(days=1)).isoformat()
+        m_months = re.fullmatch(r"(\d{4})-(\d{2})\s*(?:/|\.\.|~|\bto\b)\s*(\d{4})-(\d{2})", raw, re.I)
+        if m_months:
+            try:
+                sy, sm, ey, em = (int(m_months.group(i)) for i in range(1, 5))
+                start = date(sy, sm, 1)
+                end_first = date(ey, em, 1)
+            except ValueError:
+                return None
+            if start > end_first:
+                return None
+            ny, nm = (ey + 1, 1) if em == 12 else (ey, em + 1)
+            return start.isoformat(), f"{ny:04d}-{nm:02d}-01"
+        m_month = re.fullmatch(r"(\d{4})-(\d{2})", raw)
+        if m_month:
+            try:
+                y, m = int(m_month.group(1)), int(m_month.group(2))
+                start = date(y, m, 1)
+            except ValueError:
+                return None
+            ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+            return start.isoformat(), f"{ny:04d}-{nm:02d}-01"
+        m_day = re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw)
+        if m_day:
+            try:
+                d = date.fromisoformat(raw)
+            except ValueError:
+                return None
+            return d.isoformat(), (d + timedelta(days=1)).isoformat()
         return None
 
     def _as_of_date(self) -> str:

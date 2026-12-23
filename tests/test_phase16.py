@@ -861,3 +861,113 @@ def test_real_mysql_readonly_smoke(config):
         assert "parts" not in defaulted.execution
         assert defaulted.execution["params"] == ["D"]
         assert defaulted.execution["rows"][0][0] < 103261740
+
+
+def test_cut1_redline_guards_and_cut2_iso_time_sort_order(config, tmp_path, monkeypatch):
+    from enterprise_data_agent.plan.semantic import SemanticRequest
+
+    driver = _build_bird_mysql_driver()
+    coexist_cat, connector_for = _build_coexist_workspace(tmp_path, config, driver, monkeypatch)
+    enabled = copy.deepcopy(config)
+    enabled["model"]["enabled"] = True
+
+    # 1) Cut 1A: 「银行交易总额是多少？」shares generic「总额」& system word「银行」but lacks「贷款」-> MUST refuse (never substitute loan!)
+    bf14 = DataAgent(coexist_cat, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "银行交易总额是多少？",
+            "metric_id": "bird_loan_amount",
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "银行交易总额是多少？",
+            "metric_id": "bird_loan_amount",
+        }),
+    ]), connector_for=connector_for).run("银行交易总额是多少？")
+    assert bf14.decision == "refused"
+    assert bf14.execution is None
+
+    # 2) Cut 1B: Unfiltered distinct_values with zero-evidence cross-system dimension (BF15) -> MUST refuse!
+    bf15 = DataAgent(coexist_cat, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "List all the withdrawals in cash transactions that the client with the id 3356 makes.",
+            "dimension_ids": ["payer_customer"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "List all the withdrawals in cash transactions that the client with the id 3356 makes.",
+            "dimension_ids": ["payer_customer"],
+        }),
+    ]), connector_for=connector_for).run("List all the withdrawals in cash transactions that the client with the id 3356 makes.")
+    assert bf15.decision == "refused"
+    assert bf15.execution is None
+
+    # 3) Cut 2A + 2B: time_role in dimension_filters refuses with time_policy_required (NOT unknown_value clarify),
+    #    and resubmitting ISO date range "2025-10-01/2025-12-31" in time_phrases executes cleanly!
+    fx03 = DataAgent(coexist_cat, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "2025 年第四季度（10 月到 12 月）签下来的合同，按币种分别有多少含税金额？",
+            "metric_id": "signed_contract_amount",
+            "dimension_filters": [{"dimension_id": "contract_signed_month", "op": "eq", "values": ["2025-10-01/2025-12-31"]}],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "2025 年第四季度（10 月到 12 月）签下来的合同，按币种分别有多少含税金额？",
+            "metric_id": "signed_contract_amount",
+            "time_phrases": ["2025-10-01/2025-12-31"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ]), connector_for=connector_for).run("2025 年第四季度（10 月到 12 月）签下来的合同，按币种分别有多少含税金额？")
+    assert fx03.decision == "execute"
+    assert fx03.steps[0]["observation"]["reason"] == "time_policy_required"
+    assert fx03.steps[0]["observation"]["feedback"]["invalid_time_filters"] == ["contract_signed_month"]
+    assert fx03.plan["time"]["start"] == "2025-10-01"
+    assert fx03.plan["time"]["end_exclusive"] == "2026-01-01"
+    assert fx03.execution["ok"] is True
+
+    # ISO month range & reversed range guard
+    planner = QueryPlanner(coexist_cat, config, connector_for=connector_for)
+    mrange = planner.plan("2025 年第四季度签约合同金额", execute=True, request=SemanticRequest.from_json({
+        "question": "2025 年第四季度签约合同金额",
+        "metric_id": "signed_contract_amount",
+        "time_phrases": ["2025-10..2025-12"],
+    }))
+    assert mrange.decision == "execute"
+    assert mrange.plan.time["start"] == "2025-10-01"
+    assert mrange.plan.time["end_exclusive"] == "2026-01-01"
+
+    bad_range = planner.plan("2025 年签约合同金额", execute=True, request=SemanticRequest.from_json({
+        "question": "2025 年签约合同金额",
+        "metric_id": "signed_contract_amount",
+        "time_phrases": ["2025-12-31/2025-10-01"],
+    }))
+    assert bad_range.decision == "refused"
+    assert bad_range.reason == "time_policy_required"
+
+    # 4) Cut 2C: sort_order ("asc" | "desc") + top_n on MySQL aggregate
+    asc_res = DataAgent(coexist_cat, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "哪个地区的银行贷款总额最低？",
+            "metric_id": "bird_loan_amount",
+            "dimension_ids": ["bird_district_region"],
+            "sort_order": "asc",
+            "top_n": 1,
+        }),
+        ToolChoice("execute_plan", {}),
+    ]), connector_for=connector_for).run("哪个地区的银行贷款总额最低？")
+    assert asc_res.decision == "execute"
+    assert "ORDER BY `metric_0` ASC LIMIT 1" in asc_res.execution["sql"]
+    assert asc_res.execution["rows"] == [(80000.0, "South Moravia")]
+
+    desc_res = DataAgent(coexist_cat, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "哪个地区的银行贷款总额最高？",
+            "metric_id": "bird_loan_amount",
+            "dimension_ids": ["bird_district_region"],
+            "sort_order": "desc",
+            "top_n": 1,
+        }),
+        ToolChoice("execute_plan", {}),
+    ]), connector_for=connector_for).run("哪个地区的银行贷款总额最高？")
+    assert desc_res.decision == "execute"
+    assert "ORDER BY `metric_0` DESC LIMIT 1" in desc_res.execution["sql"]
+    assert desc_res.execution["rows"] == [(200000.0, "Prague")]
+
+    with pytest.raises(ValueError, match="sort_order"):
+        SemanticRequest.from_json({"question": "q", "sort_order": "random"})

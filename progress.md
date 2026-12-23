@@ -32,12 +32,12 @@
 
 - **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **367 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **366 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **368 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **367 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（7 系统：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` MySQL 同目录共存校验全绿）
-  - **正式 56 题多引擎 Golden Eval v1 基线**（`testdata/golden_eval.json`，覆盖 7 系统：`bird_financial` 16 题 + `bird_student_club` 14 题 + `rms` 11 题 + 原 4 夹具与核心红线 15 题，含 `bird-bench/mini_dev` 英文原题）：
+  - **正式 56 题多引擎 Golden Eval v1/v2 大盘**（`testdata/golden_eval.json`，覆盖 7 系统：`bird_financial` 16 题 + `bird_student_club` 14 题 + `rms` 11 题 + 原 4 夹具与核心红线 15 题，含 `bird-bench/mini_dev` 英文原题）：
     - 离线检索大盘（`python scripts/run_golden_eval.py --mode retrieval`）：**54/56**（`system_acc=95.56%`、`table_top5=95.56%`、`bird_student_club=100%`、`rms=100%`、`contracts/crm/finance/sales/redline=100%`）
-    - 真实大模型 + 真实 MySQL 8.0.29 + SQLite Live 大盘（`python scripts/run_golden_eval.py --mode live`，`out/golden_eval_live.json`）：**50/56 passed**｜`system_acc=97.78%`｜`table_top5=95.56%`｜`decision_acc=91.67%`｜`false_refusal=2/35 (5.71%)`｜`redline_breaches=2/13`（核心红线 `RL01–RL08` 8/8、MySQL #2 `bird_student_club` 14/14、零代码改 `src/` 全部 100%；仅存 2 处未建模 `bird_financial.trans` 偷换突破 `BF14`/`BF15` 与 1 处 `time_role` 误填进 `dimension_filters` 的契约改进项 `FX03`，已记入 bad case 池）
+    - 真实大模型 + 真实 MySQL 8.0.29 + SQLite Live 大盘 **v2（第一刀+第二刀落地后，`out/golden_eval_live_v2.json`）**：**52/56 passed**（较 v1 `50/56` 提升）｜`system_acc=97.78%`｜`table_top5=95.56%`｜**`decision_acc=95.83%`（46/48，较 v1 +4.16%）**｜`false_refusal=2/35 (5.71%)`｜**`redline_breaches=0/13`（红线突破清零，`BF14`/`BF15` 与 `RL01–RL08` 13/13 零突破；`FX03` 修复，`contracts` 3/3、`bird_student_club` 14/14 全绿）**
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
   - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
@@ -113,6 +113,7 @@ src/enterprise_data_agent/
 - **P1 / P2-1（函数拆解与公共工具归一化）**：拆解 `_aggregate_plan`/`_run_model`/`_apply_mapping`/`_validate_detail` 等长函数；归一化 `resolve_identifier_table`、`sample_distinct_values`、`composition_sides`、`validate_pack`、`format_expired_caveat`；修复 `retrieval.py` 缺失 `divide` 左右键（`numerator`/`denominator`）的索引隐患；补齐 `relationships` 别名 IDF 加权与 `canonical_entities.source_keys` 检索传播。
 - **P2-2（大文件模块化拆分与通用语义边界收口）**：
   - 新增 5 个无状态/叶子模块（`plan/plan_types.py`、`plan/sql_renderer.py`、`plan/aggregate_compiler.py`、`plan/lookup_compiler.py`、`agent/discovery.py`），原文件保留完整 `re-export` 兼容；`planner.py` 从 2,154 行拆分瘦身，全库保持按职责分模块、单向依赖、0 循环依赖。
+- **Agent 质量打磨：第一刀 + 第二刀（红线清零与时间/排序算子扩展，2026-12-23）**：① **业务主体残差证据闸 + 同系统未建模表影子拦截**（`config.slot_filling.generic_metric_terms` + `slots.py` + `planner.py`）：评估非精确别名命中时剥离通用聚合后缀（`总额`/`数量`/`amount` 等）并剔除自由描述中的系统名干扰，且当同系统内未建模表检索分显著高于所选指标表时拦截偷换（彻底阻断 `BF14`「银行交易总额」偷换 `loan_amount`）；② **无过滤 `distinct_values` 零证据底线**（`lookup_compiler.py`）：阻止模型在未建模问句上跨库乱查无关 `SELECT DISTINCT`（彻底阻断 `BF15`）；③ **`time_role` 误入 `dimension_filters` 契约保护**（`lookup_compiler.py`/`aggregate_compiler.py`/`discovery.py`）：跳过 enum 值域误澄清并直接以 `time_policy_required` 提示改用 `time_phrases`；④ **标准 ISO 日期区间算子**（`aggregate_compiler.py:_iso_interval`）：原生支持 `YYYY-MM-DD/YYYY-MM-DD`、`YYYY-MM..YYYY-MM`、`YYYY-MM`、`YYYY-MM-DD` 转半开区间 `[start, end_exclusive)` 并校验起止顺序，彻底修复 `FX03`；⑤ **`sort_order: "asc" | "desc"` 算子**（`semantic.py`/`aggregate_compiler.py`/`executor.py`）：支持按指标升序/降序排名配合 `top_n` 查询最高/最低。
 - **结构化契约、澄清红线收回与无脏状态重试（「第一刀」彻底封口，2026-12-23）**：① `SemanticRequest` 新增结构化 `dimension_filters: [{"dimension_id", "op": "eq"|"in"|"ne", "values"}]`（严禁 `field_id`/`sql`/`joins` 等物理键）与 `include_mapping: bool`，支持多维 AND 过滤、聚合纯 `WHERE` 过滤（不强塞 `GROUP BY`）、`distinct_values` 条件过滤投影与结构化主数据跨源映射明细（模型路径不再依赖 `mapping_lookup_phrases` 短语表）；② **模型路径彻底退役扁平 `in_values`**：`config/default.json`、`planner.py`、`lookup_compiler.py`、`aggregate_compiler.py` 与 `discovery.py` 对模型路径任何 `in_values` 一律以 `dimension_filter_required` 拒绝并返回含 `available_dimensions` 的 `dimension_filters` 改写提示（旧 `in_values` 仅留给已冻结的无模型词法路径）；③ **收回澄清控制权（严守 `AGENTS.md` 第 5 条红线）**：`planner.py:_resume` 彻底删除 `dimension_role` 模型代选分支（角色澄清只认用户明示回答），并为 `metric` 恢复轮补充正相关证据校验（用户回复「随便」等敷衍内容不再被模型代选放行）；④ **零证据指标闸决策（选 B 维持现状）**：保留非单号场景 `score <= 0.0` 底线防 `headcount` 误配，待 Phase 16 多库 Golden Eval 大盘实测后再按真实误杀率评估是否升级为向量相似度闸；⑤ `check_unknown_value_filters` / `find_sibling_dimensions_for_values` 值域未命中时自动反查同表兄弟维并给改维建议；`agent.py` 收口 `overlay()` 至澄清恢复轮并将 `submit_semantic_query` 纳入连续重复调用熔断；删除本地过期的 `OVERDESIGN_AUDIT.md`，正式冻结无模型词法路径并取消人为 800 行文件上限。
 - **去过度设计瘦身与交互收口（2026-12-23 Top 5 + 实测闭环）**：① 模型路径移除维度词法零证据静默删除与 `missing_witness` 否决，聚合编译器 `strict=True` 对模型提交的不可达维度直接报 `dimension_not_reachable`（禁止 `continue` 静默丢维），同时保留指标零相关底线防张冠李戴与严格口径反问；② 澄清恢复优先精确匹配中文别名并支持回复轮次直接采纳模型选出的 `options` 内唯一 `metric_id`/`dimension_id`（同时在已定单指标时跳过 `_paired_metrics`），彻底消除「已经签约的 / 签约金额不是报价金额 / 合同金额」澄清死循环；③ 路由精简为仅拦明确 SQL 写指令/DDL（`DROP/DELETE FROM/TRUNCATE/INSERT INTO/UPDATE ... SET/ALTER TABLE`）与显式删除，彻底删除中文文法正则与口语写动词穷举，自然语言改数据交由只读工具集与只读 Connector 兜底，并在 `agent.py` 增加连续相同工具调用熔断（防模型反复空转 `route`）；④ 模型路径停用短语表劫持查询形态（删除「疑问词 ≥ 2 强制改点查」过拟合补丁，无过滤行抽样改由 `SemanticRequest.top_n` 显式表达），无指标单维过滤补齐 `unknown_value` 值域核对，且未查 `discover_schema` 或已带 `dimension_ids`/`in_values`/`top_n` 时不再误拉进指标反问；⑤ `distinct_values` 与 `row_sample` 在 `executor.py` 启用 `limit+1` 截断探测并透传 `truncated=True` 与 `truncation_note`，禁止把 `LIMIT 10` 截断行数当真实总数报出；⑥ 全仓停用子序列别名匹配（`alias_match: "ngram"`）、检索改用 `term_in_question`、禁止 `normalize_dimension_values` 从问句偷加过滤、清理 `tool_prompt` 领域例句及 `models/rms` 枚举别名；冻结 `config/default.json` 的 `char_fold` 停止手工补字（后续统一交由通用繁简库或 LLM/向量处理）。
 
@@ -158,7 +159,12 @@ src/enterprise_data_agent/
 - **目录与 pack**：MySQL Connector 支持只读 `information_schema` 扫表/列/主外键后，复用 `cli catalog` 与 `cli profile` 生成 `candidate` 并经人审进入 `models/bird_<库名>/`；`models/rms/` 用 SQLite Connector。整份 BIRD 数据不入 Git；无只读账号或库文件时不虚构数据。
 - **验收断言**：`rms` 与 `bird_*` 同目录共存不串库、黄金表入 Top-5、歧义反问、现有夹具 Q001/Q018/香港决策零退化；单测用假 MySQL Connector 证明接入第二个 MySQL 库不新增 Python 模块；真库测试无环境变量自动跳过。
 
-### Phase 17 — HTTP 服务
+### 当前优先级：聚焦 Agent 核心质量（Phase 17 HTTP 服务按用户决定暂缓）
+
+- **第三刀 — Hybrid Search 实盘提准**：启用并对比评测 `BAAI/bge-m3` 混合检索在 56 题 Golden Eval（攻克 `BF06`/`BF11` 跨语种/同义词召回）与 30 系统 / 544 表大目录上的 `system_acc` 与 `table_top5` 提升。
+- **第四刀 — 多步对比与受控派生分析**：支持同比/环比/占比/跨期对比（Agent 连续发起多次已认证 `SemanticRequest` 取数 + 确定性派生计算工具，零模型写 SQL），对标主管「多步分析 Worker」北極星。
+
+### Phase 17 — HTTP 服务（已暂缓，按需重启）
 
 **目的**：提供标准库 WSGI 接口供外部提交问句、恢复澄清并支持多 worker 共享会话库（不引入 Web 框架）。
 
