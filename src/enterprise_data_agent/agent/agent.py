@@ -287,7 +287,12 @@ class DataAgent:
         call_sig = (choice.name, json.dumps(choice.arguments, sort_keys=True, ensure_ascii=False))
         self._turn.consecutive_repeats = (self._turn.consecutive_repeats + 1) if call_sig == self._turn.last_call_sig else 0
         self._turn.last_call_sig = call_sig
-        if (choice.name == "route" and self._turn.consecutive_repeats >= 1) or (choice.name != "submit_semantic_query" and self._turn.consecutive_repeats >= 2):
+        is_repeated_submit = (
+            choice.name == "submit_semantic_query"
+            and self._turn.consecutive_repeats >= 1
+            and not (self._turn.unknown_value_retried and last_refusal is None)
+        )
+        if (choice.name == "route" and self._turn.consecutive_repeats >= 1) or is_repeated_submit or (self._turn.consecutive_repeats >= 2):
             if self._turn.executions:
                 return self._finish(question, "answer_with_caveat", self._turn.caveat_reason) if self._turn.caveat_reason else self._finish(question, "execute", "ready")
             return self._finish(question, *(last_refusal or ("refused", f"repeated_tool_call:{choice.name}")))

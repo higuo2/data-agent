@@ -97,10 +97,10 @@ def test_persistent_invalid_top_n_stops_bounded(catalog, config):
     result = DataAgent(catalog, _enabled(config), FakeModel([bad() for _ in range(20)])).run(
         "哪个客户的已签合同额最高？")
     assert result.decision == "refused"
-    assert result.reason == "max_steps"
+    assert result.reason == "repeated_tool_call:submit_semantic_query"
     assert result.execution is None
     submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
-    assert submits
+    assert len(submits) == 1
     assert all(step["observation"].get("accepted") is False for step in submits)
 
 
@@ -139,7 +139,7 @@ def test_persistent_system_mismatch_stops_bounded(catalog, config):
     result = DataAgent(catalog, _enabled(config), FakeModel([bad() for _ in range(20)])).run(
         "去年签署的合同总金额是多少？")
     assert result.decision == "refused"
-    assert result.reason == "max_steps"
+    assert result.reason == "repeated_tool_call:submit_semantic_query"
     assert result.execution is None
     assert "execute_plan" not in _names(result)
     submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
@@ -147,7 +147,7 @@ def test_persistent_system_mismatch_stops_bounded(catalog, config):
         step for step in submits
         if "system_mismatch" in str(step["observation"].get("reason") or "")
     ]
-    assert len(mismatches) == 1  # 只有第一次；其后原样重交被剥离，不再空转
+    assert len(mismatches) == 1  # 连续原样重交直接触发熔断，不再空转到 max_steps
 
 
 def test_same_mismatched_system_resubmission_is_stripped(catalog, config):
@@ -379,10 +379,11 @@ def test_tool_prompt_names_tools_and_semantic_fields(config):
     for leaky in ("O0001", "C001", "HIRED", "候选人"):
         assert leaky not in prompt
     for field in (
-        "question", "metric_id", "dimension_ids", "time_bucket_grain", "time_phrases",
-        "currency_codes", "comparisons", "in_values", "top_n", "entity_values", "system_id",
+        "question", "metric_id", "dimension_ids", "dimension_filters", "time_bucket_grain", "time_phrases",
+        "currency_codes", "comparisons", "top_n", "entity_values", "system_id",
     ):
         assert field in prompt
+    assert "in_values" not in prompt
 
 
 def test_prompts_limits_and_clarification_text_come_from_config(catalog, config, monkeypatch):
@@ -854,7 +855,7 @@ def test_insufficient_evidence_feeds_back_once_and_can_clarify(catalog, config):
 
 
 def test_persistent_insufficient_evidence_stops_after_one_feedback(catalog, config):
-    # 反复提交同样证据不足的请求：只喂回一次，第二次同拒绝即终止，不查库。
+    # 反复提交完全相同的证据不足请求：连续相同 submit_semantic_query 在第 2 次直接触发熔断终止，不浪费重复编译、不查库。
     question = "客户 1 的联系人在哪个城市？"
     result = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {"question": question}) for _ in range(20)
@@ -863,7 +864,7 @@ def test_persistent_insufficient_evidence_stops_after_one_feedback(catalog, conf
     assert result.reason == "insufficient_evidence"
     assert result.execution is None
     submits = [step for step in result.steps if step["tool"] == "submit_semantic_query"]
-    assert len(submits) == 2
+    assert len(submits) == 1
     assert all(step["observation"].get("decision") == "refused" for step in submits)
 
 
@@ -1970,20 +1971,27 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
 def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalog, config):
     coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
 
-    # 1) 多维 + in_values（含繁体「內推」）必须绑定到真实含值维度，绝不静默丢弃过滤条件！
+    # 1) 模型路径多维 + 扁平 in_values 必须拒绝（不猜列归属）并提示改用结构化 dimension_filters，模型改交后即执行！
     referral = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "內推來的人是應聘什麼職位的？",
             "dimension_ids": ["rms_candidates_position", "rms_candidates_source"],
             "in_values": ["內推"],
         }),
+        ToolChoice("submit_semantic_query", {
+            "question": "內推來的人是應聘什麼職位的？",
+            "dimension_ids": ["rms_candidates_position"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_source", "op": "eq", "values": ["內推"]}],
+        }),
         ToolChoice("execute_plan", {}),
     ])).run("內推來的人是應聘什麼職位的？")
     assert referral.decision == "execute"
-    assert referral.plan["query_mode"] == "row_sample"
+    assert referral.steps[0]["observation"]["decision"] == "refused"
+    assert "dimension_filters" in referral.steps[0]["observation"]["feedback"]["hint"]
+    assert referral.plan["query_mode"] == "distinct_values"
     assert referral.execution["params"] == ["内推"]
     assert referral.execution["row_count"] == 1
-    assert "前端工程师" in referral.execution["rows"][0]
+    assert [list(r) for r in referral.execution["rows"]] == [["前端工程师"]]
 
     # 无法绑定到任何维度的 in_values 必须拒绝，绝不能退回无过滤 SELECT DISTINCT
     unbound = DataAgent(coexist_cat, _enabled(config), FakeModel([
@@ -2287,3 +2295,23 @@ def test_cut1_structured_dimension_filters_sibling_feedback_and_clean_retry(cata
             "question": "q",
             "dimension_filters": [{"dimension_id": "rms_candidates_status", "field_id": "rms.candidates.status", "values": ["HIRED"]}],
         })
+
+    # 7) 模型路径聚合多维 + 扁平 in_values 也必须拒绝（不猜 dimensions[0]），且提示改用 dimension_filters
+    agg_flat = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "前端岗位已录用的候选人有多少？",
+            "metric_id": "rms_candidates_count",
+            "dimension_ids": ["rms_candidates_position", "rms_candidates_status"],
+            "in_values": ["HIRED"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "前端岗位已录用的候选人有多少？",
+            "metric_id": "rms_candidates_count",
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["HIRED"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("前端岗位已录用的候选人有多少？")
+    assert agg_flat.decision == "execute"
+    assert agg_flat.steps[0]["observation"]["decision"] == "refused"
+    assert "dimension_filters" in agg_flat.steps[0]["observation"]["feedback"]["hint"]
+    assert agg_flat.execution["params"] == ["HIRED"]

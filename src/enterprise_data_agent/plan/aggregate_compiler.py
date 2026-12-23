@@ -179,6 +179,8 @@ class AggregatePlanCompiler:
                 return dimensions, joins, dim_grain, canonical_filter, None
             if not dimensions:
                 return [], [], None, None, "unresolved_ambiguity"
+            if slots.source == "model" and len(dimensions) > 1:
+                return [], [], None, None, "insufficient_evidence"
             values = list(slots.in_values)
             filters.append({"field_id": dimensions[0]["field_id"], "op": "eq" if len(values) == 1 else "in", "value": values[0] if len(values) == 1 else values})
         return dimensions, joins, dim_grain, canonical_filter, None

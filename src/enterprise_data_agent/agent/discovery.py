@@ -395,13 +395,24 @@ def build_actionable_feedback(
                     entry["value_labels"] = d["value_labels"]
                 scoped_dims.append(entry)
         scoped_dims = scoped_dims[:6]
+        if req.get("in_values") and len(req.get("dimension_ids") or []) > 1:
+            payload = {
+                "hint": (
+                    "Flat in_values is not allowed with multiple dimension_ids. "
+                    'Use structured dimension_filters instead, e.g. [{"dimension_id": "...", "op": "eq", "values": ["..."]}].'
+                ),
+            }
+            if scoped_dims:
+                payload["available_dimensions"] = scoped_dims
+            return payload
         if req.get("dimension_ids") and not metric_id:
-            payload: dict[str, Any] = {
+            payload = {
                 "available_metrics": scoped_metrics,
                 "hint": (
                     "Dimension-only query could not compile (cross-table, role_filter, or label_column dimension). "
-                    "Call list_dimension_values for enum listing, pass a single fact-table dimension_id with matching "
-                    "in_values from available_dimensions.value_labels for filtered row lookup, or pair with a certified metric_id."
+                    "Call list_dimension_values for enum listing, pass structured dimension_filters "
+                    '([{"dimension_id": "...", "op": "eq"|"in", "values": ["..."]}]) using available_dimensions.value_labels '
+                    "for filtered row lookup, or pair with a certified metric_id."
                 ),
             }
             if scoped_dims:
@@ -411,7 +422,8 @@ def build_actionable_feedback(
             "available_metrics": scoped_metrics,
             "hint": (
                 "No certified metric matched the request. Pick a certified metric_id from available_metrics, "
-                "OR submit a fact-table dimension_id (with in_values from available_dimensions.value_labels when filtering who/which rows match) without metric_id, "
+                'OR submit structured dimension_filters ([{"dimension_id": "...", "op": "eq"|"in", "values": ["..."]}]) '
+                "using available_dimensions.value_labels when filtering who/which rows match without metric_id, "
                 "OR call list_dimension_values / locate_value."
             ),
         }

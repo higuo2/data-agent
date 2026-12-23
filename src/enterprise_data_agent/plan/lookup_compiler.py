@@ -375,6 +375,8 @@ class LookupPlanCompiler:
                 return self._distinct_values_plan(fact, proj_dims, built_filters), "ready"
             return self._build_row_sample_plan(fact, built_filters, question=question, limit=slots.top_n), "ready"
         if slots.in_values:
+            if slots.source == "model" and len(proj_dims) > 1:
+                return None, "insufficient_evidence"
             bound_dim, vals = bind_in_values_dimension(proj_dims, slots.in_values, self._value_lookup, self._row_sample["limit"], self.config)
             if bound_dim is None or not vals:
                 return None, "insufficient_evidence"
