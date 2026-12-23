@@ -1,7 +1,15 @@
 # 候选检索：先缩到少数系统，再在系统内做词重叠、字段、指标别名和编号的混合召回。
 from __future__ import annotations
+import hashlib
+import json
+import math
+import os
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
 
 _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
@@ -26,12 +34,182 @@ class Candidate:
     table_name: str
 
 
+def _cosine(a: list[float], b: list[float]) -> float:
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return (dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
+
+
+def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    raw = settings.get("embedding")
+    if not isinstance(raw, dict):
+        return {"enabled": False, "weight": 0.0, "min_cosine": 0.35}
+    weight = float(raw.get("weight", 0.55))
+    min_cos = float(raw.get("min_cosine", 0.35))
+    timeout = float(raw.get("timeout_seconds", 15))
+    if not 0.0 <= weight <= 2.0:
+        raise ValueError("retrieval.embedding.weight must be between 0.0 and 2.0")
+    if not -1.0 <= min_cos <= 1.0:
+        raise ValueError("retrieval.embedding.min_cosine must be between -1.0 and 1.0")
+    if not 1.0 <= timeout <= 120.0:
+        raise ValueError("retrieval.embedding.timeout_seconds must be between 1 and 120")
+    enabled = bool(raw.get("enabled", False))
+    env_flag = os.environ.get(str(raw.get("enabled_env") or ""), "").strip().casefold()
+    if env_flag in {"1", "true", "yes", "on"}:
+        enabled = True
+    elif env_flag in {"0", "false", "no", "off"}:
+        enabled = False
+    return {
+        "enabled": enabled,
+        "base_url": str(os.environ.get(str(raw.get("base_url_env") or ""), "") or raw.get("base_url") or "").strip().rstrip("/"),
+        "model": str(os.environ.get(str(raw.get("model_env") or ""), "") or raw.get("model") or "").strip(),
+        "api_key": str(os.environ.get(str(raw.get("api_key_env") or ""), "") or raw.get("api_key") or "").strip(),
+        "embeddings_path": str(raw.get("embeddings_path") or "/embeddings"),
+        "timeout_seconds": timeout,
+        "cache_path": str(raw.get("cache_path") or ""),
+        "weight": weight,
+        "min_cosine": min_cos,
+    }
+
+
+def _http_embedder(ecfg: dict[str, Any]) -> Callable[[list[str]], list[list[float]]] | None:
+    if not (ecfg.get("enabled") and ecfg.get("base_url") and ecfg.get("model") and ecfg.get("api_key")):
+        return None
+    url = ecfg["base_url"] + ecfg["embeddings_path"]
+    headers = {"Authorization": f"Bearer {ecfg['api_key']}", "Content-Type": "application/json"}
+
+    def _call(texts: list[str]) -> list[list[float]]:
+        body = json.dumps({"model": ecfg["model"], "input": texts}).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=ecfg["timeout_seconds"]) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = sorted(payload.get("data") or [], key=lambda x: int(x.get("index", 0)))
+        return [[float(v) for v in (item.get("embedding") or [])] for item in items]
+
+    return _call
+
+
+class _EmbeddingIndex:
+    """轻量内存+本地磁盘缓存向量索引：只加速语义召回，失败时静默退回纯词法，不阻塞问数。"""
+
+    def __init__(
+        self,
+        embedder: Callable[[list[str]], list[list[float]]] | None,
+        *,
+        model_key: str = "",
+        cache_path: str = "",
+    ):
+        self._embedder = embedder
+        self._model_key = model_key or "custom"
+        self._cache_path = Path(cache_path) if cache_path else None
+        self._vectors: dict[str, list[float]] = {}
+        self._doc_vectors: dict[str, list[float]] = {}
+        self._loaded = False
+
+    def active(self) -> bool:
+        return self._embedder is not None
+
+    def _key(self, text: str) -> str:
+        return hashlib.sha256(f"{self._model_key}\0{text}".encode("utf-8")).hexdigest()[:24]
+
+    def _load_cache(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if self._cache_path and self._cache_path.is_file():
+            try:
+                raw = json.loads(self._cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._vectors = {str(k): [float(x) for x in v] for k, v in raw.items() if isinstance(v, list)}
+            except (OSError, ValueError, TypeError):
+                self._vectors = {}
+
+    def _save_cache(self) -> None:
+        if not self._cache_path:
+            return
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_text(json.dumps(self._vectors), encoding="utf-8")
+        except OSError:
+            pass
+
+    def ensure_documents(self, docs: dict[str, str]) -> None:
+        if not self._embedder or not docs:
+            return
+        self._load_cache()
+        missing_keys: list[str] = []
+        missing_texts: list[str] = []
+        for doc_id, text in docs.items():
+            if doc_id in self._doc_vectors:
+                continue
+            ckey = self._key(text)
+            if ckey in self._vectors:
+                self._doc_vectors[doc_id] = self._vectors[ckey]
+            else:
+                missing_keys.append(ckey)
+                missing_texts.append(text)
+        if missing_texts:
+            try:
+                vecs = self._embedder(missing_texts)
+                for ckey, vec in zip(missing_keys, vecs):
+                    self._vectors[ckey] = vec
+                self._save_cache()
+            except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
+                return
+        for doc_id, text in docs.items():
+            if doc_id not in self._doc_vectors:
+                vec = self._vectors.get(self._key(text))
+                if vec:
+                    self._doc_vectors[doc_id] = vec
+
+    def scores(self, query: str, docs: dict[str, str], min_cosine: float) -> dict[str, float]:
+        if not self._embedder or not query or not docs:
+            return {}
+        self.ensure_documents(docs)
+        qkey = self._key(query)
+        qvec = self._vectors.get(qkey)
+        if qvec is None:
+            try:
+                got = self._embedder([query])
+                if not got or not got[0]:
+                    return {}
+                qvec = got[0]
+                self._vectors[qkey] = qvec
+            except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
+                return {}
+        out: dict[str, float] = {}
+        for doc_id in docs:
+            dvec = self._doc_vectors.get(doc_id)
+            if not dvec:
+                continue
+            cos = _cosine(qvec, dvec)
+            if cos >= min_cosine:
+                out[doc_id] = cos
+        return out
+
+
 class SemanticRetriever:
-    def __init__(self, catalog: Catalog, settings: dict, char_fold: dict[str, str] | None = None):
+    def __init__(
+        self,
+        catalog: Catalog,
+        settings: dict,
+        char_fold: dict[str, str] | None = None,
+        embedder: Callable[[list[str]], list[list[float]]] | None = None,
+    ):
         self.catalog = catalog
         self.min_score = float(settings["minimum_lexical_score"])
         self.settings = settings
         self._fold_table = str.maketrans(char_fold) if isinstance(char_fold, dict) and char_fold else None
+        self._emb_cfg = _embedding_settings(settings)
+        active_embedder = embedder if embedder is not None else _http_embedder(self._emb_cfg)
+        self._emb = _EmbeddingIndex(
+            active_embedder,
+            model_key=str(self._emb_cfg.get("model") or ("injected" if embedder else "")),
+            cache_path="" if embedder is not None else str(self._emb_cfg.get("cache_path") or ""),
+        )
         self._tables_by_system: dict[str, list[Table]] = {}
         for table in catalog.tables:
             self._tables_by_system.setdefault(table.system_id, []).append(table)
@@ -50,7 +228,9 @@ class SemanticRetriever:
                 if sid:
                     self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
         for dim in catalog.ontology.get("dimensions", []):
-            blob = " ".join(str(a) for a in dim.get("aliases", []) if a)
+            dim_terms = [str(a) for a in dim.get("aliases", []) if a]
+            dim_terms.extend(_dim_value_labels(dim))
+            blob = " ".join(dim_terms)
             field = str(dim.get("field") or "")
             table_ref = field.rpartition(".")[0]
             if blob and table_ref:
@@ -111,6 +291,7 @@ class SemanticRetriever:
         gram_w = self._weight("character_ngram_weight")
         alias_w = self._weight("metric_alias_boost")
         scored: list[tuple[str, float]] = []
+        sys_docs: dict[str, str] = {}
         for system in self.catalog.systems:
             sid = str(system.get("system_id") or "")
             parts = [sid, str(system.get("description") or ""), str(system.get("domain") or ""), self._aliases_by_system.get(sid, "")]
@@ -119,7 +300,12 @@ class SemanticRetriever:
                 parts.append(table.description)
                 if table.domain:
                     parts.append(table.domain)
-            text = " ".join(parts)
+            sys_docs[sid] = " ".join(parts)
+        emb_scores = self._emb.scores(question, sys_docs, self._emb_cfg["min_cosine"]) if self._emb.active() else {}
+        emb_w = float(self._emb_cfg["weight"])
+        for system in self.catalog.systems:
+            sid = str(system.get("system_id") or "")
+            text = sys_docs[sid]
             ttokens = tokens(text)
             token_overlap = len(qtokens & ttokens) / max(1, len(qtokens))
             gram_overlap = len(qgrams & _char_ngrams(text, ngram_sizes)) / max(1, len(qgrams))
@@ -133,6 +319,8 @@ class SemanticRetriever:
             if sid in metric_systems:
                 score += alias_w
             score += alias_w * dim_rel_weights.get(sid, 0.0)
+            if sid in emb_scores:
+                score += emb_w * emb_scores[sid]
             scored.append((sid, round(score, 4)))
         ranked = sorted(scored, key=lambda item: (-item[1], item[0]))[:limit]
         return [{"system_id": sid, "score": score} for sid, score in ranked]
@@ -152,14 +340,19 @@ class SemanticRetriever:
         linked_targets = self._linked_identifier_targets(identifier_targets) - identifier_targets
         table_alias_weights = self._scoped_table_alias_weights(q, qgrams, ngram_sizes)
         scored: list[Candidate] = []
-        for table in self.catalog.tables:
-            if system_ids is not None and table.system_id not in system_ids:
-                continue
-            evidence: list[str] = []
-            text = " ".join(
-                [table.system_id, table.name, table.description, table.grain, table.domain, self._aliases_by_table.get(table.ref, "")]
-                + [c.name + " " + c.description for c in table.columns]
+        scoped_tables = [t for t in self.catalog.tables if system_ids is None or t.system_id in system_ids]
+        table_docs = {
+            t.ref: " ".join(
+                [t.system_id, t.name, t.description, t.grain, t.domain, self._aliases_by_table.get(t.ref, "")]
+                + [c.name + " " + c.description for c in t.columns]
             )
+            for t in scoped_tables
+        }
+        emb_scores = self._emb.scores(question, table_docs, self._emb_cfg["min_cosine"]) if self._emb.active() else {}
+        emb_w = float(self._emb_cfg["weight"])
+        for table in scoped_tables:
+            evidence: list[str] = []
+            text = table_docs[table.ref]
             ttokens = tokens(text)
             token_overlap = len(qtokens & ttokens) / max(1, len(qtokens))
             tgrams = _char_ngrams(text, ngram_sizes)
@@ -200,6 +393,9 @@ class SemanticRetriever:
             if alias_grams and self._alias_grams_relevant(shared, alias_grams):
                 score += self._weight("metric_semantic_boost")
                 evidence.append("ontology alias n-grams")
+            if table.ref in emb_scores:
+                score += emb_w * emb_scores[table.ref]
+                evidence.append(f"semantic embedding {emb_scores[table.ref]:.2f}")
             if table.deprecated:
                 score -= self._weight("deprecated_penalty", 0.0)
                 evidence.append("deprecated table penalty")
@@ -243,6 +439,7 @@ class SemanticRetriever:
         for dim in self.catalog.ontology.get("dimensions", []):
             table = str(dim.get("field") or "").rpartition(".")[0]
             aliases = [str(a) for a in dim.get("aliases", []) if a]
+            aliases.extend(_dim_value_labels(dim))
             if table and aliases:
                 records.append((aliases, {table}))
         for rel in self.catalog.ontology.get("relationships", []):
@@ -352,6 +549,20 @@ class SemanticRetriever:
         for c in candidates:
             totals[c.system_id] = max(totals.get(c.system_id, 0.0), c.score)
         return [{"system_id": sid, "score": round(score, 4)} for sid, score in sorted(totals.items(), key=lambda p: (-p[1], p[0]))[:limit]]
+
+
+def _dim_value_labels(dim: dict[str, Any]) -> list[str]:
+    vmap = dim.get("value_labels")
+    if not isinstance(vmap, dict):
+        return []
+    out: list[str] = []
+    for labels in vmap.values():
+        if isinstance(labels, list):
+            for lbl in labels:
+                text = str(lbl or "").strip()
+                if text:
+                    out.append(text)
+    return out
 
 
 def _is_subsequence(needle: str, haystack: str) -> bool:

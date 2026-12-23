@@ -728,6 +728,7 @@ class DataAgent:
                 self.catalog,
                 self.planner.generator,
                 self.config,
+                inspected=result.preflight,
             )
         return payload
 

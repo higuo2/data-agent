@@ -19,6 +19,27 @@ spec:
   - 应聘状态
   - 流程状态
   - 候选人状态
+  value_labels:
+    APPLIED:
+    - 已投递
+    - 新投递
+    - 刚投递
+    SCREENING:
+    - 筛选中
+    - 初筛
+    - 简历筛选
+    INTERVIEWING:
+    - 面试中
+    - 正在面试
+    - 面试阶段
+    HIRED:
+    - 已录用
+    - 录用
+    - 拿offer
+    REJECTED:
+    - 已淘汰
+    - 淘汰
+    - 已拒绝
   field: rms.candidates.status
   status: known
   source: ontology_profile

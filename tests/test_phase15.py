@@ -1684,3 +1684,175 @@ def test_batch1_string_attributes_distinct_values_filtered_rows_and_global_char_
     ])).run("我們一共開出了多少張發票？")
     assert tc_model.decision == "execute"
     assert tc_model.execution["rows"] == [(40,)]
+
+
+def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_linking(catalog, config):
+    from enterprise_data_agent.agent.discovery import build_actionable_feedback
+    from enterprise_data_agent.catalog import enrich_proposals
+    from enterprise_data_agent.retrieve.preflight import Preflight
+
+    # 1) Hybrid Search：纯英文口语 "team hiring headcount" 与中文 rms 无字面重叠，靠注入的向量检索仍召回 rms.candidates。
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    def fake_embedder(texts: list[str]) -> list[list[float]]:
+        vecs = []
+        for t in texts:
+            low = t.casefold()
+            if any(k in low for k in ("headcount", "hiring", "rms", "candidates", "候选人")):
+                vecs.append([1.0, 0.0])
+            else:
+                vecs.append([0.0, 1.0])
+        return vecs
+
+    pf = Preflight(coexist_cat, config, embedder=fake_embedder)
+    inspected = pf.inspect("team hiring headcount")
+    assert inspected["candidates"]["systems"][0]["system_id"] == "rms"
+    assert any(t["table"] == "rms.candidates" for t in inspected["candidate_tables"])
+
+    bad_emb = copy.deepcopy(config)
+    bad_emb["retrieval"]["embedding"]["weight"] = 9.9
+    with pytest.raises(ValueError, match="embedding.weight"):
+        Preflight(coexist_cat, bad_emb)
+
+    # 2) Clarify-with-Options：高置信度命中含多个认证指标的业务表但模型未锁定具体指标时，返回 clarify + 指标选项，而非冷冰冰 refused。
+    vague = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "帮我看看合同数据"}),
+    ])).run("帮我看看合同数据")
+    assert vague.decision == "clarify"
+    assert vague.session is not None and vague.session.pending_clarification is not None
+    assert vague.session.pending_clarification["kind"] == "metric"
+    assert "signed_contract_amount" in vague.session.pending_clarification["options"]
+
+    # 3) insufficient_evidence Actionable Feedback：命中实体编号时给出明确 entity_values 指引；未命中时给出作用域内 available_metrics。
+    fb_ent = build_actionable_feedback(
+        "insufficient_evidence", {"question": "cand-004 岗位"}, coexist_cat, None, config,
+        inspected={"resolved_entities": [{"value": "cand-004", "rows": 1}]},
+    )
+    assert fb_ent["resolved_entities"] == ["cand-004"] and "entity_values" in fb_ent["hint"]
+    fb_met = build_actionable_feedback(
+        "insufficient_evidence", {"question": "看招聘"}, coexist_cat, None, config,
+        inspected={"candidate_tables": [{"table": "rms.candidates", "score": 0.9}]},
+    )
+    assert any(m["metric_id"] == "rms_candidates_count" for m in fb_met["available_metrics"])
+
+    # 4) Value Linking（value_labels）：离线 enrich 写入 value_labels、discover_schema 暴露、规划器自动把繁体「已錄用」映射为 HIRED！
+    draft = [{
+        "kind": "dimension",
+        "metadata": {"name": "rms_candidates_status", "domain": "rms"},
+        "spec": {"field": "rms.candidates.status", "aliases": ["status", "HIRED"], "status": "candidate"},
+    }]
+    enriched = enrich_proposals(
+        draft,
+        lambda _m: {"rms_candidates_status": {"aliases": ["招聘状态"], "value_labels": {"HIRED": ["已录用", "录用"]}}},
+    )
+    assert enriched[0]["spec"]["value_labels"]["HIRED"] == ["已录用", "录用"]
+    assert enriched[0]["spec"]["status"] == "candidate"
+
+    schema_obs = DataAgent(coexist_cat, config)._tool_discover_schema({"question": "候选人状态", "system_id": "rms"})
+    status_dim = next(d for d in schema_obs["dimensions"] if d["dimension_id"] == "rms_candidates_status")
+    assert "HIRED" in status_dim.get("value_labels", {})
+
+    # 4a) 模型传中文繁体过滤值 in_values=["已錄用"] -> 自动映射为 HIRED 并查出 cand-005 刘洋
+    hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "已錄用的候選人是誰？",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["已錄用"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("已錄用的候選人是誰？")
+    assert hired.decision == "execute"
+    assert hired.plan["query_mode"] == "row_sample"
+    assert hired.execution["params"] == ["HIRED"]
+    assert hired.execution["row_count"] == 1
+    assert "刘洋" in hired.execution["rows"][0]
+
+    # 4b) 模型甚至忘了填 in_values，仅传 dimension_ids=["rms_candidates_status"] -> 仍从问句「正在面试」自动落到 INTERVIEWING
+    interviewing = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "正在面试的候选人有几个？",
+            "metric_id": "rms_candidates_count",
+            "dimension_ids": ["rms_candidates_status"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("正在面试的候选人有几个？")
+    assert interviewing.decision == "execute"
+    assert "INTERVIEWING" in (interviewing.execution.get("params") or [])
+    assert interviewing.execution["rows"][0][0] == 1
+
+
+def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog, config):
+    from enterprise_data_agent.agent.discovery import build_actionable_feedback
+    from enterprise_data_agent.retrieve.preflight import Preflight
+
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    # 1) value_labels 反向进入路由与检索：「谁被录用了」「誰被錄用了」不含「候选人」也能直接 data_query + 召回 rms.candidates
+    pf = Preflight(coexist_cat, config)
+    for q in ("谁被录用了", "誰被錄用了"):
+        insp = pf.inspect(q)
+        assert insp["route"]["intent"] == "data_query"
+        assert insp["candidates"]["systems"][0]["system_id"] == "rms"
+        assert any(t["table"] == "rms.candidates" for t in insp["candidate_tables"])
+
+    who_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "谁被录用了", "dimension_ids": ["rms_candidates_status"]}),
+        ToolChoice("execute_plan", {}),
+    ])).run("谁被录用了")
+    assert who_hired.decision == "execute"
+    assert who_hired.plan["query_mode"] == "row_sample"
+    assert who_hired.execution["params"] == ["HIRED"]
+    assert any("刘洋" in row for row in who_hired.execution["rows"])
+
+    # 2) 「哪个候选人被录用？」仅传 dimension_ids 也能保留维度并自动归一 HIRED；且 insufficient_evidence 带回 available_dimensions + value_labels
+    which_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "哪个候选人被录用？", "dimension_ids": ["rms_candidates_status"]}),
+        ToolChoice("execute_plan", {}),
+    ])).run("哪个候选人被录用？")
+    assert which_hired.decision == "execute"
+    assert which_hired.execution["params"] == ["HIRED"]
+    assert which_hired.execution["row_count"] == 1
+    assert "刘洋" in which_hired.execution["rows"][0]
+
+    fb = build_actionable_feedback(
+        "insufficient_evidence",
+        {"question": "哪个候选人被录用？"},
+        coexist_cat, None, config,
+        inspected={"candidate_tables": [{"table": "rms.candidates", "score": 0.9}]},
+    )
+    assert "available_dimensions" in fb
+    status_fb = next(d for d in fb["available_dimensions"] if d["dimension_id"] == "rms_candidates_status")
+    assert "HIRED" in status_fb.get("value_labels", {})
+
+    # 3) 无过滤条件 row_sample：单步直接查全部候选人资料（含繁体），不再绕道 SELECT DISTINCT；且不劫持宽泛问句或带过滤的 row_sample
+    for q in ("给我看所有候选人资料", "給我看所有候選人資料"):
+        all_rows = DataAgent(coexist_cat, _enabled(config), FakeModel([
+            ToolChoice("submit_semantic_query", {"question": q}),
+            ToolChoice("execute_plan", {}),
+        ])).run(q)
+        assert all_rows.decision == "execute"
+        assert all_rows.plan["query_mode"] == "row_sample"
+        assert all_rows.plan["fact"]["model_id"] == "rms.candidates"
+        assert all_rows.plan["filters"] == []
+        assert all_rows.execution["row_count"] == 6
+
+    # 带维度过滤的「给我看」必须走过滤 row_sample，而不是无条件全表抽样
+    filtered_show = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "给我看被录用的候选人",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["HIRED"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("给我看被录用的候选人")
+    assert filtered_show.decision == "execute"
+    assert filtered_show.plan["query_mode"] == "row_sample"
+    assert filtered_show.execution["params"] == ["HIRED"]
+    assert filtered_show.execution["row_count"] == 1
+
+    # 宽泛问句「帮我看看合同数据」依然触发 clarify 而非 row_sample
+    vague_contracts = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "帮我看看合同数据"}),
+    ])).run("帮我看看合同数据")
+    assert vague_contracts.decision == "clarify"
+    assert vague_contracts.session.pending_clarification["kind"] == "metric"

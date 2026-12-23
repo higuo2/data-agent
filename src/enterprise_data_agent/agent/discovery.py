@@ -150,6 +150,8 @@ def build_schema_payload(
         }
         if dim.get("description"):
             dim_entry["description"] = str(dim["description"])
+        if isinstance(dim.get("value_labels"), dict) and dim["value_labels"]:
+            dim_entry["value_labels"] = dict(dim["value_labels"])
         if dim.get("concept"):
             dim_entry["concept"] = str(dim["concept"])
         if dim.get("time_role"):
@@ -249,6 +251,8 @@ def build_actionable_feedback(
     catalog: Catalog,
     generator: PlanGenerator | None,
     config: dict[str, Any],
+    *,
+    inspected: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """将拒绝码转化为可自愈的结构化错误提示（合法维度/系统/指标/粒度清单），绝不放宽安全不变式。"""
     req = request_dict or {}
@@ -349,6 +353,71 @@ def build_actionable_feedback(
                 "Leave currency_codes empty to group by all currencies, or pass exactly one code to filter a single currency."
             ),
         }
+    if reason == "insufficient_evidence":
+        pref = inspected or {}
+        entities = [e for e in (pref.get("resolved_entities") or []) if int(e.get("rows") or 0) >= 1]
+        if entities:
+            vals = [str(e.get("value") or "") for e in entities if e.get("value")]
+            return {
+                "resolved_entities": vals,
+                "hint": (
+                    f"Exact entity ID(s) {vals} matched. For entity attribute or master-detail lookup, "
+                    "remove metric_id and pass entity_values; or choose a matching certified metric_id."
+                ),
+            }
+        hit_refs = {str(t.get("table") or "") for t in (pref.get("candidate_tables") or [])[:4] if t.get("table")}
+        req_sys = str(req.get("system_id") or "").strip()
+        scoped_metrics = [
+            {
+                "metric_id": str(m["id"]),
+                "aliases": [str(a) for a in (m.get("aliases") or [])[:4]],
+                "description": str(m.get("description") or ""),
+            }
+            for m in all_metrics
+            if m.get("id")
+            and str(m.get("status") or "").casefold() != "candidate"
+            and (
+                (hit_refs and bool(_metric_models(m, metrics_by_id) & hit_refs))
+                or (not hit_refs and (not req_sys or any(ref.startswith(f"{req_sys}.") for ref in _metric_models(m, metrics_by_id))))
+            )
+        ][:6]
+        scoped_dims: list[dict[str, Any]] = []
+        for d in catalog.ontology.get("dimensions") or []:
+            if not isinstance(d, dict) or not d.get("id"):
+                continue
+            tref = str(d.get("field") or "").rpartition(".")[0]
+            if (hit_refs and tref in hit_refs) or (not hit_refs and (not req_sys or tref.startswith(f"{req_sys}."))):
+                entry: dict[str, Any] = {
+                    "dimension_id": str(d["id"]),
+                    "aliases": [str(a) for a in (d.get("aliases") or [])[:4]],
+                }
+                if isinstance(d.get("value_labels"), dict) and d["value_labels"]:
+                    entry["value_labels"] = d["value_labels"]
+                scoped_dims.append(entry)
+        scoped_dims = scoped_dims[:6]
+        if req.get("dimension_ids") and not metric_id:
+            payload: dict[str, Any] = {
+                "available_metrics": scoped_metrics,
+                "hint": (
+                    "Dimension-only query could not compile (cross-table, role_filter, or label_column dimension). "
+                    "Call list_dimension_values for enum listing, pass a single fact-table dimension_id with matching "
+                    "in_values from available_dimensions.value_labels for filtered row lookup, or pair with a certified metric_id."
+                ),
+            }
+            if scoped_dims:
+                payload["available_dimensions"] = scoped_dims
+            return payload
+        payload = {
+            "available_metrics": scoped_metrics,
+            "hint": (
+                "No certified metric matched the request. Pick a certified metric_id from available_metrics, "
+                "OR submit a fact-table dimension_id (with in_values from available_dimensions.value_labels when filtering who/which rows match) without metric_id, "
+                "OR call list_dimension_values / locate_value."
+            ),
+        }
+        if scoped_dims:
+            payload["available_dimensions"] = scoped_dims
+        return payload
     return {"hint": f"Request refused ({reason}); adjust SemanticRequest fields based on discover_schema."}
 
 

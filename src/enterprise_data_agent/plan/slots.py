@@ -580,7 +580,15 @@ def dimension_evidence_score(
         roles = {str(r.get("dimension") or "") for r in case.get("roles", [])}
         if val and val in text and dim_id in roles:
             return 1.0
-    aliases = [str(alias) for alias in dim.get("aliases") or [] if alias]
+    aliases = [fold_text(str(alias), config) for alias in dim.get("aliases") or [] if alias]
+    vmap = dim.get("value_labels")
+    if isinstance(vmap, dict):
+        for code, labels in vmap.items():
+            raw_code = str(code or "").strip()
+            if raw_code:
+                aliases.append(raw_code)
+            if isinstance(labels, list):
+                aliases.extend(fold_text(str(lbl).strip(), config) for lbl in labels if str(lbl or "").strip())
     cfg = _slot_config(config)
     if _best_alias_hit(text, aliases, cfg) == "exact":
         return 1.0
@@ -602,3 +610,46 @@ def dimension_evidence_score(
         [str(dim.get("display_name") or ""), str(dim.get("concept") or ""), dim_id],
         config,
     )
+
+
+def normalize_dimension_values(
+    proposal: SemanticRequest,
+    dimensions_by_id: dict[str, dict[str, Any]],
+    config: dict[str, Any],
+) -> SemanticRequest:
+    """利用维度声明的 value_labels 将中文/口语过滤值归一为数据库真实枚举代码（如「已录用」→「HIRED」）。"""
+    from dataclasses import replace
+
+    dims = [dimensions_by_id[d] for d in proposal.dimension_ids if d in dimensions_by_id]
+    if not dims:
+        return proposal
+    label_to_code: dict[str, str] = {}
+    for dim in dims:
+        vmap = dim.get("value_labels")
+        if not isinstance(vmap, dict):
+            continue
+        for code, labels in vmap.items():
+            raw_code = str(code or "").strip()
+            if not raw_code or not isinstance(labels, list):
+                continue
+            for lbl in labels:
+                key = fold_text(str(lbl or "").strip(), config).casefold()
+                if key:
+                    label_to_code[key] = raw_code
+    if not label_to_code:
+        return proposal
+    if proposal.in_values:
+        mapped = tuple(dict.fromkeys(
+            label_to_code.get(fold_text(str(v).strip(), config).casefold(), str(v))
+            for v in proposal.in_values
+        ))
+        return replace(proposal, in_values=mapped) if mapped != proposal.in_values else proposal
+    if len(dims) == 1:
+        qfold = fold_text(proposal.question or "", config).casefold()
+        hits = [
+            code for lbl, code in sorted(label_to_code.items(), key=lambda kv: -len(kv[0]))
+            if lbl in qfold
+        ]
+        if hits:
+            return replace(proposal, in_values=tuple(dict.fromkeys(hits)))
+    return proposal

@@ -144,10 +144,14 @@ class LookupPlanCompiler:
         self._agg = aggregate
 
     def _wants_row_sample(self, question: str, slots: SlotProposal) -> bool:
-        if slots.metric_ids or slots.comparisons:
+        if slots.metric_ids or slots.comparisons or slots.dimension_ids:
             return False
-        text = (question or "").casefold()
-        return any(phrase.casefold() in text for phrase in self._row_sample["phrases"] if phrase)
+        text = fold_text(question or "", self.config).casefold()
+        return any(
+            fold_text(phrase, self.config).casefold() in text
+            for phrase in self._row_sample["phrases"]
+            if phrase
+        )
 
     def _build_row_sample_plan(
         self,
@@ -213,15 +217,22 @@ class LookupPlanCompiler:
         return self._build_row_sample_plan(fact, filters, order_by=order_by, question=question), "ready"
 
     def _single_sample_table(self, question: str, tables: list[dict[str, Any]]) -> str:
-        """候选表恰好一张，或问句点名了其中恰好一张。多张又点不准就空。"""
+        """候选表恰好一张，或问句点名了其中恰好一张（表名或实体显示名）。多张又点不准就空。"""
         refs = [str(item.get("table") or "") for item in tables if item.get("table")]
         if len(refs) == 1:
             return refs[0]
-        text = (question or "").casefold()
+        text = fold_text(question or "", self.config).casefold()
+        entity_labels: dict[str, list[str]] = {}
+        for ent in self.catalog.ontology.get("canonical_entities") or []:
+            dn = fold_text(str(ent.get("display_name") or "").strip(), self.config).casefold()
+            for key_name in ("canonical_key", "business_identifier"):
+                tref = str(ent.get(key_name) or "").rpartition(".")[0]
+                if dn and tref:
+                    entity_labels.setdefault(tref, []).append(dn)
         named = []
         for ref in refs:
             table = self.tables.get(ref)
-            labels = [ref.casefold()]
+            labels = [ref.casefold(), *entity_labels.get(ref, [])]
             if table is not None:
                 labels.append(table.name.casefold())
             if any(label and label in text for label in labels):

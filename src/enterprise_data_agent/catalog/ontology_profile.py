@@ -706,6 +706,7 @@ def enrich_proposals(
         "Return ONLY a valid JSON object mapping each candidate 'name' to "
         '{"aliases": ["3-5 concise Simplified Chinese business noun aliases"], '
         '"display_name": "short Chinese entity noun (for entity_set only)", '
+        '"value_labels": {"RAW_ENUM_CODE": ["Chinese label synonyms"] (for dimension with English/code values only)}, '
         '"description": "concise Simplified Chinese meaning"}. '
         "Use the provided table_description/column_description context. "
         "For entity_set_link, aliases MUST be short Chinese nouns naming the target table/detail "
@@ -765,6 +766,14 @@ def enrich_proposals(
                 extra = [str(a).strip() for a in suggestion.get("aliases") or [] if str(a).strip()]
                 if extra:
                     spec["aliases"] = list(dict.fromkeys([*existing, *extra]))
+                if doc["kind"] == "dimension" and isinstance(suggestion.get("value_labels"), dict):
+                    cleaned_vl = {
+                        str(k).strip(): [str(v).strip() for v in vals if str(v).strip()]
+                        for k, vals in suggestion["value_labels"].items()
+                        if str(k).strip() and isinstance(vals, list) and any(str(v).strip() for v in vals)
+                    }
+                    if cleaned_vl:
+                        spec["value_labels"] = cleaned_vl
             desc = str(suggestion.get("description") or "").strip()
             if desc and not spec.get("description"):
                 spec["description"] = desc

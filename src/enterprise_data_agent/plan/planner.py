@@ -22,7 +22,8 @@ from .slots import (
     SessionState, _best_alias_hit, _in_values, _is_candidate, _partition_hits,
     _slot_config, _term_evidence_score, _time_bucket_grain, apply_session_slots,
     clarification_kind_key, dimension_evidence_score, extract_slots,
-    is_abandon, is_explicit_group_by, merge_clarification_answer, record_clarification_choice,
+    is_abandon, is_explicit_group_by, merge_clarification_answer,
+    normalize_dimension_values, record_clarification_choice,
 )
 
 
@@ -220,6 +221,7 @@ class QueryPlanner:
         else:
             proposal, witness_values, model_metric_dropped = self._proposal(question, slots), (), None
         proposal = self._apply_session_slots(proposal, session)
+        proposal = normalize_dimension_values(proposal, self.dimensions_by_id, self.config)
         proposal = self._lookup._without_foreign_identifiers(proposal)
         witness_values = self._lookup._filter_foreign_identifiers(witness_values, proposal)
         missing_witness = tuple(v for v in witness_values if v not in proposal.in_values)
@@ -279,7 +281,7 @@ class QueryPlanner:
                 question, inspected, "clarify", str(valued["question"]),
                 session=session, slots=proposal,
             )
-        return self._metric_guidance(question, session)
+        return self._metric_guidance(question, session, inspected=inspected, proposal=proposal)
 
     def _early_phrase_decision(
         self,
@@ -646,12 +648,30 @@ class QueryPlanner:
         )
         return normalized, witness, dropped
 
-    def _metric_guidance(self, question: str, session: SessionState) -> PlanningResult | None:
-        """问句同时沾上多个认证指标、又没有选定一个时，给出这些 id，不执行。"""
+    def _metric_guidance(
+        self,
+        question: str,
+        session: SessionState,
+        *,
+        inspected: dict[str, Any] | None = None,
+        proposal: SemanticRequest | None = None,
+    ) -> PlanningResult | None:
+        """问句沾上多个认证指标、或高置信度命中含多个认证指标的业务表但未锁定口径时，给出选项反问。"""
         cfg = _slot_config(self.config)
         usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
         exact, fuzzy = _partition_hits((question or "").casefold(), usable, cfg)
         ids = list(dict.fromkeys([*exact, *fuzzy]))
+        if len(ids) < 2 and cfg["alias_match"] != "exact" and inspected:
+            has_entity = any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
+            has_dims = bool(proposal and proposal.dimension_ids)
+            if not has_entity and not has_dims:
+                qcfg = self.config.get("query_plan") or {}
+                min_score = float(qcfg.get("clarify_min_table_score", 0.5))
+                cap = max(2, int(qcfg.get("clarify_max_options", 4)))
+                top_tables = inspected.get("candidate_tables") or []
+                if top_tables and float(top_tables[0].get("score") or 0.0) >= min_score:
+                    top_ref = str(top_tables[0].get("table") or "")
+                    ids = [str(m["id"]) for m in usable if str(m.get("model") or "") == top_ref and m.get("id")][:cap]
         if len(ids) < 2:
             return None
         clarification = {
@@ -662,7 +682,7 @@ class QueryPlanner:
         }
         session.pending_clarification = clarification
         return PlanningResult(
-            question, {}, "clarify", clarification["question"],
+            question, inspected or {}, "clarify", clarification["question"],
             None, None, False, None, session,
         )
 
@@ -749,18 +769,10 @@ class QueryPlanner:
         return replace(base, dimension_ids=kept, in_values=()) if len(kept) != len(base.dimension_ids) else base
 
     def _run_paired_part(
-        self,
-        question: str,
-        inspected: dict[str, Any],
-        base: SemanticRequest,
-        metric_id: str,
-        execute: bool,
-        active_request: SemanticRequest | None,
+        self, question: str, inspected: dict[str, Any], base: SemanticRequest,
+        metric_id: str, execute: bool, active_request: SemanticRequest | None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
-        built, reason = self._build(
-            question, inspected, replace(base, metric_ids=(metric_id,)),
-            active_request=active_request,
-        )
+        built, reason = self._build(question, inspected, replace(base, metric_ids=(metric_id,)), active_request=active_request)
         validation = self.validator.validate(built) if built is not None else None
         valid = built is not None and validation is not None and validation.valid
         failure = reason if built is None else ",".join(validation.reasons)
@@ -774,13 +786,9 @@ class QueryPlanner:
         ran_entry = None
         if execution is not None:
             ran_entry = {
-                "metric_id": metric_id,
-                "ok": bool(execution.get("ok")),
-                "columns": list(execution.get("columns") or []),
-                "rows": [list(row) for row in execution.get("rows") or []],
-                "row_count": int(execution.get("row_count") or 0),
-                "sql": execution.get("sql"),
+                "metric_id": metric_id, "ok": bool(execution.get("ok")),
+                "columns": list(execution.get("columns") or []), "rows": [list(row) for row in execution.get("rows") or []],
+                "row_count": int(execution.get("row_count") or 0), "sql": execution.get("sql"),
                 "issues": list(execution.get("issues") or []),
             }
-        part_entry = {"metric_id": metric_id, "reason": "ready" if valid else failure, "plan": built}
-        return part_entry, ran_entry, part_failure
+        return {"metric_id": metric_id, "reason": "ready" if valid else failure, "plan": built}, ran_entry, part_failure

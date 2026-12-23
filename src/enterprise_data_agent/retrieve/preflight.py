@@ -14,14 +14,14 @@ _EQ = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$")
 
 
 class Preflight:
-    def __init__(self, catalog: Catalog, config: dict[str, Any] | None = None):
+    def __init__(self, catalog: Catalog, config: dict[str, Any] | None = None, *, embedder: Any = None):
         self.catalog = catalog
         cfg = config or {}
         retrieval = cfg.get("retrieval", {})
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
         char_fold = (cfg.get("slot_filling") or {}).get("char_fold")
-        self.retriever = SemanticRetriever(catalog, retrieval, char_fold=char_fold)
+        self.retriever = SemanticRetriever(catalog, retrieval, char_fold=char_fold, embedder=embedder)
         self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), char_fold=char_fold)
         self.linker = ExactEntityLinker(
             catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg,

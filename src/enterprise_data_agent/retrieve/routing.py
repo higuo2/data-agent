@@ -25,6 +25,14 @@ def ontology_data_signals(ontology: dict) -> list[str]:
                 text = str(alias).strip()
                 if text:
                     terms.append(text)
+            vmap = item.get("value_labels")
+            if isinstance(vmap, dict):
+                for labels in vmap.values():
+                    if isinstance(labels, list):
+                        for lbl in labels:
+                            text = str(lbl).strip()
+                            if text:
+                                terms.append(text)
     return list(dict.fromkeys(terms))
 
 
@@ -45,7 +53,10 @@ class IntentRouter:
             tool: [str(v).casefold() for v in signals]
             for tool, signals in (external_tool_signals or {}).items()
         }
-        self.data_signals = [v.casefold() for v in (data_signals or [])]
+        self.data_signals = [
+            (v.translate(self._fold_table) if self._fold_table else v).casefold()
+            for v in (data_signals or [])
+        ]
         self.deny_phrases = [v.casefold() for v in (deny_phrases or []) if str(v).strip()]
         self.confidence = confidence or {}
         self.identifier_patterns = []
