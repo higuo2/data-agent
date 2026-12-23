@@ -662,3 +662,39 @@ def normalize_dimension_values(
         if hits:
             return replace(proposal, in_values=tuple(dict.fromkeys(hits)))
     return proposal
+
+
+def bind_in_values_dimension(
+    dims: list[dict[str, Any]],
+    values: tuple[str, ...],
+    value_lookup: Any,
+    limit: int,
+    config: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """在无指标多维查询中把 in_values 绑定到唯一含该取值的维度，支持繁简回退；绝不静默丢弃过滤。"""
+    raw = [str(v) for v in values if str(v).strip()]
+    folded = [fold_text(v, config) for v in raw]
+    if len(dims) == 1:
+        dim = dims[0]
+        field = str(dim.get("field") or "")
+        if folded != raw and value_lookup is not None:
+            hit_raw = value_lookup(field, tuple(raw), limit)
+            if hit_raw is not None and hit_raw[0]:
+                hit_fold = value_lookup(field, tuple(folded), limit)
+                if hit_fold is not None and not hit_fold[0]:
+                    return dim, folded
+        return dim, raw
+    matched: list[tuple[dict[str, Any], list[str]]] = []
+    for dim in dims:
+        field = str(dim.get("field") or "")
+        if not field or value_lookup is None:
+            continue
+        hit_raw = value_lookup(field, tuple(raw), limit)
+        if hit_raw is not None and not hit_raw[0]:
+            matched.append((dim, raw))
+            continue
+        if folded != raw:
+            hit_fold = value_lookup(field, tuple(folded), limit)
+            if hit_fold is not None and not hit_fold[0]:
+                matched.append((dim, folded))
+    return matched[0] if len(matched) == 1 else (None, raw)

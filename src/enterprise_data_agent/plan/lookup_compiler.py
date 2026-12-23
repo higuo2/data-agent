@@ -12,7 +12,7 @@ from ..retrieve.ambiguity import term_in_question
 from .aggregate_compiler import AggregatePlanCompiler
 from .plan_types import QueryPlan, QueryPlanValidation, build_comparison, format_expired_caveat
 from .semantic import SemanticRequest
-from .slots import SessionState, _is_candidate, extract_slots, fold_text
+from .slots import SessionState, _is_candidate, bind_in_values_dimension, extract_slots, fold_text
 
 
 @dataclass
@@ -229,14 +229,13 @@ class LookupPlanCompiler:
                 tref = str(ent.get(key_name) or "").rpartition(".")[0]
                 if dn and tref:
                     entity_labels.setdefault(tref, []).append(dn)
-        named = []
-        for ref in refs:
-            table = self.tables.get(ref)
-            labels = [ref.casefold(), *entity_labels.get(ref, [])]
-            if table is not None:
-                labels.append(table.name.casefold())
-            if any(label and label in text for label in labels):
-                named.append(ref)
+        named = [
+            ref for ref in refs
+            if any(
+                label and label in text
+                for label in [ref.casefold(), *entity_labels.get(ref, []), (self.tables[ref].name.casefold() if ref in self.tables else "")]
+            )
+        ]
         unique = list(dict.fromkeys(named))
         return unique[0] if len(unique) == 1 else ""
 
@@ -347,9 +346,11 @@ class LookupPlanCompiler:
         mismatch = self._system_mismatch(fact_ref, active_request)
         if mismatch:
             return None, mismatch
-        if slots.in_values and len(dims) == 1:
-            vals = list(slots.in_values)
-            flt = {"field_id": str(dims[0]["field"]), "op": "eq" if len(vals) == 1 else "in", "value": vals[0] if len(vals) == 1 else vals}
+        if slots.in_values:
+            bound_dim, vals = bind_in_values_dimension(dims, slots.in_values, self._value_lookup, self._row_sample["limit"], self.config)
+            if bound_dim is None or not vals:
+                return None, "insufficient_evidence"
+            flt = {"field_id": str(bound_dim["field"]), "op": "eq" if len(vals) == 1 else "in", "value": vals[0] if len(vals) == 1 else vals}
             return self._build_row_sample_plan(fact, [flt], question=question), "ready"
         return QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),

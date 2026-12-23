@@ -1943,3 +1943,85 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
     assert rewritten_clarify.decision == "clarify"
     assert rewritten_clarify.session.pending_clarification["kind"] == "metric"
     assert "signed_contract_amount" in rewritten_clarify.session.pending_clarification["options"]
+
+
+def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalog, config):
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    # 1) 多维 + in_values（含繁体「內推」）必须绑定到真实含值维度，绝不静默丢弃过滤条件！
+    referral = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "內推來的人是應聘什麼職位的？",
+            "dimension_ids": ["rms_candidates_position", "rms_candidates_source"],
+            "in_values": ["內推"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("內推來的人是應聘什麼職位的？")
+    assert referral.decision == "execute"
+    assert referral.plan["query_mode"] == "row_sample"
+    assert referral.execution["params"] == ["内推"]
+    assert referral.execution["row_count"] == 1
+    assert "前端工程师" in referral.execution["rows"][0]
+
+    # 无法绑定到任何维度的 in_values 必须拒绝，绝不能退回无过滤 SELECT DISTINCT
+    unbound = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "火星来的人是应聘什么职位的？",
+            "dimension_ids": ["rms_candidates_position", "rms_candidates_source"],
+            "in_values": ["火星渠道"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "火星来的人是应聘什么职位的？",
+            "dimension_ids": ["rms_candidates_position", "rms_candidates_source"],
+            "in_values": ["火星渠道"],
+        }),
+    ])).run("火星来的人是应聘什么职位的？")
+    assert unbound.decision == "refused"
+    assert unbound.execution is None
+
+    # 2) 「哪几个岗位现在有人在应聘？」不再被 count_phrases 误杀，正常 distinct_values 列举 4 个职位
+    positions = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "哪几个岗位现在有人在应聘？",
+            "dimension_ids": ["rms_candidates_position"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("哪几个岗位现在有人在应聘？")
+    assert positions.decision == "execute"
+    assert positions.plan["query_mode"] == "distinct_values"
+    assert positions.execution["row_count"] == 4
+
+    # 3) 「總共有多少人投過簡歷？」繁体「簡/過/總」正确折叠命中 rms_resumes_count -> 6
+    resumes = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "總共有多少人投過簡歷？",
+            "metric_id": "rms_resumes_count",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("總共有多少人投過簡歷？")
+    assert resumes.decision == "execute"
+    assert resumes.execution["rows"] == [(6,)]
+
+    # 4) count_metric_required 可恢复反馈：先误交 sum 指标，收到 feedback 后改交 count 指标成功执行
+    recovered = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "我们一共签了几份合同？",
+            "metric_id": "signed_contract_amount",
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "我们一共签了几份合同？",
+            "metric_id": "signed_contract_count",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("我们一共签了几份合同？")
+    assert recovered.decision == "execute"
+    assert recovered.execution["row_count"] == 1
+
+    # 5) 单表仅 1 个指标的业务系统（如 rms）在改写检索命中后可按同系统候选表触发 Clarify-with-Options
+    rms_clarify = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "候选人 简历 招聘状态"}),
+        ToolChoice("submit_semantic_query", {"question": "最近团队招人进度怎么样？"}),
+    ])).run("最近团队招人进度怎么样？")
+    assert rms_clarify.decision == "clarify"
+    assert rms_clarify.session.pending_clarification["kind"] == "metric"
+    assert set(rms_clarify.session.pending_clarification["options"]) == {"rms_candidates_count", "rms_resumes_count"}

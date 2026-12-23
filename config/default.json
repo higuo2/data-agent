@@ -232,7 +232,7 @@
     "max_result_rows": 20,
     "data_intents": ["data_query", "data_exploration"],
     "retain_plan_reasons": ["metric_not_certified", "insufficient_evidence", "currency_policy_required"],
-    "refusal_feedback_reasons": ["insufficient_evidence", "metric_not_certified", "time_policy_required", "dimension_not_reachable", "unknown_field", "currency_policy_required"]
+    "refusal_feedback_reasons": ["insufficient_evidence", "metric_not_certified", "count_metric_required", "time_policy_required", "dimension_not_reachable", "unknown_field", "currency_policy_required"]
   },
   "slot_filling": {
     "alias_match": "subsequence",
@@ -325,7 +325,25 @@
       "們": "们",
       "條": "条",
       "筆": "笔",
-      "項": "项"
+      "項": "项",
+      "簡": "简",
+      "內": "内",
+      "網": "网",
+      "遞": "递",
+      "經": "经",
+      "點": "点",
+      "調": "调",
+      "記": "记",
+      "細": "细",
+      "裡": "里",
+      "僅": "仅",
+      "該": "该",
+      "後": "后",
+      "時": "时",
+      "間": "间",
+      "動": "动",
+      "態": "态",
+      "狀": "状"
     },
     "unsupported_constraint_signals": [
       {"id": "window", "phrases": ["窗口函数", "同比", "环比"]},

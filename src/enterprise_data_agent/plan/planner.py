@@ -140,8 +140,10 @@ class QueryPlanner:
     ) -> PlanningResult:
         # 路由 → 槽位/澄清 → 语义请求 → 组计划 → 校验（可选执行）。
         active_request = request
-        has_model_slots = active_request is not None and bool(
-            active_request.metric_ids or active_request.dimension_ids or active_request.entity_values
+        min_clarify = float((self.config.get("query_plan") or {}).get("clarify_min_table_score", 0.5))
+        has_model_slots = active_request is not None and (
+            bool(active_request.metric_ids or active_request.dimension_ids or active_request.entity_values)
+            or bool(cached_candidates and float(getattr(cached_candidates[0], "score", 0.0)) >= min_clarify)
         )
         inspected = self.preflight.inspect(
             question,
@@ -504,7 +506,7 @@ class QueryPlanner:
         if metric is not None and str(metric.get("status") or "").casefold() == "candidate":
             return None, "metric_not_certified"
         count_substituted = False
-        if question_has_phrase(question, self.config, "count_phrases"):
+        if question_has_phrase(question, self.config, "count_phrases") and (metric is not None or not slots.dimension_ids):
             agg = str((metric or {}).get("aggregation") or "").casefold()
             if agg not in {"count", "count_distinct"}:
                 if slots.source == "model" and metric is not None and not self._metric_alias_in_question(question, metric):
@@ -670,6 +672,10 @@ class QueryPlanner:
                 if top_tables and float(top_tables[0].get("score") or 0.0) >= min_score:
                     top_ref = str(top_tables[0].get("table") or "")
                     ids = [str(m["id"]) for m in usable if str(m.get("model") or "") == top_ref and m.get("id")][:cap]
+                    if len(ids) < 2 and "." in top_ref:
+                        top_sys = top_ref.split(".", 1)[0]
+                        sys_refs = {str(t.get("table") or "") for t in top_tables[:4] if str(t.get("table") or "").startswith(f"{top_sys}.")}
+                        ids = [str(m["id"]) for m in usable if str(m.get("model") or "") in sys_refs and m.get("id")][:cap]
         if len(ids) < 2:
             return None
         clarification = {
