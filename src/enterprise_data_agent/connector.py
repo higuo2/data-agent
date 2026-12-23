@@ -1,19 +1,98 @@
-"""只读 SQLite 驱动。问数路径上只有这里调用 sqlite3.connect。
+"""只读数据库 Connector 抽象与实现（SQLite / MySQL）。
 
-不改 SQL、不补引号。调用方已经渲染好语句并绑定参数。
+问数与离线只读扫库路径统一走这里的 ReadOnlyConnector 契约与 open_connector 工厂。
+不改写业务 SQL、不补业务条件；调用方已经渲染好语句并绑定参数。
 Phase 17 的可写会话库不走这里。
 """
 from __future__ import annotations
+import os
+import re
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
-_ALLOWED = frozenset({"select", "pragma"})
+_SQLITE_ALLOWED = frozenset({"select", "pragma"})
+_MYSQL_ALLOWED = frozenset({"select"})
 _TIMEOUT_MS_MAX = 60_000
+_MYSQL_TIMEOUT_MAX = 60
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_NAME_RE = re.compile(r"^[A-Z0-9_]+$")
+_SUPPORTED_ENGINES = frozenset({"sqlite", "mysql"})
 
 
 class ConnectorError(Exception):
-    """驱动打开或执行失败。调用方据此退回，不把 sqlite3 带进上层。"""
+    """驱动打开、元数据探测或只读执行失败。调用方据此退回，不把底层驱动异常泄漏到上层。"""
+
+
+@runtime_checkable
+class ReadOnlyConnector(Protocol):
+    """引擎无关的统一只读连接器契约：查询 + 元数据自省。"""
+
+    engine: str
+
+    def execute(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> tuple[list[str], list[tuple]]: ...
+
+    def list_tables(self) -> list[str]: ...
+
+    def describe_table(self, table_name: str) -> list[dict[str, Any]]: ...
+
+    def list_foreign_keys(self, table_name: str) -> list[dict[str, str]]: ...
+
+
+def quote_identifier(ident: str, engine: str = "sqlite") -> str:
+    """按引擎安全转义标识符（SQLite 双引号 / MySQL 反引号），严格白名单校验。"""
+    if not _IDENT_RE.fullmatch(str(ident or "")):
+        raise ValueError(f"identifier not allowed: {ident!r}")
+    eng = str(engine or "sqlite").casefold()
+    if eng == "mysql":
+        return f"`{ident}`"
+    if eng == "sqlite":
+        return f'"{ident}"'
+    raise ValueError(f"unsupported engine: {engine!r}")
+
+
+def cast_text_expr(qualified_col: str, engine: str = "sqlite") -> str:
+    """按引擎返回将列转为字符串比较的安全表达式。"""
+    eng = str(engine or "sqlite").casefold()
+    if eng == "mysql":
+        return f"CAST({qualified_col} AS CHAR)"
+    if eng == "sqlite":
+        return f"CAST({qualified_col} AS TEXT)"
+    raise ValueError(f"unsupported engine: {engine!r}")
+
+
+def _check_single_statement(sql: str, allowed_heads: frozenset[str]) -> str:
+    statement = str(sql or "").strip()
+    if not statement:
+        raise ValueError("statement not allowed: ''")
+    head = statement.split(None, 1)[0].casefold()
+    if head not in allowed_heads:
+        raise ValueError(f"statement not allowed: {head!r}")
+    # 拒绝多语句拼接（仅忽略单引号字符串字面量内的分号）
+    in_single = False
+    for ch in statement:
+        if ch == "'":
+            in_single = not in_single
+        elif ch == ";" and not in_single:
+            raise ValueError("multi-statement SQL is not allowed")
+    return statement
+
+
+def _qmark_to_pyformat(sql: str) -> str:
+    """将位置占位符 ? 安全转换为 PyMySQL 的 %s，跳过单引号字符串字面量内部。"""
+    out: list[str] = []
+    in_single = False
+    for ch in sql:
+        if ch == "'":
+            in_single = not in_single
+            out.append(ch)
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        elif ch == "%" and not in_single:
+            out.append("%%")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def open_sqlite(path: Path, config: dict[str, Any]) -> "SqliteConnector":
@@ -21,17 +100,54 @@ def open_sqlite(path: Path, config: dict[str, Any]) -> "SqliteConnector":
     return SqliteConnector(Path(path), query_only=query_only, timeout_seconds=timeout_seconds)
 
 
+def open_mysql(spec: dict[str, Any], config: dict[str, Any], *, driver: Any = None) -> "MySQLConnector":
+    conn = _validate_mysql_spec(spec)
+    settings = _mysql_settings(config)
+    return MySQLConnector(
+        host=conn["host"],
+        port=conn["port"],
+        database=conn["database"],
+        user=conn["user"],
+        password_env=conn["password_env"],
+        connect_timeout=settings["connect_timeout_seconds"],
+        read_timeout=settings["read_timeout_seconds"],
+        charset=settings["charset"],
+        driver=driver,
+    )
+
+
+def open_connector(target: Any, config: dict[str, Any]) -> ReadOnlyConnector:
+    """统一只读连接器工厂：支持 SQLite Path/spec 与 MySQL spec；未知引擎或缺失驱动明确报错，永不退回 SQLite。"""
+    if isinstance(target, (Path, str)):
+        return open_sqlite(Path(target), config)
+    if isinstance(target, dict):
+        engine = str(target.get("engine") or "sqlite").casefold()
+        if engine == "sqlite":
+            db_file = target.get("database_file")
+            if not db_file:
+                raise ValueError("sqlite target requires database_file")
+            return open_sqlite(Path(db_file), config)
+        if engine == "mysql":
+            return open_mysql(target, config)
+        raise ValueError(f"unsupported engine: {engine!r}")
+    # 兼容直接传入 Table 或带 target/engine 属性的对象
+    if hasattr(target, "target"):
+        return open_connector(getattr(target, "target"), config)
+    if hasattr(target, "database_file"):
+        return open_sqlite(Path(getattr(target, "database_file")), config)
+    raise ValueError(f"unsupported connector target: {type(target).__name__}")
+
+
 class SqliteConnector:
+    engine = "sqlite"
+
     def __init__(self, path: Path, *, query_only: bool, timeout_seconds: float):
         self.path = path
         self.query_only = query_only
         self.timeout_seconds = timeout_seconds
 
     def execute(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> tuple[list[str], list[tuple]]:
-        statement = str(sql or "").lstrip()
-        head = statement.split(None, 1)[0].casefold() if statement else ""
-        if head not in _ALLOWED:
-            raise ValueError(f"statement not allowed: {head!r}")
+        statement = _check_single_statement(sql, _SQLITE_ALLOWED)
         try:
             con = sqlite3.connect(
                 f"file:{self.path}?mode=ro",
@@ -41,7 +157,7 @@ class SqliteConnector:
             try:
                 if self.query_only:
                     con.execute("PRAGMA query_only=ON")
-                cursor = con.execute(sql, tuple(params))
+                cursor = con.execute(statement, tuple(params))
                 cols = [d[0] for d in cursor.description] if cursor.description else []
                 rows = cursor.fetchall()
             finally:
@@ -49,6 +165,187 @@ class SqliteConnector:
         except sqlite3.Error as exc:
             raise ConnectorError(str(exc)) from exc
         return cols, rows
+
+    def list_tables(self) -> list[str]:
+        _, rows = self.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+        return [str(row[0]) for row in rows if row and row[0]]
+
+    def describe_table(self, table_name: str) -> list[dict[str, Any]]:
+        quoted = quote_identifier(table_name, self.engine)
+        _, info = self.execute(f"PRAGMA table_info({quoted})")
+        columns = [
+            {
+                "name": str(row[1]),
+                "type": str(row[2] or ""),
+                "nullable": not bool(row[3]),
+                "primary_key": bool(row[5]),
+                "description": "",
+            }
+            for row in info
+            if row and row[1]
+        ]
+        if not columns:
+            raise ConnectorError(f"table {table_name!r} not found or has no columns")
+        return columns
+
+    def list_foreign_keys(self, table_name: str) -> list[dict[str, str]]:
+        quoted = quote_identifier(table_name, self.engine)
+        _, fks = self.execute(f"PRAGMA foreign_key_list({quoted})")
+        return [
+            {
+                "column": str(row[3]),
+                "references_table": str(row[2]),
+                "references_column": str(row[4]),
+            }
+            for row in fks
+            if row and len(row) >= 5 and row[3] and row[2] and row[4]
+        ]
+
+
+class MySQLConnector:
+    """只读 MySQL Connector：仅允许 SELECT，密码仅从环境变量读取，强制 SET SESSION TRANSACTION READ ONLY。"""
+
+    engine = "mysql"
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        database: str,
+        user: str,
+        password_env: str,
+        connect_timeout: int = 10,
+        read_timeout: int = 30,
+        charset: str = "utf8mb4",
+        driver: Any = None,
+    ):
+        self.host = host
+        self.port = port
+        self.database = database
+        self.user = user
+        self.password_env = password_env
+        self.connect_timeout = connect_timeout
+        self.read_timeout = read_timeout
+        self.charset = charset
+        self._driver = driver
+
+    def _connect(self) -> Any:
+        password = os.environ.get(self.password_env)
+        if not password:
+            raise ConnectorError(f"mysql_password_env_missing:{self.password_env}")
+        driver = self._driver
+        if driver is None:
+            try:
+                import pymysql as driver  # type: ignore[no-redef]
+            except ImportError as exc:
+                raise ConnectorError(
+                    "mysql_driver_missing: install optional extra with `pip install -e \".[mysql]\"`"
+                ) from exc
+        try:
+            return driver.connect(
+                host=self.host,
+                port=self.port,
+                user=self.user,
+                password=password,
+                database=self.database,
+                connect_timeout=self.connect_timeout,
+                read_timeout=self.read_timeout,
+                charset=self.charset,
+                autocommit=True,
+            )
+        except Exception as exc:
+            raise ConnectorError(f"mysql_connect_failed: {exc}") from exc
+
+    def execute(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> tuple[list[str], list[tuple]]:
+        statement = _check_single_statement(sql, _MYSQL_ALLOWED)
+        mysql_sql = _qmark_to_pyformat(statement)
+        con = self._connect()
+        try:
+            with con.cursor() as cursor:
+                cursor.execute("SET SESSION TRANSACTION READ ONLY")
+                cursor.execute(mysql_sql, tuple(params))
+                cols = [d[0] for d in cursor.description] if cursor.description else []
+                rows = [tuple(row) for row in cursor.fetchall()]
+        except Exception as exc:
+            if isinstance(exc, ConnectorError):
+                raise
+            raise ConnectorError(str(exc)) from exc
+        finally:
+            con.close()
+        return cols, rows
+
+    def list_tables(self) -> list[str]:
+        _, rows = self.execute(
+            "SELECT TABLE_NAME FROM information_schema.TABLES "
+            "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+            [self.database],
+        )
+        return [str(row[0]) for row in rows if row and row[0]]
+
+    def describe_table(self, table_name: str) -> list[dict[str, Any]]:
+        if not _IDENT_RE.fullmatch(str(table_name or "")):
+            raise ValueError(f"identifier not allowed: {table_name!r}")
+        _, rows = self.execute(
+            "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_COMMENT "
+            "FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+            [self.database, table_name],
+        )
+        columns = [
+            {
+                "name": str(row[0]),
+                "type": str(row[1] or ""),
+                "nullable": str(row[2] or "").upper() != "NO",
+                "primary_key": str(row[3] or "").upper() == "PRI",
+                "description": str(row[4] or ""),
+            }
+            for row in rows
+            if row and row[0]
+        ]
+        if not columns:
+            raise ConnectorError(f"table {table_name!r} not found or has no columns")
+        return columns
+
+    def list_foreign_keys(self, table_name: str) -> list[dict[str, str]]:
+        if not _IDENT_RE.fullmatch(str(table_name or "")):
+            raise ValueError(f"identifier not allowed: {table_name!r}")
+        _, rows = self.execute(
+            "SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME "
+            "FROM information_schema.KEY_COLUMN_USAGE "
+            "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL "
+            "ORDER BY ORDINAL_POSITION",
+            [self.database, table_name],
+        )
+        return [
+            {
+                "column": str(row[0]),
+                "references_table": str(row[1]),
+                "references_column": str(row[2]),
+            }
+            for row in rows
+            if row and len(row) >= 3 and row[0] and row[1] and row[2]
+        ]
+
+
+def _validate_mysql_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    if "password" in spec and str(spec.get("password") or "").strip():
+        raise ValueError("mysql configuration must use password_env, never plaintext password")
+    out: dict[str, Any] = {}
+    for key in ("host", "database", "user", "password_env"):
+        val = spec.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"mysql configuration requires non-empty string {key!r}")
+        out[key] = val.strip()
+    if not _ENV_NAME_RE.fullmatch(out["password_env"]):
+        raise ValueError(f"mysql password_env must be an environment variable name: {out['password_env']!r}")
+    port = spec.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError("mysql configuration requires integer port between 1 and 65535")
+    out["port"] = port
+    return out
 
 
 def _sqlite_settings(config: dict[str, Any]) -> tuple[bool, float]:
@@ -66,3 +363,22 @@ def _sqlite_settings(config: dict[str, Any]) -> tuple[bool, float]:
     if not 0 <= timeout_ms <= _TIMEOUT_MS_MAX:
         raise ValueError(f"config.sqlite.busy_timeout_ms must be between 0 and {_TIMEOUT_MS_MAX}")
     return query_only, timeout_ms / 1000
+
+
+def _mysql_settings(config: dict[str, Any]) -> dict[str, Any]:
+    raw = (config or {}).get("mysql") or {}
+    if not isinstance(raw, dict):
+        raise ValueError("config.mysql must be an object")
+    connect_timeout = raw.get("connect_timeout_seconds", 10)
+    read_timeout = raw.get("read_timeout_seconds", 30)
+    charset = str(raw.get("charset") or "utf8mb4").strip()
+    for name, val in (("connect_timeout_seconds", connect_timeout), ("read_timeout_seconds", read_timeout)):
+        if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= _MYSQL_TIMEOUT_MAX):
+            raise ValueError(f"config.mysql.{name} must be an integer between 1 and {_MYSQL_TIMEOUT_MAX}")
+    if not charset:
+        raise ValueError("config.mysql.charset must be non-empty")
+    return {
+        "connect_timeout_seconds": connect_timeout,
+        "read_timeout_seconds": read_timeout,
+        "charset": charset,
+    }

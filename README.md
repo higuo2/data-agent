@@ -36,6 +36,18 @@ python -m pip install -e ".[dev]"
 pytest
 ```
 
+连接真实 MySQL 数据源时按需安装可选驱动（CI 默认不装驱动、不起 MySQL）：
+
+```sh
+python -m pip install -e ".[mysql]"
+```
+
+多库 Golden Eval 评测脚本（统计选库准确率、黄金表 Top-5 召回、红线零突破与分域零退化）：
+
+```sh
+python scripts/run_golden_eval.py --catalog <catalog.json> --pack models --cases <cases.json> --out out/golden_eval.json
+```
+
 259 个测试。其中 26 个覆盖目录、路由、检索、编号和歧义；38 个覆盖查询计划的接受、拒绝和只读执行；13 个覆盖从问句到计划的接受和拒绝；14 个覆盖槽位填充和多轮澄清；18 个覆盖时间分桶、比较、`IN` 和 Top-N；9 个覆盖版本过滤、组合指标、快照日期和跨系统映射；50 个覆盖大目录三级检索、Top-5 召回、扇出零逃逸和 40 题行为矩阵；7 个覆盖 UModel YAML pack 与手写 JSON 对拍；12 个覆盖 Agent 循环、工具注册、澄清恢复和有界重试；20 个覆盖对象图走边、`COUNT DISTINCT`、同粒度比率、过滤组合和扇出/口径反例；12 个覆盖候选包扫描、人审升格、pack 覆盖 JSON、业务词改从实体来，以及候选别名对 Top-5 的影响；5 个覆盖只读 SQLite Connector、拒绝写入、超时配置和假连接注入；3 个覆盖包分层、import 方向和夹具新路径；7 个覆盖 `profile` / `promote` / `validate`、从 SQLite 生成目录，以及按抽样起草指标、歧义和编号；5 个覆盖密钥扫描和 CI workflow；20 个覆盖假模型选工具、语义请求、单表行样本、指标引导、OpenAI 兼容三件套，以及提示词和上限来自配置。`.github/workflows/test.yml` 在 push 和 PR 上跑同一套 pytest。`.github/workflows/model.yml` 只在手动触发时检查 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL` 是否存在，不打印密钥。默认 `model.enabled` 为 false。业务库经包根 `connector.py` 只读打开。问句读 `models/`，夹具在 `testdata/fixture/`。需要 `PyYAML`。`make test` 跑测试，`make validate` 检查 `models/`，`make profile` 把候选写到 `out/profile`。
 
 维护 pack：

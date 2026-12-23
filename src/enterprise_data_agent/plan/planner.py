@@ -37,13 +37,14 @@ class QueryPlanner:
         *,
         preflight: Preflight | None = None,
         value_lookup: Callable[[str, tuple[str, ...], int], tuple[list[str], list[str]] | None] | None = None,
+        connector_for: Callable[[Any], Any] | None = None,
     ):
         self.catalog = catalog
         self.config = config or {}
         self.pcfg = self.config.get("planner", {})
-        self.preflight = preflight or Preflight(catalog, self.config)
+        self.preflight = preflight or Preflight(catalog, self.config, connector_for=connector_for)
         self.validator = QueryPlanValidator(catalog, self.config)
-        self.executor = QueryExecutor(catalog, self.config)
+        self.executor = QueryExecutor(catalog, self.config, connector_for=connector_for)
         self._value_lookup = value_lookup or self.executor.lookup_values
         self.tables = {t.ref: t for t in catalog.tables}
         self.metrics_by_id = {str(m.get("id") or ""): m for m in catalog.ontology.get("metrics", []) if m.get("id")}

@@ -4,10 +4,10 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 import yaml
 from .catalog import Catalog, Table
-from ..connector import ConnectorError, open_sqlite
+from ..connector import ConnectorError, open_connector, open_sqlite, quote_identifier
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PACK_SCHEMA = {"url": "umodel.aliyun.com", "version": "v0.1.0"}
@@ -29,6 +29,75 @@ def _compile_regex_list(raw_list: Any, field_name: str) -> tuple[re.Pattern[str]
     return tuple(compiled)
 
 
+def catalog_from_sources(
+    sources: list[dict[str, Any]],
+    catalog_out: Path,
+    config: dict[str, Any],
+    *,
+    connector_for: Callable[[Any], Any] | None = None,
+) -> dict[str, Any]:
+    """引擎无关只读扫库生成目录：支持 SQLite 与 MySQL，经 ReadOnlyConnector 统一自省并 Fail-Closed 校验列覆盖。"""
+    if not sources:
+        raise ValueError("at least one source is required")
+    exclude_tables = _compile_regex_list(
+        (config.get("ontology_profile") or {}).get("exclude_table_patterns"),
+        "config.ontology_profile.exclude_table_patterns",
+    )
+    root = Path(catalog_out).resolve().parent
+    open_fn = connector_for or (lambda target: open_connector(target, config))
+    systems = []
+    for src in sources:
+        system_id = str(src.get("system_id") or "").strip()
+        if not _IDENT.fullmatch(system_id):
+            raise ValueError(f"system id is not an identifier: {system_id!r}")
+        engine = str(src.get("engine") or "sqlite").casefold()
+        entry: dict[str, Any] = {
+            "system_id": system_id,
+            "description": str(src.get("description") or ""),
+        }
+        if engine == "sqlite":
+            database = src.get("database_file")
+            db = Path(database).resolve()
+            if not db.is_file():
+                raise ValueError(f"database file not found: {database}")
+            if not db.is_relative_to(root):
+                raise ValueError(f"database file escapes catalog root: {database}")
+            connector = open_fn(db)
+            entry["database_file"] = db.relative_to(root).as_posix()
+        elif engine == "mysql":
+            if "password" in src and str(src.get("password") or "").strip():
+                raise ValueError("mysql source must use password_env, never plaintext password")
+            target = {
+                "engine": "mysql",
+                "system_id": system_id,
+                "host": src.get("host"),
+                "port": src.get("port"),
+                "database": src.get("database"),
+                "user": src.get("user"),
+                "password_env": src.get("password_env"),
+            }
+            connector = open_fn(target)
+            entry.update({
+                "engine": "mysql",
+                "host": target["host"],
+                "port": target["port"],
+                "database": target["database"],
+                "user": target["user"],
+                "password_env": target["password_env"],
+            })
+        else:
+            raise ValueError(f"unsupported engine: {engine!r}")
+        names = connector.list_tables()
+        tables = []
+        for name in names:
+            if not _IDENT.fullmatch(name) or any(pat.search(name) for pat in exclude_tables):
+                continue
+            tables.append(_table_dict(connector, name))
+        entry["tables"] = tables
+        systems.append(entry)
+    return {"dataset": "catalog-from-sources", "systems": systems}
+
+
 def catalog_from_sqlite(
     databases: list[tuple[str, Path]],
     catalog_out: Path,
@@ -37,60 +106,17 @@ def catalog_from_sqlite(
     """从 sqlite_master 和 PRAGMA 写出目录。支持按配置排除技术/备份表，不写指标。"""
     if not databases:
         raise ValueError("at least one database is required")
-    exclude_tables = _compile_regex_list(
-        (config.get("ontology_profile") or {}).get("exclude_table_patterns"),
-        "config.ontology_profile.exclude_table_patterns",
-    )
-    root = Path(catalog_out).resolve().parent
-    systems = []
-    for system_id, database in databases:
-        if not _IDENT.fullmatch(system_id):
-            raise ValueError(f"system id is not an identifier: {system_id!r}")
-        db = Path(database).resolve()
-        if not db.is_file():
-            raise ValueError(f"database file not found: {database}")
-        if not db.is_relative_to(root):
-            raise ValueError(f"database file escapes catalog root: {database}")
-        connector = open_sqlite(db, config)
-        _, names = connector.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        )
-        tables = []
-        for row in names:
-            name = str(row[0] if row else "")
-            if not _IDENT.fullmatch(name) or any(pat.search(name) for pat in exclude_tables):
-                continue
-            tables.append(_table_dict(connector, name))
-        systems.append({
-            "system_id": system_id,
-            "description": "",
-            "database_file": db.relative_to(root).as_posix(),
-            "tables": tables,
-        })
-    return {"dataset": "catalog-from-sqlite", "systems": systems}
+    sources = [{"system_id": sid, "engine": "sqlite", "database_file": db} for sid, db in databases]
+    result = catalog_from_sources(sources, catalog_out, config)
+    result["dataset"] = "catalog-from-sqlite"
+    return result
 
 
 def _table_dict(connector: Any, name: str) -> dict[str, Any]:
-    _, info = connector.execute(f'PRAGMA table_info("{name}")')
-    columns = [
-        {
-            "name": str(row[1]),
-            "type": str(row[2] or ""),
-            "nullable": not bool(row[3]),
-            "primary_key": bool(row[5]),
-            "description": "",
-        }
-        for row in info
-        if row[1]
-    ]
-    if not columns:
-        raise ValueError(f"table {name} has no columns")
-    _, fks = connector.execute(f'PRAGMA foreign_key_list("{name}")')
-    foreign_keys = [
-        {"column": str(row[3]), "references_table": str(row[2]), "references_column": str(row[4])}
-        for row in fks
-        if row[3] and row[2] and row[4]
-    ]
+    columns = connector.describe_table(name)
+    if not columns or any(not str(c.get("name") or "").strip() for c in columns):
+        raise ValueError(f"table {name} has no valid columns")
+    foreign_keys = connector.list_foreign_keys(name)
     return {"name": name, "description": "", "grain": "", "columns": columns, "foreign_keys": foreign_keys}
 
 
@@ -106,11 +132,17 @@ def _is_time_column(name: str, typ: str) -> bool:
     return any(folded.endswith(suffix) for suffix in _TIME_SUFFIXES)
 
 
-def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, Any]]:
+def profile_catalog(
+    catalog: Catalog,
+    config: dict[str, Any],
+    *,
+    connector_for: Callable[[Any], Any] | None = None,
+) -> list[dict[str, Any]]:
     """候选实体、边、维（含时间/快照维）、主键计数与按取值拆开的指标、同值歧义和编号形状。全部 status=candidate。"""
     settings = _profile_settings(config)
     sample_rows = settings["sample_rows"]
     max_labels = settings["max_labels"]
+    open_fn = connector_for or (lambda target: open_connector(target, config))
     docs: list[dict[str, Any]] = []
     value_roles: dict[str, list[str]] = {}
     pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]]]] = []
@@ -119,21 +151,21 @@ def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, 
     for table in catalog.tables:
         if table.deprecated:
             continue
-        columns, foreign_keys = _schema(table, config)
+        columns, foreign_keys = _schema(table, config, open_fn)
         pk = next((name for name, _typ, is_pk in columns if is_pk), "")
         if pk:
             pk_by_table[table.ref] = pk
         schemas.append((table, columns, foreign_keys))
     for table, columns, foreign_keys in schemas:
         labels, identifiers = _sampled_labels(
-            table, columns, sample_rows, max_labels, config, settings["non_dim_patterns"],
+            table, columns, sample_rows, max_labels, config, settings["non_dim_patterns"], open_fn,
         )
         pk = pk_by_table.get(table.ref, "")
         if pk:
             docs.append(_entity(table, pk, columns))
             docs.append(_count_metric(table, pk))
         all_fks = list(foreign_keys) + _infer_implicit_fks(
-            table, columns, foreign_keys, schemas, pk_by_table, sample_rows, config,
+            table, columns, foreign_keys, schemas, pk_by_table, sample_rows, config, open_fn,
         )
         for fk in all_fks:
             docs.append(_link(table, fk, pk_by_table))
@@ -304,9 +336,13 @@ def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _schema(table: Table, config: dict[str, Any]) -> tuple[list[tuple[str, str, bool]], list[dict[str, str]]]:
+def _schema(
+    table: Table,
+    config: dict[str, Any],
+    connector_for: Callable[[Any], Any] | None = None,
+) -> tuple[list[tuple[str, str, bool]], list[dict[str, str]]]:
     foreign_keys = _catalog_foreign_keys(table)
-    scanned = _schema_from_sqlite(table, config)
+    scanned = _schema_from_connector(table, config, connector_for)
     if scanned is None:
         return [(c.name, c.data_type, c.primary_key) for c in table.columns], foreign_keys
     columns, scanned_keys = scanned
@@ -325,23 +361,29 @@ def _catalog_foreign_keys(table: Table) -> list[dict[str, str]]:
     ]
 
 
-def _schema_from_sqlite(
-    table: Table, config: dict[str, Any],
+def _can_probe(table: Table) -> bool:
+    if not _IDENT.fullmatch(table.name):
+        return False
+    if str(table.engine or "sqlite").casefold() == "sqlite":
+        return _readable(table.database_file)
+    return table.connection is not None
+
+
+def _schema_from_connector(
+    table: Table,
+    config: dict[str, Any],
+    connector_for: Callable[[Any], Any] | None = None,
 ) -> tuple[list[tuple[str, str, bool]], list[dict[str, str]]] | None:
-    if not _IDENT.fullmatch(table.name) or not _readable(table.database_file):
+    if not _can_probe(table):
         return None
+    open_fn = connector_for or (lambda target: open_connector(target, config))
     try:
-        connector = open_sqlite(table.database_file, config)
-        _, info = connector.execute(f'PRAGMA table_info("{table.name}")')
+        connector = open_fn(table.target)
+        info = connector.describe_table(table.name)
         if not info:
             return None
-        columns = [(str(row[1]), str(row[2] or ""), bool(row[5])) for row in info]
-        _, fks = connector.execute(f'PRAGMA foreign_key_list("{table.name}")')
-        foreign_keys = [
-            {"column": str(row[3]), "references_table": str(row[2]), "references_column": str(row[4])}
-            for row in fks
-            if row[3] and row[2] and row[4]
-        ]
+        columns = [(str(col["name"]), str(col.get("type") or ""), bool(col.get("primary_key"))) for col in info]
+        foreign_keys = connector.list_foreign_keys(table.name)
         return columns, foreign_keys
     except (ConnectorError, ValueError, OSError):
         return None
@@ -367,21 +409,25 @@ def _sampled_labels(
     max_labels: int,
     config: dict[str, Any],
     non_dim_patterns: tuple[re.Pattern[str], ...] = (),
+    connector_for: Callable[[Any], Any] | None = None,
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """低基数非 PII 文本做维度；主/非主键带数字的稳定前缀做编号。一次抽样两用。"""
-    if not _IDENT.fullmatch(table.name) or not _readable(table.database_file):
+    if not _can_probe(table):
         return {}, {}
+    open_fn = connector_for or (lambda target: open_connector(target, config))
     labels: dict[str, list[str]] = {}
     identifiers: dict[str, list[str]] = {}
+    qtbl = quote_identifier(table.name, table.engine)
     try:
-        connector = open_sqlite(table.database_file, config)
+        connector = open_fn(table.target)
         for name, typ, is_pk in columns:
             if not _IDENT.fullmatch(name):
                 continue
             if typ and typ.casefold() not in {"text", "varchar", "char", ""}:
                 continue
+            qcol = quote_identifier(name, table.engine)
             _, rows = connector.execute(
-                f'SELECT DISTINCT "{name}" FROM "{table.name}" WHERE "{name}" IS NOT NULL LIMIT ?',
+                f"SELECT DISTINCT {qcol} FROM {qtbl} WHERE {qcol} IS NOT NULL LIMIT ?",
                 [sample_rows],
             )
             plain: list[str] = []
@@ -528,15 +574,18 @@ def _infer_implicit_fks(
     pk_by_table: dict[str, str],
     sample_rows: int,
     config: dict[str, Any],
+    connector_for: Callable[[Any], Any] | None = None,
 ) -> list[dict[str, str]]:
     """无物理 FOREIGN KEY 时，按 `<parent>_id` 命名 + 抽样值 100% 落入目标主键推断候选外键。"""
-    if not _IDENT.fullmatch(table.name) or not _readable(table.database_file):
+    if not _can_probe(table):
         return []
+    open_fn = connector_for or (lambda target: open_connector(target, config))
     known_cols = {fk["column"] for fk in existing_fks}
     peers = [t for t, _cols, _fks in schemas if t.system_id == table.system_id and t.ref != table.ref]
     inferred: list[dict[str, str]] = []
+    qtbl = quote_identifier(table.name, table.engine)
     try:
-        connector = open_sqlite(table.database_file, config)
+        connector = open_fn(table.target)
         for col_name, _typ, _is_pk in columns:
             if col_name in known_cols or not col_name.casefold().endswith("_id") or not _IDENT.fullmatch(col_name):
                 continue
@@ -553,19 +602,22 @@ def _infer_implicit_fks(
                 continue
             target = candidates[0]
             target_pk = pk_by_table[target.ref]
-            if not _IDENT.fullmatch(target.name) or not _IDENT.fullmatch(target_pk) or not _readable(target.database_file):
+            if not _IDENT.fullmatch(target_pk) or not _can_probe(target):
                 continue
+            qcol = quote_identifier(col_name, table.engine)
             _, src_rows = connector.execute(
-                f'SELECT DISTINCT "{col_name}" FROM "{table.name}" WHERE "{col_name}" IS NOT NULL LIMIT ?',
+                f"SELECT DISTINCT {qcol} FROM {qtbl} WHERE {qcol} IS NOT NULL LIMIT ?",
                 [sample_rows],
             )
             src_vals = [row[0] for row in src_rows if row and row[0] not in (None, "")]
             if not src_vals:
                 continue
-            target_conn = open_sqlite(target.database_file, config)
+            target_conn = open_fn(target.target)
             placeholders = ", ".join("?" for _ in src_vals)
+            qpk = quote_identifier(target_pk, target.engine)
+            qtgt = quote_identifier(target.name, target.engine)
             _, matched = target_conn.execute(
-                f'SELECT DISTINCT "{target_pk}" FROM "{target.name}" WHERE "{target_pk}" IN ({placeholders})',
+                f"SELECT DISTINCT {qpk} FROM {qtgt} WHERE {qpk} IN ({placeholders})",
                 src_vals,
             )
             if len(matched) == len(src_vals):

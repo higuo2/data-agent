@@ -1,13 +1,14 @@
-# 目录加载：把目录和语义模型读成系统、表、列、外键；可选合并 UModel YAML pack。数据库路径必须留在测试数据根目录内。
+# 目录加载：把目录和语义模型读成系统、表、列、外键；可选合并 UModel YAML pack。支持 SQLite 与 MySQL 只读源。
 from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from ..connector import ConnectorError
+from ..connector import ConnectorError, _validate_mysql_spec, quote_identifier
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SUPPORTED_ENGINES = frozenset({"sqlite", "mysql"})
 
 
 @dataclass(frozen=True)
@@ -29,10 +30,19 @@ class Table:
     foreign_keys: tuple[dict[str, Any], ...]
     domain: str = ""
     deprecated: bool = False
+    engine: str = "sqlite"
+    connection: dict[str, Any] | None = None
 
     @property
     def ref(self) -> str:
         return f"{self.system_id}.{self.name}"
+
+    @property
+    def target(self) -> Any:
+        """统一连接目标：SQLite 返回 database_file Path（兼容旧调用），MySQL 返回只读连接规格 dict。"""
+        if str(self.engine or "sqlite").casefold() != "sqlite" and self.connection is not None:
+            return self.connection
+        return self.database_file
 
 
 @dataclass
@@ -41,6 +51,15 @@ class Catalog:
     tables: list[Table]
     ontology: dict[str, Any]
     root: Path
+
+    def engine_for_system(self, system_id: str) -> str:
+        for system in self.systems:
+            if str(system.get("system_id") or "") == str(system_id or ""):
+                return str(system.get("engine") or "sqlite").casefold()
+        for table in self.tables:
+            if table.system_id == str(system_id or ""):
+                return str(table.engine or "sqlite").casefold()
+        return "sqlite"
 
     @classmethod
     def load(
@@ -71,10 +90,20 @@ class Catalog:
         tables: list[Table] = []
         for system in systems:
             sid = _required_string(system, "system_id")
-            rel_db = _required_string(system, "database_file")
-            db_path = (root / rel_db).resolve()
-            if not db_path.is_relative_to(root.resolve()):
-                raise ValueError(f"database file escapes fixture root: {rel_db}")
+            engine = str(system.get("engine") or "sqlite").casefold()
+            if engine not in _SUPPORTED_ENGINES:
+                raise ValueError(f"unsupported engine for system {sid}: {engine!r}")
+            connection: dict[str, Any] | None = None
+            if engine == "sqlite":
+                rel_db = _required_string(system, "database_file")
+                db_path = (root / rel_db).resolve()
+                if not db_path.is_relative_to(root.resolve()):
+                    raise ValueError(f"database file escapes fixture root: {rel_db}")
+            else:
+                conn_raw = system.get("connection") if isinstance(system.get("connection"), dict) else system
+                validated = _validate_mysql_spec(conn_raw)
+                connection = {"engine": "mysql", "system_id": sid, **validated}
+                db_path = (root / f"{sid}.mysql").resolve()
             for item in system.get("tables", []):
                 name = _required_string(item, "name")
                 columns = tuple(
@@ -97,6 +126,8 @@ class Catalog:
                     foreign_keys=tuple(item.get("foreign_keys") or []),
                     domain=str(item.get("domain") or system.get("domain") or ""),
                     deprecated=bool(item.get("deprecated")),
+                    engine=engine,
+                    connection=connection,
                 ))
         return cls(systems=systems, tables=tables, ontology=ontology, root=root.resolve())
 
@@ -110,7 +141,7 @@ def resolve_identifier_table(item: dict[str, Any]) -> str:
 
 
 def sample_distinct_values(
-    connector_for: Callable[[Path], Any],
+    connector_for: Callable[[Any], Any],
     table: Table,
     column: str,
     limit: int,
@@ -123,9 +154,11 @@ def sample_distinct_values(
     if not _IDENT_RE.fullmatch(table.name) or not _IDENT_RE.fullmatch(column):
         return None
     cap = max(int(limit), 1) + max(int(overfetch), 0)
-    sql = f'SELECT DISTINCT "{column}" FROM "{table.name}"{where} LIMIT {cap}'
+    qcol = quote_identifier(column, table.engine)
+    qtbl = quote_identifier(table.name, table.engine)
+    sql = f"SELECT DISTINCT {qcol} FROM {qtbl}{where} LIMIT {cap}"
     try:
-        _, rows = connector_for(table.database_file).execute(sql, list(params))
+        _, rows = connector_for(table.target).execute(sql, list(params))
     except (ConnectorError, ValueError, OSError):
         return None
     return [str(row[0]) for row in rows if row and row[0] is not None]

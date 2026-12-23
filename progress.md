@@ -28,20 +28,21 @@
 
 ---
 
-## 二、当前状态（2026-12-10）
+## 二、当前状态（2026-12-23）
 
-- **已完成范围**：**Phase 1 – Phase 15.5** 全部核心能力 + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
+- **已完成范围**：**Phase 1 – Phase 16（引擎层 + 离线 Fake MySQL 多库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - `python -m pytest -q` → **363 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固、角色澄清红线收回、结构化 `dimension_filters`/`include_mapping` 契约全绿，不读 API key、不访问外网）
+  - `python -m pytest -q` → **366 passed, 1 skipped**（全量单测 + 40 题行为矩阵 + Phase 15.5 语义收口 + Phase 16 统一 `ReadOnlyConnector` / `MySQLConnector` 安全与方言 / 离线 Fake MySQL 双库共存与 `rms` 零退化 / Golden Eval 全绿；1 skipped 为无 `BIRD_MYSQL_HOST` 时的真 MySQL 冒烟测试，不读 API key、不访问外网）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
+  - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
   - 架构健康度：按职责划分模块与单向分层（取消人为 800 行文件上限），AST 内部导入环检测 **0 circular dependencies**。
   - **路径冻结声明**：无模型词法直跑路径（`model.enabled = false` 的短语表/`char_fold` 规则兜底）已**正式冻结**为回归基线，后续不再新增任何词法短语或手工字符补丁，演进聚焦于结构化模型契约、统一 Connector 与评测集大盘。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
   - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
   - 2026-12-10 完整 `out/run_live.py` + 专项补测验证 **40/40 行为对齐**：`Q014`（`master_detail`，主表 1 行 + 明细 3 行）、`Q016`（`composite`，按币种汇总 2 行 `CNY`/`HKD`）、`Q021`（`ar_balance_as_of` 快照单日 `4748592.16`）、`Q022`（跨系统 AR）、`Q036`（`answer_with_caveat`）、`Q039`/`Q040`（`clarify`）全绿；完整跑中 `Q038` 遇上游 429、`Q023` 首跳 `dimension_not_reachable`（补入配置 `refusal_feedback_reasons` 后），随后真模型补测 `Q023`（`execute`，30 行）与 `Q038`（`execute`，`parts=2` + `comparison`）均通过。
-- **尚未接入**：MySQL Connector、`bird_*`、HTTP 服务（Phase 17）、生产级审计/预算/权限/取消/模式漂移（Phase 18）。（`rms` 招聘库已完成离线建库与 `cli profile --enrich` + `cli promote` 入库至 `models/rms/`，与 4 套原有业务库同目录共存并通过 `cli validate` 零报错校验。）
+- **尚未接入**：真实 MySQL 实例联调（本机暂未安装 MySQL/Docker，已由离线 Fake MySQL 共存测试与 `BIRD_MYSQL_HOST` 条件真库冒烟测试覆盖）、HTTP 服务（Phase 17）、生产级审计/预算/权限/取消/模式漂移（Phase 18）。（`rms` 招聘库已完成离线建库与 `models/rms/` 语意包入库并通过 `cli validate` 零报错校验。）
 - **本地只读参考**（已 `.gitignore`，非运行时依赖）：`refs/UnifiedModel`、`refs/auto-ontology`。
 
 ### 运行时分层与模块布局
@@ -50,7 +51,7 @@
 
 ```text
 src/enterprise_data_agent/
-  connector.py                   # 只读 SQLite Connector（mode=ro + PRAGMA query_only=ON）
+  connector.py                   # 统一只读 ReadOnlyConnector 抽象 + SqliteConnector + MySQLConnector（password_env + READ ONLY）与工厂
   cli.py                         # 运维 CLI（catalog / profile / promote / validate）
   catalog/
     catalog.py                   # 目录加载、路径边界校验、公共 identifier/采样工具
@@ -96,6 +97,7 @@ src/enterprise_data_agent/
 | **Phase 12–14** | 代码按 `catalog/retrieve/plan/agent` 分层、模型包迁入 `models/`、`semantic_model.json` 退出运行时；运维 CLI（`catalog`/`profile`/`promote`/`validate`）与 `Makefile`；GitHub Actions CI 与密钥防泄漏扫描（`test_phase14.py`）。 |
 | **Phase 15** | 标准库 `HttpModel` + `FakeModel`；模型选工具与提交 `SemanticRequest`（含 `system_id`）；单表 `row_sample`、主从双查询 `master_detail`（安全替代 `fanout_warning` JOIN）、`dimension_value`/`unknown_value` 值域澄清、规范实体过滤与跨系统只读主键解析、`expired_mapping_caveat` 告诫回答、模型可恢复拒绝有界喂回（永不含 `fanout_risk` 与越权键）。 |
 | **Phase 15.5** | **厚 Agent 增厚、Auto Ontology 对标升级与通用查询能力补齐（第一/二批）**：① `execute_plan` 不再强制退出循环，新增 `final_answer` 工具支持单轮多步取数 + 观察结果 + 综合回答（含 `mapping_expired` caveat 多步延续；`list_dimension_values` 只读命中亦可作为认证依据，未查库前硬拒 `final_answer` 防编造）；② `discover_schema` 支持 Agent 显式传入 `system_id`/`system_ids` 自主选系统并按 `(tool, args)` 精确去重，静态暴露每个指标的 `allowed_dimensions`/`system_id`/`aggregation`/`grain`/`description`、维度 `description`/`value_labels` 及 `one_to_one`/`one_to_many` 实体 `detail_links`；③ 新增有界只读工具 `list_dimension_values` 采样已声明维度真实枚举值（禁止任意物理列）；④ 新增 **`distinct_values`（无指标维去重列举 `SELECT DISTINCT`）**、**无指标单表条件过滤行样本（含 `bind_in_values_dimension` 多维过滤值绑定与繁简回退，绝不静默丢弃 `in_values`）**、**配置驱动无条件单表受限抽样（`row_sample_phrases` + 实体中文显示名匹配）** 与 **同表多编号 `IN` 点查（如 `cand-001` 与 `cand-006` 一次参数化 `IN` 查出）** 算子，修复 `entity_set.attributes` 字符串列表点查兼容；⑤ **第二批 4 项底层能力与防幻觉收口**：(a) **Hybrid Search**（`retrieve/retrieval.py` 可插拔内存+磁盘缓存 OpenAI 兼容 `/embeddings` 余弦相似度混合召回，默认关闭保 CI 离线全绿）；(b) **Clarify-with-Options**（高置信命中含多认证指标的业务表或同系统多表指标但口径模糊时主动反问选项，并在 `tool_prompt` 引导宽泛问句走选项确认）；(c) **`insufficient_evidence` 与 `count_metric_required` 可恢复反馈**（返回作用域内 `available_metrics` 与含 `value_labels` 的 `available_dimensions`，且 `count_phrases` 守卫不再误杀无指标 `distinct_values` 列举）；(d) **Value Linking（`value_labels`）全链路打通**（`ontology_profile --enrich` 自动起草枚举中英对照表，`routing.py`/`retrieval.py`/`slots.dimension_evidence_score`/`normalize_dimension_values` 全线索引并折叠繁简）；(e) **零证据防张冠李戴闸升级 + 通用 Query Rewrite**（ASCII 英文词仅按整词/下划线 token 匹配、不再用 2-gram 误把 `headcount` 撞到 `customers_count`；`count_phrases` 须已有业务实体重叠才加权；`tool_prompt` 放开 `search_systems`/`discover_schema` 口语改写检索词并严禁未收录概念张冠李戴，`agent.py`/`discovery.py` 安全复用改写后的候选表至同轮 `submit_semantic_query`；模型模式下仅对 `needs_classification` 放行已认证请求，严守 `unsafe`/`smalltalk`/`denied`）；⑥ 全局繁简折叠（`slot_filling.char_fold`）贯通路由、检索、槽位、澄清与规划器；CLI 支持 `--brief`（自动过滤前置 `list_dimension_values` 空行噪声）与 `--interactive` 多轮 REPL；`HttpModel` 支持 429/5xx/`TimeoutError`/`URLError` 退避重试；离线 `ontology_profile` 与 `cli promote` 对标 NVIDIA `auto-ontology` 完成升级。 |
+| **Phase 16** | **统一 `ReadOnlyConnector`、`MySQLConnector`、双引擎方言与离线 Fake MySQL 多库共存 + Golden Eval（2026-12-23）**：① `connector.py` 抽象统一 `ReadOnlyConnector` 契约（`execute`/`list_tables`/`describe_table`/`list_foreign_keys` + Fail-Closed 列覆盖校验）与 `open_connector` 工厂；新增只读 `MySQLConnector`（可选依赖 `pyproject.toml` `[mysql] -> PyMySQL`，严禁明文密码仅读 `password_env`，缺驱动明确报错永不退回 SQLite，每次查询强制 `SET SESSION TRANSACTION READ ONLY`，仅放行单条 `SELECT` 并拒绝 `PRAGMA`/写语句/多语句，支持 `information_schema` 自省）；② `SqlRenderer` 与 `config/default.json` 支持双引擎方言（SQLite `"` + `strftime` 字节不变；MySQL `` ` `` + `DATE_FORMAT` / `CONCAT(YEAR, 'Q', QUARTER)`），`Catalog`/`QueryExecutor`/`ExactEntityLinker`/`Preflight`/`ontology_profile` 全链路打通引擎无关 `ReadOnlyConnector` 与 `catalog_from_sources`；③ `scripts/run_golden_eval.py` 搭建 Golden Eval 大盘评测脚本（统计选库准确率、Top-5 黄金表召回、红线零突破与分域零退化，不比对 BIRD 金 SQL 字符串）；④ `tests/test_phase16.py` 用离线 Fake MySQL 证明 `bird_financial`（MySQL #1）+ `bird_california_schools`（MySQL #2，**零改 `src/`**）+ `rms`（SQLite）+ 原 4 夹具库同目录共存、跨引擎单 SQL JOIN 被拒、`rms` 零退化；真 MySQL 冒烟测试无 `BIRD_MYSQL_HOST` 自动跳过。 |
 
 ### 2026-12-10 架构重构（P0 – P2-2）
 
@@ -123,7 +125,7 @@ src/enterprise_data_agent/
 
 ## 五、未完成项与已知限制
 
-- **引擎与多库共存**：仅有只读 SQLite Connector，尚未将 `introspect()` 抽象进统一 `ReadOnlyConnector` 接口与实现 MySQL Connector；招聘库 `rms` 已完成建库与 `models/rms/` 语意包入库，待接入 MySQL Connector 及 `bird_*` 共存评测。
+- **引擎与多库共存**：统一 `ReadOnlyConnector`、`MySQLConnector`、双引擎 `SqlRenderer`、离线 Fake MySQL（`bird_financial` + `bird_california_schools` + `rms`）共存与 `scripts/run_golden_eval.py` 已落地并通过单测；真实 MySQL 实例（导入 `bird-bench/mini_dev` dump）待本机就绪 MySQL/Docker 后配 `BIRD_MYSQL_HOST` 联调跑真库。
 - **离线建模进阶项**（参考 NVIDIA `auto-ontology`）：尚未实现 `--existing-pack` 增量 Schema Diff 重扫（已并入 Phase 18 模式漂移）与历史 BI SQL 挖矿。
 - **计划算子缺口**：同比、环比、窗口函数当前仍返回 `unmatched_constraint`（待后续按需扩展计划生成器算子）。
 - **检索机制**：已支持可插拔 Hybrid Search（词法 + 内存/本地磁盘缓存 `/embeddings` 余弦相似度混合召回，通过 `DATA_AGENT_EMBEDDING_ENABLED=true` 与 `OPENAI_EMBEDDING_MODEL` 开启，默认关闭保 CI 离线运行）。

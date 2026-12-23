@@ -1,14 +1,15 @@
-"""Stateless SQL dialect renderer for validated QueryPlans.
+"""Stateless SQL dialect renderer for validated QueryPlans (SQLite & MySQL).
 
 Renders bounded SELECT queries over one fact source, catalog-approved dimension
-joins, typed WHERE/GROUP BY, aggregates SUM/COUNT/AVG, bound values, and an
-identifier allowlist. Never renders mutation SQL, subqueries, CTEs, or window
-functions.
+joins, typed WHERE/GROUP BY, aggregates SUM/COUNT/AVG/COUNT_DISTINCT, bound
+values, and an identifier allowlist. Never renders mutation SQL, subqueries,
+CTEs, or window functions.
 """
 from __future__ import annotations
 import re
 from typing import Any
 from ..catalog import Catalog
+from ..connector import quote_identifier
 from .plan_types import QueryPlan
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -22,11 +23,24 @@ _OP_SQL = {
     "lte": "<=",
 }
 
+_DEFAULT_TIME_BUCKET_BY_ENGINE = {
+    "sqlite": {
+        "day": "strftime('%Y-%m-%d', {col})",
+        "month": "strftime('%Y-%m', {col})",
+        "year": "strftime('%Y', {col})",
+        "quarter": "strftime('%Y', {col}) || 'Q' || ((CAST(strftime('%m', {col}) AS INTEGER) - 1) / 3 + 1)",
+    },
+    "mysql": {
+        "day": "DATE_FORMAT({col}, '%Y-%m-%d')",
+        "month": "DATE_FORMAT({col}, '%Y-%m')",
+        "year": "DATE_FORMAT({col}, '%Y')",
+        "quarter": "CONCAT(YEAR({col}), 'Q', QUARTER({col}))",
+    },
+}
 
-def _quote(ident: str) -> str:
-    if not _IDENT_RE.fullmatch(ident):
-        raise ValueError(f"identifier not allowed: {ident!r}")
-    return f'"{ident}"'
+
+def _quote(ident: str, engine: str = "sqlite") -> str:
+    return quote_identifier(ident, engine)
 
 
 def _split_field(field_ref: str) -> tuple[str, str, str]:
@@ -46,25 +60,34 @@ def _dim_alias(idx: int) -> str:
 
 
 class SqlRenderer:
-    """Render a validated QueryPlan into SQL text plus bound parameters."""
+    """Render a validated QueryPlan into dialect-appropriate SQL text plus bound parameters."""
 
-    def __init__(self, time_bucket_sql: dict[str, str] | None = None):
-        self.time_bucket_sql = time_bucket_sql or {
-            "day": "strftime('%Y-%m-%d', {col})",
-            "month": "strftime('%Y-%m', {col})",
-            "year": "strftime('%Y', {col})",
-            "quarter": "strftime('%Y', {col}) || 'Q' || ((CAST(strftime('%m', {col}) AS INTEGER) - 1) / 3 + 1)",
+    def __init__(
+        self,
+        time_bucket_sql: dict[str, str] | None = None,
+        time_bucket_sql_by_engine: dict[str, dict[str, str]] | None = None,
+    ):
+        self.time_bucket_sql = time_bucket_sql or dict(_DEFAULT_TIME_BUCKET_BY_ENGINE["sqlite"])
+        merged: dict[str, dict[str, str]] = {
+            "sqlite": dict(self.time_bucket_sql),
+            "mysql": dict(_DEFAULT_TIME_BUCKET_BY_ENGINE["mysql"]),
         }
+        if isinstance(time_bucket_sql_by_engine, dict):
+            for eng, mapping in time_bucket_sql_by_engine.items():
+                if isinstance(mapping, dict):
+                    merged[str(eng).casefold()] = dict(mapping)
+        self.time_bucket_sql_by_engine = merged
 
     def render(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+        engine = catalog.engine_for_system(plan.source_id)
         mode = str(plan.query_mode or "").casefold()
         if mode == "point_lookup":
-            return self._render_point_lookup(plan, catalog)
+            return self._render_point_lookup(plan, catalog, engine)
         if mode == "row_sample":
-            return self._render_row_sample(plan, catalog)
+            return self._render_row_sample(plan, catalog, engine)
         if mode == "distinct_values":
-            return self._render_distinct_values(plan, catalog)
-        return self._render_aggregate(plan, catalog)
+            return self._render_distinct_values(plan, catalog, engine)
+        return self._render_aggregate(plan, catalog, engine)
 
     # -- helpers -----------------------------------------------------------
 
@@ -81,43 +104,41 @@ class SqlRenderer:
             return dim_ref
         return str(rel.get("to") or "").rpartition(".")[0]
 
-    def _qualified(self, field_ref: str, plan: QueryPlan, catalog: Catalog) -> tuple[str, str, str, str]:
+    def _qualified(self, field_ref: str, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, str, str, str]:
         """Return (alias, table, column, fully-qualified SQL ref) for a field."""
         _, table, column = _split_field(field_ref)
         alias = self._table_alias(field_ref.rsplit(".", 1)[0], plan, catalog)
-        return alias, table, column, f"{alias}.{_quote(column)}"
+        return alias, table, column, f"{alias}.{_quote(column, engine)}"
 
     # -- aggregate ---------------------------------------------------------
 
-    def _render_aggregate(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+    def _render_aggregate(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         params: list[Any] = []
-        fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
-
         selects: list[str] = []
         group_cols: list[str] = []
         for i, m in enumerate(plan.metrics):
-            alias, _, column, _ = self._qualified(m["field_id"], plan, catalog)
+            alias, _, column, _ = self._qualified(m["field_id"], plan, catalog, engine)
             agg = str(m.get("aggregate") or "").casefold()
             if agg == "count":
-                selects.append(f"COUNT(*) AS {_quote(_agg_alias(i))}")
+                selects.append(f"COUNT(*) AS {_quote(_agg_alias(i), engine)}")
             elif agg == "count_distinct":
-                selects.append(f"COUNT(DISTINCT {alias}.{_quote(column)}) AS {_quote(_agg_alias(i))}")
+                selects.append(f"COUNT(DISTINCT {alias}.{_quote(column, engine)}) AS {_quote(_agg_alias(i), engine)}")
             else:
-                selects.append(f"{agg.upper()}({alias}.{_quote(column)}) AS {_quote(_agg_alias(i))}")
+                selects.append(f"{agg.upper()}({alias}.{_quote(column, engine)}) AS {_quote(_agg_alias(i), engine)}")
         for i, d in enumerate(plan.dimensions):
-            alias, _, column, _ = self._qualified(d["field_id"], plan, catalog)
-            selects.append(f"{alias}.{_quote(column)} AS {_quote(_dim_alias(i))}")
-            group_cols.append(f"{alias}.{_quote(column)}")
+            alias, _, column, _ = self._qualified(d["field_id"], plan, catalog, engine)
+            selects.append(f"{alias}.{_quote(column, engine)} AS {_quote(_dim_alias(i), engine)}")
+            group_cols.append(f"{alias}.{_quote(column, engine)}")
         if plan.currency_policy and str(plan.currency_policy.get("mode") or "").casefold() == "group_by_currency":
-            alias, _, column, _ = self._qualified(plan.currency_policy["currency_field_id"], plan, catalog)
-            selects.append(f"{alias}.{_quote(column)} AS {_quote('currency')}")
-            group_cols.append(f"{alias}.{_quote(column)}")
+            alias, _, column, _ = self._qualified(plan.currency_policy["currency_field_id"], plan, catalog, engine)
+            selects.append(f"{alias}.{_quote(column, engine)} AS {_quote('currency', engine)}")
+            group_cols.append(f"{alias}.{_quote(column, engine)}")
         if plan.time_bucket:
-            expr = self._bucket_expr(plan, catalog)
-            selects.append(f"{expr} AS {_quote('time_bucket')}")
+            expr = self._bucket_expr(plan, catalog, engine)
+            selects.append(f"{expr} AS {_quote('time_bucket', engine)}")
             group_cols.append(expr)
 
-        from_sql = self._from_where(plan, catalog, params)
+        from_sql = self._from_where(plan, catalog, params, engine)
         sql = f"SELECT {', '.join(selects)} {from_sql}"
         if group_cols:
             sql += " GROUP BY " + ", ".join(group_cols)
@@ -128,65 +149,67 @@ class SqlRenderer:
                 if not _IDENT_RE.fullmatch(target):
                     raise ValueError(f"identifier not allowed: {target!r}")
                 direction = "DESC" if item.get("descending") else "ASC"
-                orders.append(f"{_quote(target)} {direction}")
+                orders.append(f"{_quote(target, engine)} {direction}")
             sql += " ORDER BY " + ", ".join(orders)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
-    def _bucket_expr(self, plan: QueryPlan, catalog: Catalog) -> str:
+    def _bucket_expr(self, plan: QueryPlan, catalog: Catalog, engine: str) -> str:
         grain = str((plan.time_bucket or {}).get("grain") or "").casefold()
-        template = self.time_bucket_sql.get(grain)
+        templates = self.time_bucket_sql_by_engine.get(engine) or self.time_bucket_sql
+        template = templates.get(grain)
         if not template or "{col}" not in template:
-            raise ValueError(f"unsupported time bucket grain {grain!r}")
-        alias, _, column, _ = self._qualified(str((plan.time_bucket or {}).get("field_id") or ""), plan, catalog)
-        return template.replace("{col}", f"{alias}.{_quote(column)}")
+            raise ValueError(f"unsupported time bucket grain {grain!r} for engine {engine!r}")
+        alias, _, column, _ = self._qualified(str((plan.time_bucket or {}).get("field_id") or ""), plan, catalog, engine)
+        return template.replace("{col}", f"{alias}.{_quote(column, engine)}")
 
-    def _from_where(self, plan: QueryPlan, catalog: Catalog, params: list[Any]) -> str:
+    def _from_where(self, plan: QueryPlan, catalog: Catalog, params: list[Any], engine: str) -> str:
         fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
-        sql = f"FROM {_quote(fact_table)} AS f"
+        sql = f"FROM {_quote(fact_table, engine)} AS f"
         for i, join in enumerate(plan.joins):
             rel = self._rel(join.get("relationship_id"), catalog)
             left_ref = str(join.get("from_model_id") or plan.fact.get("model_id") or "")
             left_alias = self._table_alias(left_ref, plan, catalog)
             _, _, f_col = _split_field(str(rel.get("from") or ""))
             _, d_tbl, d_col = _split_field(str(rel.get("to") or ""))
-            on = f"{left_alias}.{_quote(f_col)} = d{i}.{_quote(d_col)}"
+            on = f"{left_alias}.{_quote(f_col, engine)} = d{i}.{_quote(d_col, engine)}"
             for extra in (join.get("role_filter"), join.get("current_filter")):
                 if not extra:
                     continue
                 _, _, extra_col = _split_field(str(extra.get("field_id") or ""))
                 params.append(extra.get("value"))
-                on += f" AND d{i}.{_quote(extra_col)} = ?"
-            sql += f" INNER JOIN {_quote(d_tbl)} AS d{i} ON {on}"
-        where = self._build_where(plan.filters, plan, catalog, params)
-        where.extend(self._time_clauses(plan, catalog, params))
+                on += f" AND d{i}.{_quote(extra_col, engine)} = ?"
+            sql += f" INNER JOIN {_quote(d_tbl, engine)} AS d{i} ON {on}"
+        where = self._build_where(plan.filters, plan, catalog, params, engine)
+        where.extend(self._time_clauses(plan, catalog, params, engine))
         if where:
             sql += " WHERE " + " AND ".join(where)
         return sql
 
     def uniqueness_sql(self, plan: QueryPlan, catalog: Catalog, unique_key: str) -> tuple[str, list[Any]]:
+        engine = catalog.engine_for_system(plan.source_id)
         params: list[Any] = []
         field = unique_key if "." in unique_key else f"{plan.fact.get('model_id')}.{unique_key}"
-        alias, _, column, _ = self._qualified(field, plan, catalog)
-        from_sql = self._from_where(plan, catalog, params)
+        alias, _, column, _ = self._qualified(field, plan, catalog, engine)
+        from_sql = self._from_where(plan, catalog, params, engine)
         sql = (
-            f"SELECT 1 {from_sql} GROUP BY {alias}.{_quote(column)} "
+            f"SELECT 1 {from_sql} GROUP BY {alias}.{_quote(column, engine)} "
             f"HAVING COUNT(*) > 1 LIMIT 1"
         )
         return sql, params
 
-    # -- point lookup ------------------------------------------------------
+    # -- point lookup / row sample / distinct ------------------------------
 
-    def _render_row_sample(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+    def _render_row_sample(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         fact_ref = str(plan.fact.get("model_id") or "")
         fact = next((table for table in catalog.tables if table.ref == fact_ref), None)
         if fact is None:
             raise ValueError(f"unknown fact model {fact_ref!r}")
-        columns = ", ".join(f"f.{_quote(column.name)}" for column in fact.columns)
+        columns = ", ".join(f"f.{_quote(column.name, engine)}" for column in fact.columns)
         params: list[Any] = []
-        where = self._build_where(list(plan.filters), plan, catalog, params)
-        where.extend(self._validity_clauses(plan, params))
-        sql = f"SELECT {columns} FROM {_quote(fact.name)} AS f"
+        where = self._build_where(list(plan.filters), plan, catalog, params, engine)
+        where.extend(self._validity_clauses(plan, params, engine))
+        sql = f"SELECT {columns} FROM {_quote(fact.name, engine)} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         if plan.order_by:
@@ -196,12 +219,12 @@ class SqlRenderer:
                 if not _IDENT_RE.fullmatch(target):
                     raise ValueError(f"identifier not allowed: {target!r}")
                 direction = "DESC" if item.get("descending") else "ASC"
-                orders.append(f"f.{_quote(target)} {direction}")
+                orders.append(f"f.{_quote(target, engine)} {direction}")
             sql += " ORDER BY " + ", ".join(orders)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
-    def _render_distinct_values(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+    def _render_distinct_values(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         fact_ref = str(plan.fact.get("model_id") or "")
         fact = next((table for table in catalog.tables if table.ref == fact_ref), None)
         if fact is None:
@@ -210,34 +233,34 @@ class SqlRenderer:
         selects: list[str] = []
         where: list[str] = []
         for i, dim in enumerate(plan.dimensions):
-            alias, _, column, _ = self._qualified(str(dim.get("field_id") or ""), plan, catalog)
-            selects.append(f"{alias}.{_quote(column)} AS {_quote(_dim_alias(i))}")
-            where.append(f"{alias}.{_quote(column)} IS NOT NULL")
-        where.extend(self._build_where(list(plan.filters), plan, catalog, params))
-        sql = f"SELECT DISTINCT {', '.join(selects)} FROM {_quote(fact.name)} AS f"
+            alias, _, column, _ = self._qualified(str(dim.get("field_id") or ""), plan, catalog, engine)
+            selects.append(f"{alias}.{_quote(column, engine)} AS {_quote(_dim_alias(i), engine)}")
+            where.append(f"{alias}.{_quote(column, engine)} IS NOT NULL")
+        where.extend(self._build_where(list(plan.filters), plan, catalog, params, engine))
+        sql = f"SELECT DISTINCT {', '.join(selects)} FROM {_quote(fact.name, engine)} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
-    def _render_point_lookup(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+    def _render_point_lookup(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         params: list[Any] = []
         fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
-        where = self._build_where(plan.filters, plan, catalog, params)
-        where.extend(self._time_clauses(plan, catalog, params))
-        where.extend(self._validity_clauses(plan, params))
+        where = self._build_where(plan.filters, plan, catalog, params, engine)
+        where.extend(self._time_clauses(plan, catalog, params, engine))
+        where.extend(self._validity_clauses(plan, params, engine))
         if plan.projection:
-            selected = ", ".join(f"f.{_quote(name)}" for name in plan.projection)
+            selected = ", ".join(f"f.{_quote(name, engine)}" for name in plan.projection)
         else:
             selected = "*"
-        sql = f"SELECT {selected} FROM {_quote(fact_table)} AS f"
+        sql = f"SELECT {selected} FROM {_quote(fact_table, engine)} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
     @staticmethod
-    def _validity_clauses(plan: QueryPlan, params: list[Any]) -> list[str]:
+    def _validity_clauses(plan: QueryPlan, params: list[Any], engine: str = "sqlite") -> list[str]:
         validity = plan.validity or {}
         valid_from = str(validity.get("valid_from") or "")
         valid_to = str(validity.get("valid_to") or "")
@@ -246,7 +269,10 @@ class SqlRenderer:
             return []
         params.append(as_of)
         params.append(as_of)
-        return [f"f.{_quote(valid_from)} <= ?", f"(f.{_quote(valid_to)} IS NULL OR f.{_quote(valid_to)} >= ?)"]
+        return [
+            f"f.{_quote(valid_from, engine)} <= ?",
+            f"(f.{_quote(valid_to, engine)} IS NULL OR f.{_quote(valid_to, engine)} >= ?)",
+        ]
 
     # -- filters -----------------------------------------------------------
 
@@ -256,11 +282,12 @@ class SqlRenderer:
         plan: QueryPlan,
         catalog: Catalog,
         params: list[Any],
+        engine: str,
     ) -> list[str]:
         clauses: list[str] = []
         for f in filters:
             field_ref = str(f.get("field_id") or "")
-            alias, _, column, _ = self._qualified(field_ref, plan, catalog)
+            alias, _, column, _ = self._qualified(field_ref, plan, catalog, engine)
             op = str(f.get("op") or "").casefold()
             if op == "in":
                 value = f.get("value")
@@ -268,28 +295,28 @@ class SqlRenderer:
                     raise ValueError("IN filter requires a non-empty list value")
                 params.extend(value)
                 marks = ", ".join("?" for _ in value)
-                clauses.append(f"{alias}.{_quote(column)} IN ({marks})")
+                clauses.append(f"{alias}.{_quote(column, engine)} IN ({marks})")
             elif op in _OP_SQL:
                 params.append(f.get("value"))
-                clauses.append(f"{alias}.{_quote(column)} {_OP_SQL[op]} ?")
+                clauses.append(f"{alias}.{_quote(column, engine)} {_OP_SQL[op]} ?")
             else:
                 raise ValueError(f"unsupported filter op {op!r}")
         return clauses
 
-    def _time_clauses(self, plan: QueryPlan, catalog: Catalog, params: list[Any]) -> list[str]:
+    def _time_clauses(self, plan: QueryPlan, catalog: Catalog, params: list[Any], engine: str) -> list[str]:
         """Half-open [start, end_exclusive) bounds. The validator already required a timezone."""
         window = plan.time or {}
         field_ref = str(window.get("field_id") or "")
         if not field_ref or (window.get("start") is None and window.get("end_exclusive") is None):
             return []
-        alias, _, column, _ = self._qualified(field_ref, plan, catalog)
+        alias, _, column, _ = self._qualified(field_ref, plan, catalog, engine)
         clauses: list[str] = []
         if window.get("start") is not None:
             params.append(window.get("start"))
-            clauses.append(f"{alias}.{_quote(column)} >= ?")
+            clauses.append(f"{alias}.{_quote(column, engine)} >= ?")
         if window.get("end_exclusive") is not None:
             params.append(window.get("end_exclusive"))
-            clauses.append(f"{alias}.{_quote(column)} < ?")
+            clauses.append(f"{alias}.{_quote(column, engine)} < ?")
         return clauses
 
     # -- alias resolution --------------------------------------------------

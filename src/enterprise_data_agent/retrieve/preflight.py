@@ -1,10 +1,11 @@
 # 预检流水线：先路由，再检索候选表、精确匹配实体、检测歧义，并整理成下一阶段可用的 JSON。
 from __future__ import annotations
 import re
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 from .ambiguity import AmbiguityDetector
 from ..catalog import Catalog, sample_distinct_values
-from ..connector import open_sqlite
+from ..connector import open_connector, open_sqlite, quote_identifier
 from .linking import EntityMatch, ExactEntityLinker
 from .retrieval import Candidate, SemanticRetriever
 from .routing import IntentRouter, merged_data_signals
@@ -14,7 +15,14 @@ _EQ = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$")
 
 
 class Preflight:
-    def __init__(self, catalog: Catalog, config: dict[str, Any] | None = None, *, embedder: Any = None):
+    def __init__(
+        self,
+        catalog: Catalog,
+        config: dict[str, Any] | None = None,
+        *,
+        embedder: Any = None,
+        connector_for: Callable[[Any], Any] | None = None,
+    ):
         self.catalog = catalog
         cfg = config or {}
         retrieval = cfg.get("retrieval", {})
@@ -24,7 +32,7 @@ class Preflight:
         self.retriever = SemanticRetriever(catalog, retrieval, char_fold=char_fold, embedder=embedder)
         self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), char_fold=char_fold)
         self.linker = ExactEntityLinker(
-            catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg,
+            catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg, connector_for=connector_for,
         )
         clarification = cfg.get("clarification")
         if not isinstance(clarification, dict):
@@ -32,7 +40,7 @@ class Preflight:
         self.ambiguity = AmbiguityDetector(
             catalog.ontology,
             clarification,
-            lambda: _concept_value_samples(catalog, cfg),
+            lambda: _concept_value_samples(catalog, cfg, connector_for=connector_for),
         )
         self.top_tables = int(retrieval["top_tables"])
         self.top_systems = int(retrieval["top_systems"])
@@ -119,7 +127,10 @@ class Preflight:
 
 
 def _concept_value_samples(
-    catalog: Catalog, config: dict[str, Any],
+    catalog: Catalog,
+    config: dict[str, Any],
+    *,
+    connector_for: Callable[[Any], Any] | None = None,
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """同一 concept 有多个维时，读各列的取值。上限用 ontology_profile.max_distinct_labels。"""
     profile = config.get("ontology_profile")
@@ -145,14 +156,20 @@ def _concept_value_samples(
         return {}
     out: dict[tuple[str, str], tuple[str, ...]] = {}
     for field, predicate in dict.fromkeys(wanted):
-        values = _sample_column(catalog, config, field, predicate, limit)
+        values = _sample_column(catalog, config, field, predicate, limit, connector_for=connector_for)
         if values:
             out[(field, predicate)] = tuple(values)
     return out
 
 
 def _sample_column(
-    catalog: Catalog, config: dict[str, Any], field_id: str, predicate: str, limit: int,
+    catalog: Catalog,
+    config: dict[str, Any],
+    field_id: str,
+    predicate: str,
+    limit: int,
+    *,
+    connector_for: Callable[[Any], Any] | None = None,
 ) -> list[str] | None:
     table_ref, _, column = str(field_id).rpartition(".")
     table = next((item for item in catalog.tables if item.ref == table_ref), None)
@@ -165,9 +182,12 @@ def _sample_column(
         pred = parsed.group(1)
         if not _IDENT.fullmatch(pred):
             return None
-        where = f' WHERE "{pred}" = ?'
+        where = f" WHERE {quote_identifier(pred, table.engine)} = ?"
         params.append(parsed.group(2))
+    open_fn = connector_for or (
+        lambda target: open_sqlite(target, config) if isinstance(target, Path) else open_connector(target, config)
+    )
     return sample_distinct_values(
-        lambda path: open_sqlite(path, config),
+        open_fn,
         table, column, limit, where=where, params=params,
     )

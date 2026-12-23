@@ -68,7 +68,14 @@ class _TurnState:
 class DataAgent:
     """无框架 harness。run() 调一串工具，看观察再决定停、澄清还是执行。"""
 
-    def __init__(self, catalog: Catalog, config: dict[str, Any] | None = None, model: FakeModel | HttpModel | None = None):
+    def __init__(
+        self,
+        catalog: Catalog,
+        config: dict[str, Any] | None = None,
+        model: FakeModel | HttpModel | None = None,
+        *,
+        connector_for: Any = None,
+    ):
         self.catalog = catalog
         self.config = config or {}
         self.acfg = _agent_config(self.config)
@@ -79,7 +86,7 @@ class DataAgent:
         if self.model_enabled and model is None:
             self._model, self._model_block_reason = open_model(self.config)
         # 复用 QueryPlanner.preflight 里的检索/路由/链接组件，避免重复实例化与重复采样。
-        self.planner = QueryPlanner(catalog, self.config)
+        self.planner = QueryPlanner(catalog, self.config, connector_for=connector_for)
         self.router = self.planner.preflight.router
         self.retriever = self.planner.preflight.retriever
         self.linker = self.planner.preflight.linker

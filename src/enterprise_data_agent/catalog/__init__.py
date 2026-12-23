@@ -1,5 +1,6 @@
 from .catalog import Catalog, Column, Table, resolve_identifier_table, sample_distinct_values
 from .ontology_profile import (
+    catalog_from_sources,
     catalog_from_sqlite,
     enrich_proposals,
     profile_catalog,
@@ -13,6 +14,7 @@ __all__ = [
     "Catalog",
     "Column",
     "Table",
+    "catalog_from_sources",
     "catalog_from_sqlite",
     "enrich_proposals",
     "export_missing",

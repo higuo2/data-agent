@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable
 from ..catalog import Catalog, Table, sample_distinct_values
-from ..connector import ConnectorError, SqliteConnector, open_sqlite
+from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector
 from .plan_types import QueryPlan, composition_sides
 from .queryplan import QueryPlanValidator
 from .sql_renderer import SqlRenderer, _IDENT_RE, _agg_alias, _dim_alias, _quote, _split_field
@@ -98,15 +98,15 @@ class QueryExecutor:
         self,
         catalog: Catalog,
         config: dict[str, Any] | None = None,
-        connector_for: Callable[[Any], SqliteConnector] | None = None,
+        connector_for: Callable[[Any], ReadOnlyConnector] | None = None,
     ):
         self.catalog = catalog
         self.config = config or {}
         self.validator = QueryPlanValidator(catalog, config)
         qcfg = self.config.get("query_plan", {})
         self._float_round_digits = _float_round_digits(qcfg)
-        self.renderer = SqlRenderer(qcfg.get("time_bucket_sql"))
-        self._connector_for = connector_for or (lambda path: open_sqlite(path, self.config))
+        self.renderer = SqlRenderer(qcfg.get("time_bucket_sql"), qcfg.get("time_bucket_sql_by_engine"))
+        self._connector_for = connector_for or (lambda target: open_connector(target, self.config))
 
     def execute(self, plan: QueryPlan) -> dict[str, Any]:
         validation = self.validator.validate(plan)
@@ -130,12 +130,12 @@ class QueryExecutor:
         truncated = False
         if mode in {"distinct_values", "row_sample"} and int(plan.limit) > 0:
             probe_sql, probe_params = self.renderer.render(replace(plan, limit=int(plan.limit) + 1), self.catalog)
-            cols, rows = self._query(table.database_file, probe_sql, probe_params)
+            cols, rows = self._query(table.target, probe_sql, probe_params)
             if len(rows) > int(plan.limit):
                 truncated = True
                 rows = rows[:int(plan.limit)]
         else:
-            cols, rows = self._query(table.database_file, sql, params)
+            cols, rows = self._query(table.target, sql, params)
         if mode == "point_lookup" and plan.validity and not rows:
             expired = self._expired_mapping(plan)
             if expired:
@@ -185,9 +185,10 @@ class QueryExecutor:
                 missing.append(text)
                 continue
             try:
+                cast_expr = cast_text_expr(_quote(column, table.engine), table.engine)
                 _, found = self._query(
-                    table.database_file,
-                    f'SELECT 1 FROM {_quote(table.name)} WHERE CAST({_quote(column)} AS TEXT) = ? LIMIT 1',
+                    table.target,
+                    f"SELECT 1 FROM {_quote(table.name, table.engine)} WHERE {cast_expr} = ? LIMIT 1",
                     [text],
                 )
             except (ConnectorError, ValueError, OSError):
@@ -196,13 +197,13 @@ class QueryExecutor:
                 missing.append(text)
         return missing, sample
 
-    def _query(self, database_file, sql: str, params: list[Any]) -> tuple[list[str], list[tuple]]:
-        return self._connector_for(database_file).execute(sql, params)
+    def _query(self, target: Any, sql: str, params: list[Any]) -> tuple[list[str], list[tuple]]:
+        return self._connector_for(target).execute(sql, params)
 
     def _probe_unique_key(self, plan: QueryPlan) -> dict[str, Any] | None:
         sql, params = self.renderer.uniqueness_sql(plan, self.catalog, str(plan.unique_key))
         table = self._fact_table(plan)
-        _, rows = self._query(table.database_file, sql, params)
+        _, rows = self._query(table.target, sql, params)
         if rows:
             return {
                 "ok": False,
@@ -332,12 +333,13 @@ class QueryExecutor:
         required = [source_col, canonical_col, system_col, from_col, to_col, map_table.name]
         if any(not _IDENT_RE.fullmatch(name) for name in required):
             return None, {"ok": False, "issues": ["unknown_field"], "details": ["mapping columns are not identifiers"]}
+        eng = map_table.engine
         map_sql = (
-            f"SELECT {_quote(source_col)}, {_quote(canonical_col)} FROM {_quote(map_table.name)} "
-            f"WHERE {_quote(system_col)} = ? AND {_quote(from_col)} <= ? "
-            f"AND ({_quote(to_col)} IS NULL OR {_quote(to_col)} >= ?)"
+            f"SELECT {_quote(source_col, eng)}, {_quote(canonical_col, eng)} FROM {_quote(map_table.name, eng)} "
+            f"WHERE {_quote(system_col, eng)} = ? AND {_quote(from_col, eng)} <= ? "
+            f"AND ({_quote(to_col, eng)} IS NULL OR {_quote(to_col, eng)} >= ?)"
         )
-        _, map_rows = self._query(map_table.database_file, map_sql, [source_system, as_of, as_of])
+        _, map_rows = self._query(map_table.target, map_sql, [source_system, as_of, as_of])
         mapped: dict[str, str] = {}
         for source_id, canonical_id in map_rows:
             if source_id in mapped and mapped[source_id] != canonical_id:
@@ -401,11 +403,12 @@ class QueryExecutor:
         if not all(_IDENT_RE.fullmatch(name) for name in (table.name, key_col, label_col)):
             return None
         marks = ", ".join("?" for _ in ids)
+        eng = table.engine
         label_sql = (
-            f"SELECT {_quote(key_col)}, {_quote(label_col)} FROM {_quote(table.name)} "
-            f"WHERE {_quote(key_col)} IN ({marks})"
+            f"SELECT {_quote(key_col, eng)}, {_quote(label_col, eng)} FROM {_quote(table.name, eng)} "
+            f"WHERE {_quote(key_col, eng)} IN ({marks})"
         )
-        _, labels = self._query(table.database_file, label_sql, ids)
+        _, labels = self._query(table.target, label_sql, ids)
         return {str(ident): label for ident, label in labels}
 
     def resolve_entity_key(
@@ -424,11 +427,12 @@ class QueryExecutor:
             return None, "insufficient_evidence"
         if not all(_IDENT_RE.fullmatch(name) for name in (table.name, match_col, target_col)):
             return None, "insufficient_evidence"
+        eng = table.engine
         sql = (
-            f"SELECT DISTINCT {_quote(target_col)} FROM {_quote(table.name)} "
-            f"WHERE {_quote(match_col)} = ? LIMIT 2"
+            f"SELECT DISTINCT {_quote(target_col, eng)} FROM {_quote(table.name, eng)} "
+            f"WHERE {_quote(match_col, eng)} = ? LIMIT 2"
         )
-        _, rows = self._query(table.database_file, sql, [value])
+        _, rows = self._query(table.target, sql, [value])
         if len(rows) == 1:
             return rows[0][0], None
         if len(rows) > 1:
@@ -454,7 +458,7 @@ class QueryExecutor:
         probe = replace(plan, validity=None, projection=(canonical, valid_to), label=None)
         sql, params = self.renderer.render(probe, self.catalog)
         table = self._fact_table(probe)
-        _, rows = self._query(table.database_file, sql, params)
+        _, rows = self._query(table.target, sql, params)
         if not rows:
             return None
         return {"canonical": rows[0][0], "valid_to": rows[0][1]}

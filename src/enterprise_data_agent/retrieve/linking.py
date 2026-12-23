@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
-from ..connector import ConnectorError, SqliteConnector, open_sqlite
+from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector, quote_identifier
 
 _SQL_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -24,12 +24,12 @@ class ExactEntityLinker:
         catalog: Catalog,
         max_matches: int = 10,
         config: dict[str, Any] | None = None,
-        connector_for: Callable[[Any], SqliteConnector] | None = None,
+        connector_for: Callable[[Any], ReadOnlyConnector] | None = None,
     ):
         self.catalog = catalog
         self.max_matches = max_matches
         self.config = config or {}
-        self._connector_for = connector_for or (lambda path: open_sqlite(path, self.config))
+        self._connector_for = connector_for or (lambda target: open_connector(target, self.config))
 
     def link(self, question: str, candidate_refs: set[str]) -> list[EntityMatch]:
         patterns = self.catalog.ontology.get("identifier_patterns", [])
@@ -62,8 +62,11 @@ class ExactEntityLinker:
                         continue
                     if column.primary_key or column.data_type.upper() in {"TEXT", "VARCHAR", "CHAR"}:
                         try:
-                            _, rows = self._connector_for(table.database_file).execute(
-                                f'SELECT COUNT(*) FROM "{table.name}" WHERE CAST("{column.name}" AS TEXT) = ?',
+                            qtbl = quote_identifier(table.name, table.engine)
+                            qcol = quote_identifier(column.name, table.engine)
+                            cast_expr = cast_text_expr(qcol, table.engine)
+                            _, rows = self._connector_for(table.target).execute(
+                                f"SELECT COUNT(*) FROM {qtbl} WHERE {cast_expr} = ?",
                                 [value],
                             )
                             count = int(rows[0][0] or 0) if rows else 0
