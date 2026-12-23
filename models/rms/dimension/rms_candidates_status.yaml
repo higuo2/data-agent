@@ -1,0 +1,25 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates_status
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  aliases:
+  - status
+  - APPLIED
+  - SCREENING
+  - INTERVIEWING
+  - HIRED
+  - REJECTED
+  - 状态
+  - 招聘状态
+  - 应聘状态
+  - 流程状态
+  - 候选人状态
+  field: rms.candidates.status
+  status: known
+  source: ontology_profile
+  description: 当前招聘状态

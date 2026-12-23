@@ -9,6 +9,7 @@ from .catalog import (
     enrich_proposals,
     profile_catalog,
     promote_candidate,
+    promote_directory,
     validate_pack,
     write_proposals,
 )
@@ -25,9 +26,11 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("--enrich", action="store_true", help="Optionally draft aliases/descriptions via configured LLM (still candidate)")
 
     promote = sub.add_parser("promote")
-    promote.add_argument("--path", type=Path, required=True)
+    promote.add_argument("--path", type=Path, required=True, help="Candidate YAML file or directory")
     promote.add_argument("--reviewer", default="")
     promote.add_argument("--cardinality", default=None)
+    promote.add_argument("--accept-suggested", action="store_true", help="Apply suggested_cardinality on promoted links")
+    promote.add_argument("--dest", type=Path, default=None, help="Optional target pack directory (e.g. models)")
 
     validate = sub.add_parser("validate")
     validate.add_argument("--pack", type=Path, required=True)
@@ -42,7 +45,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "profile":
         return _profile(args.catalog, args.config, args.out, enrich=bool(args.enrich))
     if args.command == "promote":
-        return _promote(args.path, args.reviewer, args.cardinality)
+        return _promote(
+            args.path,
+            args.reviewer,
+            args.cardinality,
+            accept_suggested=bool(args.accept_suggested),
+            dest=args.dest,
+        )
     if args.command == "catalog":
         return _catalog(args.config, args.out, args.systems)
     return _validate(args.pack, args.catalog)
@@ -93,15 +102,38 @@ def _profile(catalog_path: Path, config_path: Path, out: Path, *, enrich: bool =
         if err or client is None:
             print(err or "model_unavailable")
             return 1
-        docs = enrich_proposals(docs, client._complete)
+        docs = enrich_proposals(docs, client._complete, catalog=catalog)
     paths = write_proposals(docs, out)
     print(f"wrote {len(paths)} candidate files under {out}")
     return 0
 
 
-def _promote(path: Path, reviewer: str, cardinality: str | None) -> int:
+def _promote(
+    path: Path,
+    reviewer: str,
+    cardinality: str | None,
+    *,
+    accept_suggested: bool = False,
+    dest: Path | None = None,
+) -> int:
     try:
-        promote_candidate(path, reviewer, cardinality=cardinality or None)
+        if path.is_dir():
+            promoted = promote_directory(
+                path,
+                reviewer,
+                cardinality=cardinality or None,
+                accept_suggested=accept_suggested,
+                dest=dest,
+            )
+            print(f"promoted {len(promoted)} candidate files from {path}")
+            return 0
+        promote_candidate(
+            path,
+            reviewer,
+            cardinality=cardinality or None,
+            accept_suggested=accept_suggested,
+            dest=dest,
+        )
     except ValueError as exc:
         print(exc)
         return 1

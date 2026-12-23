@@ -76,7 +76,9 @@ def test_promote_without_reviewer_leaves_the_file(tmp_path):
 
 
 def test_validate_accepts_the_fixture_pack():
-    assert main(["validate", "--pack", str(PACK), "--catalog", str(CATALOG)]) == 0
+    coexist = ROOT / "testdata" / "catalog_with_rms.json"
+    target = coexist if (PACK / "rms").is_dir() and coexist.is_file() else CATALOG
+    assert main(["validate", "--pack", str(PACK), "--catalog", str(target)]) == 0
 
 
 def test_validate_rejects_a_bare_known_one_to_many(tmp_path, capsys):
@@ -265,3 +267,127 @@ def test_profile_drafts_count_time_attributes_fk_hint_and_enrich(tmp_path):
     )
     assert executed.decision == "execute"
     assert executed.execution["rows"] == [(3,)]
+
+
+def test_auto_ontology_upgrades_pk_identifier_pii_filter_bidirectional_and_batch_promote(tmp_path):
+    """验证对标 NVIDIA auto-ontology 的 6 项升级：
+    1) exclude_table_patterns 排除 _tmp/_bak 表；
+    2) 主键列也能抽样识别 cand-001 编号正则；
+    3) PII/非分类列（email/name）不生成维度；
+    4) 外键（含无物理 FK 的隐式推断）起草双向边，子表 FK=PK 时精确建议 one_to_one；
+    5) enrich_proposals 携带 catalog 注释并覆盖 entity_set 与 entity_set_link；
+    6) cli promote 支持目录批量升格 + --accept-suggested + --dest 归位。"""
+    from enterprise_data_agent.catalog import Catalog, enrich_proposals, profile_catalog
+
+    db = tmp_path / "hr.sqlite"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE candidates (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            contact_info TEXT,
+            position TEXT NOT NULL,
+            status TEXT NOT NULL
+        );
+        CREATE TABLE resumes (
+            candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
+            resume_text TEXT NOT NULL
+        );
+        CREATE TABLE interviews (
+            interview_id TEXT PRIMARY KEY,
+            candidate_id TEXT NOT NULL,
+            round TEXT NOT NULL
+        );
+        CREATE TABLE candidates_bak (id TEXT PRIMARY KEY);
+        INSERT INTO candidates VALUES
+            ('cand-001', '张伟', 'zw@example.com', 'a@corp.com', '前端工程师', 'APPLIED'),
+            ('cand-002', '李娜', 'ln@example.com', 'b@corp.com', '后端工程师', 'HIRED');
+        INSERT INTO resumes VALUES
+            ('cand-001', 'React 5年'),
+            ('cand-002', 'Java 8年');
+        INSERT INTO interviews VALUES
+            ('INT-001', 'cand-001', '一面'),
+            ('INT-002', 'cand-002', '终面');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    cat_path = tmp_path / "catalog.json"
+    out_dir = tmp_path / "proposals"
+    pack_dest = tmp_path / "target_models"
+    assert main(["catalog", "--config", str(CONFIG), "--out", str(cat_path), "--system", f"hr={db}"]) == 0
+
+    cat_doc = json.loads(cat_path.read_text(encoding="utf-8"))
+    tbl_names = {t["name"] for t in cat_doc["systems"][0]["tables"]}
+    assert "candidates_bak" not in tbl_names
+    cat_doc["systems"][0]["description"] = "招聘管理系统"
+    for tbl in cat_doc["systems"][0]["tables"]:
+        if tbl["name"] == "candidates":
+            tbl["description"] = "候选人主表"
+            for col in tbl["columns"]:
+                if col["name"] == "position":
+                    col["description"] = "应聘职位"
+    cat_path.write_text(json.dumps(cat_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    catalog = Catalog.load(cat_path, require_ontology=False)
+    docs = profile_catalog(catalog, config)
+
+    # 1) 主键 cand-001 识别为 identifier_pattern；子表外键列（resumes/interviews.candidate_id）不重复产出编号正则
+    id_pats = [d["spec"] for d in docs if d["kind"] == "identifier_pattern"]
+    assert any(p["table"] == "hr.candidates" and p["column"] == "id" and "cand" in p["regex"] for p in id_pats)
+    assert not any(p["column"] == "candidate_id" for p in id_pats)
+
+    # 2) email / name / 含 @ 值的 contact_info 不生成维度；position / status 正常生成
+    dim_fields = {d["spec"]["field"] for d in docs if d["kind"] == "dimension"}
+    assert "hr.candidates.position" in dim_fields and "hr.candidates.status" in dim_fields
+    assert "hr.candidates.email" not in dim_fields
+    assert "hr.candidates.name" not in dim_fields
+    assert "hr.candidates.contact_info" not in dim_fields
+
+    # 3) 物理外键生成双向边且 resumes(PK=FK) 建议 one_to_one；无物理 FK 的 interviews.candidate_id 自动推断
+    links = {(d["spec"]["from"], d["spec"]["to"]): d["spec"] for d in docs if d["kind"] == "entity_set_link"}
+    assert links[("hr.resumes.candidate_id", "hr.candidates.id")]["suggested_cardinality"] == "one_to_one"
+    assert links[("hr.candidates.id", "hr.resumes.candidate_id")]["suggested_cardinality"] == "one_to_one"
+    assert links[("hr.interviews.candidate_id", "hr.candidates.id")]["inferred_fk"] is True
+    assert links[("hr.interviews.candidate_id", "hr.candidates.id")]["suggested_cardinality"] == "many_to_one"
+    assert ("hr.candidates.id", "hr.interviews.candidate_id") in links
+
+    # 4) enrich_proposals 接收 catalog 描述并覆盖 entity_set 与 entity_set_link
+    captured: list[str] = []
+
+    def fake_complete(messages):
+        captured.append(messages[1]["content"])
+        return {
+            "hr_candidates": {"display_name": "候选人", "description": "招聘候选人实体"},
+            "hr_candidates_to_resumes": {"aliases": ["简历", "简历原文"], "description": "候选人关联简历"},
+            "hr_candidates_position": {"aliases": ["应聘职位", "岗位"], "description": "候选人应聘职位"},
+        }
+
+    enriched = enrich_proposals(docs, fake_complete, catalog=catalog)
+    assert any("应聘职位" in chunk and "招聘管理系统" in chunk for chunk in captured)
+    cand_ent = next(d for d in enriched if d["metadata"]["name"] == "hr_candidates")
+    assert cand_ent["spec"]["display_name"] == "候选人"
+    assert cand_ent["spec"]["status"] == "candidate"
+    rev_link = next(d for d in enriched if d["metadata"]["name"] == "hr_candidates_to_resumes")
+    assert "简历" in rev_link["spec"]["aliases"]
+
+    # 5) 写出草案后，目录批量 promote + --accept-suggested + --dest 一步归位并通过 validate
+    assert main(["profile", "--catalog", str(cat_path), "--config", str(CONFIG), "--out", str(out_dir)]) == 0
+    # 删除反向无 fanout_warning 的 one_to_many 边（interviews 为 1:N，人审按规则不盲目升格为裸 one_to_many）
+    (out_dir / "hr" / "link" / "hr_candidates_to_interviews.yaml").unlink()
+    assert main([
+        "promote",
+        "--path", str(out_dir / "hr"),
+        "--dest", str(pack_dest),
+        "--accept-suggested",
+        "--reviewer", "qa",
+    ]) == 0
+    assert main(["validate", "--pack", str(pack_dest), "--catalog", str(cat_path)]) == 0
+    promoted_rev = yaml.safe_load((pack_dest / "hr" / "link" / "hr_candidates_to_resumes.yaml").read_text(encoding="utf-8"))
+    assert promoted_rev["spec"]["status"] == "known"
+    assert promoted_rev["spec"]["cardinality"] == "one_to_one"
+    assert promoted_rev["metadata"]["reviewed_by"] == "qa"

@@ -95,7 +95,8 @@ def apply_session_slots(slots: SemanticRequest, session: SessionState) -> Semant
 
 def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any]) -> SemanticRequest:
     cfg = _slot_config(config)
-    q = (question or "").casefold()
+    folded_q = fold_text(question or "", config)
+    q = folded_q.casefold()
     usable = [item for item in ontology.get("metrics", []) if not _is_candidate(item)]
     metrics = _ranked_ids(q, usable, cfg)
     if not metrics and cfg["alias_match"] == "subsequence":
@@ -519,7 +520,7 @@ def _in_values(
 def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[str], config: dict[str, Any]) -> float:
     """评估模型提交的认证指标/维度与问句之间的词法/子串/ngram 重叠证据分。"""
     cfg = _slot_config(config)
-    text = (question or "").casefold()
+    text = fold_text(question or "", config).casefold()
     hit = _best_alias_hit(text, aliases, cfg)
     if hit == "exact":
         return 1.0
@@ -572,7 +573,7 @@ def dimension_evidence_score(
     config: dict[str, Any],
 ) -> float:
     """剥离已选指标别名后再评估维度与问句的语义/词法证据，拦截零证据幻觉分组维。"""
-    text = (question or "").casefold()
+    text = fold_text(question or "", config).casefold()
     dim_id = str(dim.get("id") or "")
     for case in ontology.get("ambiguity_cases", []):
         val = str(case.get("value") or "").strip().casefold()

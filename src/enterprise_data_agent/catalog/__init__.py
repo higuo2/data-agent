@@ -1,5 +1,12 @@
 from .catalog import Catalog, Column, Table, resolve_identifier_table, sample_distinct_values
-from .ontology_profile import catalog_from_sqlite, enrich_proposals, profile_catalog, promote_candidate, write_proposals
+from .ontology_profile import (
+    catalog_from_sqlite,
+    enrich_proposals,
+    profile_catalog,
+    promote_candidate,
+    promote_directory,
+    write_proposals,
+)
 from .umodel import export_missing, load_pack, merge_ontology, validate_pack
 
 __all__ = [
@@ -13,6 +20,7 @@ __all__ = [
     "merge_ontology",
     "profile_catalog",
     "promote_candidate",
+    "promote_directory",
     "resolve_identifier_table",
     "sample_distinct_values",
     "validate_pack",

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates_count
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  aliases:
+  - candidates_count
+  - 候选人数量
+  - 应聘人数
+  - 面试者数量
+  - 求职者数量
+  - 候选人总数
+  model: rms.candidates
+  measure: id
+  aggregation: count_distinct
+  grain: one row per candidate
+  status: known
+  source: ontology_profile
+  description: 候选人的数量

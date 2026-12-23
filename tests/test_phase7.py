@@ -69,7 +69,7 @@ def test_merge_replaces_by_id_and_keeps_json_rest(json_ontology):
     metrics = _by_id(merged["metrics"])
     assert metrics["signed_contract_amount"]["aliases"] == ["pack-only-alias"]
     assert "net_sales" in metrics
-    assert len(merged["canonical_entities"]) == len(json_ontology["canonical_entities"])
+    assert {e["id"] for e in json_ontology["canonical_entities"]} <= {e["id"] for e in merged["canonical_entities"]}
 
 
 def test_unknown_kind_is_rejected(tmp_path):

@@ -148,6 +148,8 @@ def build_schema_payload(
             "dimension_id": str(dim["id"]),
             "aliases": [str(alias) for alias in dim.get("aliases") or [] if alias],
         }
+        if dim.get("description"):
+            dim_entry["description"] = str(dim["description"])
         if dim.get("concept"):
             dim_entry["concept"] = str(dim["concept"])
         if dim.get("time_role"):
@@ -164,7 +166,7 @@ def build_schema_payload(
         for rel in catalog.ontology.get("relationships", []):
             if str(rel.get("status") or "").casefold() != "known":
                 continue
-            if str(rel.get("cardinality") or "").casefold() != "one_to_many":
+            if str(rel.get("cardinality") or "").casefold() not in {"one_to_many", "one_to_one"}:
                 continue
             from_table = str(rel.get("from") or "").rpartition(".")[0]
             if from_table not in tables_for_entity:

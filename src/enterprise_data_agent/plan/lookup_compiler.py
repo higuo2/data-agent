@@ -10,21 +10,10 @@ from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
 from ..retrieve.ambiguity import term_in_question
 from .aggregate_compiler import AggregatePlanCompiler
-from .plan_types import QueryPlan, QueryPlanValidation
+from .plan_types import QueryPlan, QueryPlanValidation, build_comparison, format_expired_caveat
 from .semantic import SemanticRequest
-from .slots import SessionState, _is_candidate, extract_slots
+from .slots import SessionState, _is_candidate, extract_slots, fold_text
 
-
-def format_expired_caveat(config: dict[str, Any], expired: dict[str, Any] | None) -> tuple[str, str]:
-    """统一格式化映射过期告诫文案；缺模板时退回 refused。"""
-    template = str((config.get("planner") or {}).get("expired_mapping_caveat") or "").strip()
-    if not template:
-        return "refused", "mapping_expired"
-    info = expired or {}
-    return "answer_with_caveat", template.format(
-        canonical=str(info.get("canonical") or ""),
-        valid_to=str(info.get("valid_to") or ""),
-    )
 
 @dataclass
 class PlanningResult:
@@ -85,50 +74,6 @@ class PlanningResult:
             ],
         }
 
-def build_comparison(question: str, config: dict[str, Any], parts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """两份已执行结果按币种比大小。比不出单一币种时不合并成一个数。"""
-    picks: list[str] = []
-    text = (question or "").casefold()
-    for item in (config.get("planner") or {}).get("compare_phrases") or []:
-        phrase = str(item.get("phrase") or "")
-        pick = str(item.get("pick") or "")
-        if phrase and phrase.casefold() in text and pick in {"max", "min"}:
-            picks.append(pick)
-    picks = list(dict.fromkeys(picks))
-    if len(picks) != 1 or len(parts) != 2 or any(not part.get("ok") for part in parts):
-        return None
-    pick = picks[0]
-    totals: list[tuple[str, dict[str, float]]] = []
-    for part in parts:
-        columns = [str(name) for name in part.get("columns") or []]
-        if "metric_0" not in columns:
-            return None
-        idx = columns.index("metric_0")
-        cidx = columns.index("currency") if "currency" in columns else None
-        bucket: dict[str, float] = {}
-        for row in part.get("rows") or []:
-            key = str(row[cidx]) if cidx is not None else ""
-            try:
-                amount = float(row[idx] or 0)
-            except (TypeError, ValueError, IndexError):
-                return None
-            bucket[key] = bucket.get(key, 0.0) + amount
-        totals.append((str(part.get("metric_id") or ""), bucket))
-    rows = []
-    for key in sorted(set(totals[0][1]) | set(totals[1][1])):
-        left_id, left_map = totals[0]
-        right_id, right_map = totals[1]
-        left = left_map.get(key, 0.0)
-        right = right_map.get(key, 0.0)
-        if left == right:
-            winner = None
-        elif pick == "max":
-            winner = left_id if left > right else right_id
-        else:
-            winner = left_id if left < right else right_id
-        rows.append({"currency": key, "winner": winner, "values": {left_id: left, right_id: right}})
-    return {"pick": pick, "by_currency": rows}
-
 def _without_nested_aliases(question: str, metrics: list[dict[str, Any]], ids: tuple[str, ...]) -> tuple[str, ...]:
     """更长的别名已经命中时，丢掉被它包含的短别名。订单金额不再从已付款订单金额里再算一次。"""
     text = (question or "").casefold()
@@ -151,7 +96,7 @@ def _without_nested_aliases(question: str, metrics: list[dict[str, Any]], ids: t
 def question_has_phrase(question: str, config: dict[str, Any], key: str) -> bool:
     """配置里的短语是否出现在问句中。短语表空着就等于这条规则关掉。"""
     phrases = (config.get("planner") or {}).get(key) or []
-    text = (question or "").casefold()
+    text = fold_text(question or "", config).casefold()
     return any(str(item).strip() and str(item).casefold() in text for item in phrases)
 
 def _row_sample_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -356,6 +301,13 @@ class LookupPlanCompiler:
     def _attribute_columns(self, question: str, entity: dict[str, Any]) -> list[str]:
         found = []
         for attr in entity.get("attributes") or []:
+            if isinstance(attr, str):
+                column = attr.strip()
+                if column and term_in_question(question, column) and column not in found:
+                    found.append(column)
+                continue
+            if not isinstance(attr, dict):
+                continue
             aliases = [str(alias) for alias in attr.get("aliases") or [] if alias]
             if not any(term_in_question(question, alias) for alias in aliases):
                 continue
@@ -363,6 +315,42 @@ class LookupPlanCompiler:
             if column and column not in found:
                 found.append(column)
         return found
+
+    def _dimension_listing_plan(
+        self, question: str, slots: SemanticRequest, *, active_request: SemanticRequest | None = None,
+    ) -> tuple[QueryPlan | None, str]:
+        """无指标维查询：带过滤值走单表条件行样本（如「已录用的候选人是谁」），无过滤值走去重列举（如「有哪些职位」）。"""
+        dims = [
+            self.dimensions_by_id[did] for did in slots.dimension_ids
+            if did in self.dimensions_by_id and not _is_candidate(self.dimensions_by_id[did])
+        ]
+        if not dims or any(d.get("time_role") or d.get("snapshot_role") or d.get("role_filter") or d.get("label_column") for d in dims):
+            return None, "insufficient_evidence"
+        refs = {str(d.get("field") or "").rpartition(".")[0] for d in dims}
+        if len(refs) != 1:
+            return None, "insufficient_evidence"
+        fact_ref = next(iter(refs))
+        fact = self.tables.get(fact_ref)
+        if fact is None:
+            return None, "insufficient_evidence"
+        mismatch = self._system_mismatch(fact_ref, active_request)
+        if mismatch:
+            return None, mismatch
+        if slots.in_values and len(dims) == 1:
+            vals = list(slots.in_values)
+            flt = {"field_id": str(dims[0]["field"]), "op": "eq" if len(vals) == 1 else "in", "value": vals[0] if len(vals) == 1 else vals}
+            return self._build_row_sample_plan(fact, [flt], question=question), "ready"
+        return QueryPlan.from_json({
+            "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
+            "source_id": fact.system_id,
+            "query_mode": "distinct_values",
+            "fact": {"model_id": fact.ref, "grain": fact.grain},
+            "joins": [], "metrics": [], "filters": [], "time": None, "resolved_slots": {},
+            "dimensions": [{"dimension_id": str(d["id"]), "field_id": str(d["field"])} for d in dims],
+            "currency_policy": {"mode": "none"},
+            "ambiguity_status": "not_applicable",
+            "limit": self._row_sample["limit"],
+        }), "ready"
 
     def _identity_lookup_plan(self, question: str, inspected: dict[str, Any]) -> QueryPlan | None:
         """两个及以上来源编号落在同一规范实体的映射键上：一次 IN 点查。"""

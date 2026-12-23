@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_resumes_count
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  aliases:
+  - resumes_count
+  - 简历数量
+  - 简历总数
+  - 求职简历数量
+  - 应聘简历数量
+  - 简历数目
+  model: rms.resumes
+  measure: candidate_id
+  aggregation: count_distinct
+  grain: one row per candidate resume
+  status: known
+  source: ontology_profile
+  description: 简历的数量

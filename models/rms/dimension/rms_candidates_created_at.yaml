@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates_created_at
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  aliases:
+  - created_at
+  - 创建时间
+  - 投递时间
+  - 应聘时间
+  - 创建日期
+  - 投递日期
+  field: rms.candidates.created_at
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 投递创建时间

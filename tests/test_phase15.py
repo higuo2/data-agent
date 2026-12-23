@@ -1621,3 +1621,66 @@ def test_timeout_retry_repl_containment_unmodeled_refusal_and_traditional_routin
     weather_sc = DataAgent(catalog, config).run("今天天气怎么样")
     assert weather_tc.decision == weather_sc.decision == "unsupported"
     assert "external tool" in weather_tc.reason
+
+
+def test_batch1_string_attributes_distinct_values_filtered_rows_and_global_char_fold(catalog, config):
+    # 1) entity_set.attributes 为纯字符串列表（如 auto-ontology 生成）时，点查不崩且返回完整属性行。
+    str_cat = copy.deepcopy(catalog)
+    str_cat.ontology = copy.deepcopy(catalog.ontology)
+    order_ent = next(e for e in str_cat.ontology["canonical_entities"] if e.get("id") == "order")
+    order_ent["attributes"] = ["order_id", "status", "channel", "order_total"]
+    pt = DataAgent(str_cat, config).run("订单 O0001 的状态是什么？")
+    assert pt.decision == "execute"
+    assert pt.execution is not None and pt.execution["ok"] is True
+
+    # 2) 无指标维列举（distinct_values）：问「有哪些下单渠道？」生成 SELECT DISTINCT 并执行成功。
+    dist = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "我们的下单渠道分别有哪些？",
+            "dimension_ids": ["sales_orders_channel"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "下单渠道有 direct、partner、web。"}),
+    ])).run("我们的下单渠道分别有哪些？")
+    assert dist.decision == "execute"
+    assert dist.plan["query_mode"] == "distinct_values"
+    assert "SELECT DISTINCT" in dist.execution["sql"]
+    assert {row[0] for row in dist.execution["rows"]} == {"direct", "partner", "web"}
+
+    # 3) list_dimension_values 成功查到只读枚举后可直接调用 final_answer，不再强迫走 submit_semantic_query。
+    listed = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("list_dimension_values", {"dimension_id": "sales_orders_channel"}),
+        ToolChoice("final_answer", {"summary": "渠道包括 direct、partner、web。"}),
+    ])).run("下单渠道有哪些？")
+    assert listed.decision == "execute"
+    assert listed.answer is not None and "direct" in listed.answer
+
+    # 4) 条件过滤明细（无指标 + dimension_ids + in_values）：如「哪些订单来自 web 渠道？」走单表过滤 row_sample。
+    filtered = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "哪些订单来自 web 渠道？",
+            "dimension_ids": ["sales_orders_channel"],
+            "in_values": ["web"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("哪些订单来自 web 渠道？")
+    assert filtered.decision == "execute"
+    assert filtered.plan["query_mode"] == "row_sample"
+    assert filtered.execution["row_count"] >= 1
+    ch_idx = filtered.execution["columns"].index("channel")
+    assert all(row[ch_idx] == "web" for row in filtered.execution["rows"])
+
+    # 5) 全局繁体折叠进入检索、路由与槽位：固定路径与模型路径均与简体等价。
+    tc_fixed = DataAgent(catalog, config).run("去年簽署的合同總金額是多少？")
+    sc_fixed = DataAgent(catalog, config).run("去年签署的合同总金额是多少？")
+    assert tc_fixed.decision == sc_fixed.decision == "execute"
+    assert tc_fixed.execution["rows"] == sc_fixed.execution["rows"]
+    tc_model = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "我們一共開出了多少張發票？",
+            "metric_id": "finance_invoices_count",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("我們一共開出了多少張發票？")
+    assert tc_model.decision == "execute"
+    assert tc_model.execution["rows"] == [(40,)]

@@ -1,0 +1,26 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates_source
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  aliases:
+  - source
+  - BOSS直聘
+  - 官网投递
+  - 拉勾网
+  - 内推
+  - 猎聘
+  - 猎头推荐
+  - 渠道
+  - 来源
+  - 招聘渠道
+  - 应聘渠道
+  - 来源渠道
+  field: rms.candidates.source
+  status: known
+  source: ontology_profile
+  description: 来源渠道

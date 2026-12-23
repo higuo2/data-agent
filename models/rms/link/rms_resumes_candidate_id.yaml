@@ -1,0 +1,22 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_resumes_candidate_id
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  from: rms.resumes.candidate_id
+  to: rms.candidates.id
+  cardinality: one_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: one_to_one
+  aliases:
+  - 候选人
+  - 面试者
+  - 应聘者
+  - 求职者
+  - 候选人信息
+  description: 关联候选人编号

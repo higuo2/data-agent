@@ -217,3 +217,60 @@ def _grain_compatible(declared, catalog_grain: str) -> bool:
     if not a or not b:
         return True
     return a == b
+
+
+def format_expired_caveat(config: dict[str, Any], expired: dict[str, Any] | None) -> tuple[str, str]:
+    """统一格式化映射过期告诫文案；缺模板时退回 refused。"""
+    template = str((config.get("planner") or {}).get("expired_mapping_caveat") or "").strip()
+    if not template:
+        return "refused", "mapping_expired"
+    info = expired or {}
+    return "answer_with_caveat", template.format(
+        canonical=str(info.get("canonical") or ""),
+        valid_to=str(info.get("valid_to") or ""),
+    )
+
+
+def build_comparison(question: str, config: dict[str, Any], parts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """两份已执行结果按币种比大小。比不出单一币种时不合并成一个数。"""
+    picks: list[str] = []
+    text = (question or "").casefold()
+    for item in (config.get("planner") or {}).get("compare_phrases") or []:
+        phrase = str(item.get("phrase") or "")
+        pick = str(item.get("pick") or "")
+        if phrase and phrase.casefold() in text and pick in {"max", "min"}:
+            picks.append(pick)
+    picks = list(dict.fromkeys(picks))
+    if len(picks) != 1 or len(parts) != 2 or any(not part.get("ok") for part in parts):
+        return None
+    pick = picks[0]
+    totals: list[tuple[str, dict[str, float]]] = []
+    for part in parts:
+        columns = [str(name) for name in part.get("columns") or []]
+        if "metric_0" not in columns:
+            return None
+        idx = columns.index("metric_0")
+        cidx = columns.index("currency") if "currency" in columns else None
+        bucket: dict[str, float] = {}
+        for row in part.get("rows") or []:
+            key = str(row[cidx]) if cidx is not None else ""
+            try:
+                amount = float(row[idx] or 0)
+            except (TypeError, ValueError, IndexError):
+                return None
+            bucket[key] = bucket.get(key, 0.0) + amount
+        totals.append((str(part.get("metric_id") or ""), bucket))
+    rows = []
+    for key in sorted(set(totals[0][1]) | set(totals[1][1])):
+        left_id, left_map = totals[0]
+        right_id, right_map = totals[1]
+        left = left_map.get(key, 0.0)
+        right = right_map.get(key, 0.0)
+        if left == right:
+            winner = None
+        elif pick == "max":
+            winner = left_id if left > right else right_id
+        else:
+            winner = left_id if left < right else right_id
+        rows.append({"currency": key, "winner": winner, "values": {left_id: left, right_id: right}})
+    return {"pick": pick, "by_currency": rows}

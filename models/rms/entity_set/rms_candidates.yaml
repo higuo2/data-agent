@@ -1,0 +1,23 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates
+  domain: rms
+  display_name: 候选人
+  reviewed_by: Hoii
+spec:
+  description: 候选人主表，记录候选人姓名、联系方式、应聘职位、当前招聘状态与来源渠道
+  canonical_key: rms.candidates.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - name
+  - phone
+  - email
+  - position
+  - status
+  - source
+  - created_at
+  display_name: 候选人

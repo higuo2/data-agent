@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_resumes
+  domain: rms
+  display_name: 简历
+  reviewed_by: Hoii
+spec:
+  description: 候选人简历原文表
+  canonical_key: rms.resumes.candidate_id
+  status: known
+  source: ontology_profile
+  attributes:
+  - resume_text
+  display_name: 简历

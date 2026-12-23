@@ -62,6 +62,8 @@ class SqlRenderer:
             return self._render_point_lookup(plan, catalog)
         if mode == "row_sample":
             return self._render_row_sample(plan, catalog)
+        if mode == "distinct_values":
+            return self._render_distinct_values(plan, catalog)
         return self._render_aggregate(plan, catalog)
 
     # -- helpers -----------------------------------------------------------
@@ -196,6 +198,25 @@ class SqlRenderer:
                 direction = "DESC" if item.get("descending") else "ASC"
                 orders.append(f"f.{_quote(target)} {direction}")
             sql += " ORDER BY " + ", ".join(orders)
+        sql += f" LIMIT {int(plan.limit)}"
+        return sql, params
+
+    def _render_distinct_values(self, plan: QueryPlan, catalog: Catalog) -> tuple[str, list[Any]]:
+        fact_ref = str(plan.fact.get("model_id") or "")
+        fact = next((table for table in catalog.tables if table.ref == fact_ref), None)
+        if fact is None:
+            raise ValueError(f"unknown fact model {fact_ref!r}")
+        params: list[Any] = []
+        selects: list[str] = []
+        where: list[str] = []
+        for i, dim in enumerate(plan.dimensions):
+            alias, _, column, _ = self._qualified(str(dim.get("field_id") or ""), plan, catalog)
+            selects.append(f"{alias}.{_quote(column)} AS {_quote(_dim_alias(i))}")
+            where.append(f"{alias}.{_quote(column)} IS NOT NULL")
+        where.extend(self._build_where(list(plan.filters), plan, catalog, params))
+        sql = f"SELECT DISTINCT {', '.join(selects)} FROM {_quote(fact.name)} AS f"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 

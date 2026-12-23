@@ -1,0 +1,24 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates_position
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  aliases:
+  - position
+  - 前端工程师
+  - 后端工程师
+  - 测试工程师
+  - 产品经理
+  - 职位
+  - 岗位
+  - 职务
+  - 工作职位
+  - 招聘职位
+  field: rms.candidates.position
+  status: known
+  source: ontology_profile
+  description: 应聘职位

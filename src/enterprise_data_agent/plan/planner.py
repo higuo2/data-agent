@@ -11,35 +11,18 @@ from ..retrieve.retrieval import Candidate
 from .aggregate_compiler import AggregatePlanCompiler
 from .executor import QueryExecutor
 from .lookup_compiler import (
-    LookupPlanCompiler,
-    PlanningResult,
-    _row_sample_config,
-    _without_nested_aliases,
-    build_comparison,
-    format_expired_caveat,
-    question_has_phrase,
+    LookupPlanCompiler, PlanningResult, _row_sample_config,
+    _without_nested_aliases, build_comparison, format_expired_caveat, question_has_phrase,
 )
 from .plan_gen import PlanGenerator
 from .plan_types import QueryPlan, QueryPlanValidation
 from .queryplan import QueryPlanValidator
 from .semantic import SemanticRequest
 from .slots import (
-    SessionState,
-    _best_alias_hit,
-    _in_values,
-    _is_candidate,
-    _partition_hits,
-    _slot_config,
-    _term_evidence_score,
-    _time_bucket_grain,
-    apply_session_slots,
-    clarification_kind_key,
-    dimension_evidence_score,
-    extract_slots,
-    is_abandon,
-    is_explicit_group_by,
-    merge_clarification_answer,
-    record_clarification_choice,
+    SessionState, _best_alias_hit, _in_values, _is_candidate, _partition_hits,
+    _slot_config, _term_evidence_score, _time_bucket_grain, apply_session_slots,
+    clarification_kind_key, dimension_evidence_score, extract_slots,
+    is_abandon, is_explicit_group_by, merge_clarification_answer, record_clarification_choice,
 )
 
 
@@ -494,7 +477,10 @@ class QueryPlanner:
             if valued is not None:
                 session.resolved_choices.pop("dimension_value", None)
                 return valued, "ready"
-        return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
+        built, reason = self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
+        if built is None and reason == "insufficient_evidence" and slots.dimension_ids:
+            return self._lookup._dimension_listing_plan(question, slots, active_request=active_request)
+        return built, reason
 
     def _resolve_build_metric(
         self,
@@ -570,7 +556,7 @@ class QueryPlanner:
         aliases = [str(alias) for alias in metric.get("aliases") or [] if alias]
         score = _term_evidence_score(
             question, aliases,
-            [str(metric.get("display_name") or ""), str(metric.get("id") or "")],
+            [str(metric.get("display_name") or ""), str(metric.get("description") or ""), str(metric.get("id") or "")],
             self.config,
         )
         if (

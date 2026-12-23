@@ -32,10 +32,10 @@
 
 - **已完成范围**：**Phase 1 – Phase 15.5** 全部核心能力 + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - `python -m pytest -q` → **353 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固与交互式 REPL 单测全绿，不读 API key、不访问外网）
+  - `python -m pytest -q` → **355 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固、交互式 REPL、Auto Ontology 升级与通用查询能力第一批单测全绿，不读 API key、不访问外网）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
-  - 代码体量与依赖健康度：全库单文件最大 **800 行**（`plan/planner.py` 800 行、`plan/queryplan.py` 794 行、`agent/agent.py` 789 行、`plan/aggregate_compiler.py` 789 行、`plan/lookup_compiler.py` 786 行），AST 内部导入环检测 **0 circular dependencies**。
+  - 代码体量与依赖健康度：全库单文件最大 **797 行**（`plan/queryplan.py` 797 行、`agent/agent.py` 791 行、`plan/aggregate_compiler.py` 789 行、`catalog/ontology_profile.py` 786 行、`plan/planner.py` 786 行、`plan/lookup_compiler.py` 774 行），AST 内部导入环检测 **0 circular dependencies**。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
   - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
@@ -94,7 +94,7 @@ src/enterprise_data_agent/
 | **Phase 10–11** | `ontology_profile` 只读扫库起草 `candidate` 候选对象与人工 `promote`；包根唯一只读 `SqliteConnector`（`mode=ro`、`query_only`、`busy_timeout_ms`，拒绝写 SQL）。 |
 | **Phase 12–14** | 代码按 `catalog/retrieve/plan/agent` 分层、模型包迁入 `models/`、`semantic_model.json` 退出运行时；运维 CLI（`catalog`/`profile`/`promote`/`validate`）与 `Makefile`；GitHub Actions CI 与密钥防泄漏扫描（`test_phase14.py`）。 |
 | **Phase 15** | 标准库 `HttpModel` + `FakeModel`；模型选工具与提交 `SemanticRequest`（含 `system_id`）；单表 `row_sample`、主从双查询 `master_detail`（安全替代 `fanout_warning` JOIN）、`dimension_value`/`unknown_value` 值域澄清、规范实体过滤与跨系统只读主键解析、`expired_mapping_caveat` 告诫回答、模型可恢复拒绝有界喂回（永不含 `fanout_risk` 与越权键）。 |
-| **Phase 15.5** | **厚 Agent 增厚与多库接入前加固**：① `execute_plan` 不再强制退出循环，新增 `final_answer` 工具支持单轮多步取数 + 观察结果 + 综合回答（含 `mapping_expired` caveat 多步延续；未执行认证计划前硬拒 `final_answer` 防编造）；② `discover_schema` 支持 Agent 显式传入 `system_id`/`system_ids` 自主选系统并按 `(tool, args)` 精确去重，静态暴露每个指标的 `allowed_dimensions`/`system_id`/`aggregation`/`grain`/`description`；③ 新增有界只读工具 `list_dimension_values` 采样已声明维度真实枚举值（禁止任意物理列）；④ `execute_plan` 补充 `semantic_columns`/`source_id`/`applied_filters`/`currency_warning` 与配置驱动的浮点精度归一化（`query_plan.float_round_digits`），`choose` 传入精简步骤视图（含 `currency_policy`/`time`/`time_bucket`/`filters`、`next_hint`、`truncation_note` 与澄清恢复上下文）防多步 token 膨胀与跨币种误加；⑤ `submit_semantic_query` 新增 `time_role` 零证据闸、澄清恢复强制保留用户原话与配置驱动繁简折疊（`slot_filling.char_fold`）、角色澄清恢复保留被澄清值过滤、规范主实体正向有效映射 `master_detail`（含 `validity` 过滤），被拒时附带结构化 Actionable Error `feedback` 与替代指标建议（含 `unknown_system`、`metric_not_certified`、`currency_policy_required`、`time_policy_required`、`dimension_not_reachable`）；⑥ CLI 支持 `--brief` 简洁输出（含多步 `executions` 解包、`params`/生效口径、拒答 `suggestion`）与 `--interactive` 多轮澄清恢复 REPL；底层 `HttpModel` 支持 HTTP 429/5xx 指数退避重试，离线 `cli profile` 支持主键计数、时间/快照维、外键建议基数与 `--enrich` 分批富化。 |
+| **Phase 15.5** | **厚 Agent 增厚、Auto Ontology 对标升级与通用查询能力补齐**：① `execute_plan` 不再强制退出循环，新增 `final_answer` 工具支持单轮多步取数 + 观察结果 + 综合回答（含 `mapping_expired` caveat 多步延续；`list_dimension_values` 只读命中亦可作为认证依据，未查库前硬拒 `final_answer` 防编造）；② `discover_schema` 支持 Agent 显式传入 `system_id`/`system_ids` 自主选系统并按 `(tool, args)` 精确去重，静态暴露每个指标的 `allowed_dimensions`/`system_id`/`aggregation`/`grain`/`description`、维度 `description` 及 `one_to_one`/`one_to_many` 实体 `detail_links`；③ 新增有界只读工具 `list_dimension_values` 采样已声明维度真实枚举值（禁止任意物理列）；④ 新增 **`distinct_values`（无指标维去重列举 `SELECT DISTINCT`）** 与 **无指标单表条件过滤行样本（如「已录用的候选人是谁」）** 算子，修复 `entity_set.attributes` 字符串列表点查兼容；⑤ `execute_plan` 补充 `semantic_columns`/`source_id`/`applied_filters`/`currency_warning` 与配置驱动的浮点精度归一化（`query_plan.float_round_digits`），`choose` 传入精简步骤视图防多步 token 膨胀与跨币种误加；⑥ 全局繁简折叠（`slot_filling.char_fold`）统一覆盖路由、检索、槽位、澄清与规划器，指标证据分纳入 `description`；`submit_semantic_query` 新增 `time_role` 零证据闸、澄清恢复强制保留用户原话、角色澄清保留原值过滤、规范主实体正向有效映射 `master_detail`、结构化 Actionable Error `feedback` 与替代指标建议；⑦ CLI 支持 `--brief` 与 `--interactive` 多轮 REPL（含单轮异常兜底），`HttpModel` 支持 429/5xx/`TimeoutError`/`URLError` 退避重试；⑧ 对标 NVIDIA `auto-ontology` 升级离线 `ontology_profile` 与 `cli promote`（排除技术/备份表与 PII 列、主键编号正則去重、物理/隐式外键双向边与 `one_to_one` 建议基数、携带 catalog 注释的 4 类对象 `--enrich`、目录批量 `promote --dest --accept-suggested`）。 |
 
 ### 2026-12-10 架构重构（P0 – P2-2）
 
@@ -121,9 +121,10 @@ src/enterprise_data_agent/
 
 ## 五、未完成项与已知限制
 
-- **引擎与多库共存**：仅有只读 SQLite Connector，尚未实现 MySQL Connector，也未导入 `rms` 与 `bird_*`。
+- **引擎与多库共存**：仅有只读 SQLite Connector，尚未将 `introspect()` 抽象进统一 `ReadOnlyConnector` 接口与实现 MySQL Connector；本地已用 `scripts/build_rms_db.py` 生成 `testdata/rms/rms.sqlite` 与 `testdata/catalog_with_rms.json`，待完成 `rms` 语意包入库（`models/rms/`）及 `bird_*` 共存评测。
+- **离线建模进阶项**（参考 NVIDIA `auto-ontology`）：尚未实现 `--existing-pack` 增量 Schema Diff 重扫（已并入 Phase 18 模式漂移）与历史 BI SQL 挖矿。
 - **计划算子缺口**：同比、环比、窗口函数当前仍返回 `unmatched_constraint`（待后续按需扩展计划生成器算子）。
-- **检索机制**：当前为词法 + 关系/实体别名加权，尚无向量/语义检索；离线抽样别名来自库内短文本。
+- **检索机制**：当前为词法 + 关系/实体别名加权，尚无向量/混合语义检索（系统/表规模突破数百张表时在 `retrieve/retrieval.py` 扩展）。
 - **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 332 个假模型/规划器单测锁定。
 - **生产控制**：尚无 HTTP 服务（Phase 17）及审计、预算、取消、模式漂移、行/列权限（Phase 18）。
 - **夹具已知边界**：`Q009`「今年每月」在 2026 年夹具数据可为 0 行；`Q037` 认证 `net_sales` 含 `PAID/SHIPPED` 口径过滤，对 `CANCELLED` 订单 `O0007` 返回 `-2318.13 CNY`（按规则不删认证过滤凑 gold）；`Q008` 合同头表无「审批中」状态，按配置信号拒绝。
@@ -138,7 +139,8 @@ src/enterprise_data_agent/
 
 **目的**：证明第二套引擎仅需新增 Connector，同引擎第二个库仅需新增 pack 与连接配置；验证选库、选表、澄清与 `rms` 零退化（不以 BIRD 金 SQL 为断言）。
 
-- **MySQL Connector**：
+- **MySQL Connector 与统一 `ReadOnlyConnector` 抽象**：
+  - 将 `list_tables` / `describe_table` / `list_foreign_keys` 抽成统一只读 Connector 契约（并加入 Fail-Closed 列覆盖完整性校验），让 `cli catalog` 与 `cli profile` 完全引擎无关。
   - `pyproject.toml` 增加可选依赖（如 `PyMySQL`），默认安装与 CI 不装驱动、不起 MySQL。
   - 目录系统项增加 `engine`（`sqlite` | `mysql`）。`mysql` 要求 `host`/`port`/`database`/`user`/`password_env`，密码仅读环境变量，catalog/pack 含明文密码则拒绝加载。
   - 工厂按 `engine` 选择实现；缺驱动明确报错，禁止退回 SQLite。会话强制 `SET SESSION TRANSACTION READ ONLY`，仅接受 `SELECT`（拒绝 `PRAGMA`）。

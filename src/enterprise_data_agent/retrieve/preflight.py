@@ -20,8 +20,9 @@ class Preflight:
         retrieval = cfg.get("retrieval", {})
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
-        self.retriever = SemanticRetriever(catalog, retrieval)
-        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), char_fold=(cfg.get("slot_filling") or {}).get("char_fold"))
+        char_fold = (cfg.get("slot_filling") or {}).get("char_fold")
+        self.retriever = SemanticRetriever(catalog, retrieval, char_fold=char_fold)
+        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), char_fold=char_fold)
         self.linker = ExactEntityLinker(
             catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg,
         )

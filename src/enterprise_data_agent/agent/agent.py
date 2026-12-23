@@ -181,6 +181,8 @@ class DataAgent:
                 intent = str(observed.get("intent") or "")
                 if intent not in self.acfg["data_intents"]:
                     return self._finish(question, intent, str(observed.get("reason") or intent))
+            elif choice.name == "list_dimension_values" and observed.get("ok"):
+                self._turn.executions.append({"plan": None, "execution": observed})
             elif choice.name == "execute_plan":
                 issues = [str(item) for item in observed.get("issues") or []]
                 if "mapping_expired" in issues:

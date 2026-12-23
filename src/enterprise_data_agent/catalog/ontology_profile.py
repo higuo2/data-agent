@@ -13,14 +13,34 @@ _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PACK_SCHEMA = {"url": "umodel.aliyun.com", "version": "v0.1.0"}
 
 
+def _compile_regex_list(raw_list: Any, field_name: str) -> tuple[re.Pattern[str], ...]:
+    if raw_list is None:
+        return ()
+    if not isinstance(raw_list, list):
+        raise ValueError(f"{field_name} must be a list of regex strings")
+    compiled: list[re.Pattern[str]] = []
+    for item in raw_list:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field_name} must contain non-empty regex strings")
+        try:
+            compiled.append(re.compile(item, re.I))
+        except re.error as exc:
+            raise ValueError(f"invalid regex in {field_name}: {item!r}") from exc
+    return tuple(compiled)
+
+
 def catalog_from_sqlite(
     databases: list[tuple[str, Path]],
     catalog_out: Path,
     config: dict[str, Any],
 ) -> dict[str, Any]:
-    """从 sqlite_master 和 PRAGMA 写出目录。不写表说明，也不写指标。"""
+    """从 sqlite_master 和 PRAGMA 写出目录。支持按配置排除技术/备份表，不写指标。"""
     if not databases:
         raise ValueError("at least one database is required")
+    exclude_tables = _compile_regex_list(
+        (config.get("ontology_profile") or {}).get("exclude_table_patterns"),
+        "config.ontology_profile.exclude_table_patterns",
+    )
     root = Path(catalog_out).resolve().parent
     systems = []
     for system_id, database in databases:
@@ -38,7 +58,7 @@ def catalog_from_sqlite(
         tables = []
         for row in names:
             name = str(row[0] if row else "")
-            if not _IDENT.fullmatch(name):
+            if not _IDENT.fullmatch(name) or any(pat.search(name) for pat in exclude_tables):
                 continue
             tables.append(_table_dict(connector, name))
         systems.append({
@@ -105,13 +125,21 @@ def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, 
             pk_by_table[table.ref] = pk
         schemas.append((table, columns, foreign_keys))
     for table, columns, foreign_keys in schemas:
-        labels, identifiers = _sampled_labels(table, columns, sample_rows, max_labels, config)
+        labels, identifiers = _sampled_labels(
+            table, columns, sample_rows, max_labels, config, settings["non_dim_patterns"],
+        )
         pk = pk_by_table.get(table.ref, "")
         if pk:
             docs.append(_entity(table, pk, columns))
             docs.append(_count_metric(table, pk))
-        for fk in foreign_keys:
+        all_fks = list(foreign_keys) + _infer_implicit_fks(
+            table, columns, foreign_keys, schemas, pk_by_table, sample_rows, config,
+        )
+        for fk in all_fks:
             docs.append(_link(table, fk, pk_by_table))
+            rev = _reverse_link(table, fk, pk_by_table)
+            if rev is not None:
+                docs.append(rev)
         emitted_dims: set[str] = set()
         for name, values in labels.items():
             doc = _dimension(table, name, values)
@@ -124,7 +152,10 @@ def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, 
                 continue
             docs.append(_time_dimension(table, col_name))
         pending.append((table, columns, labels))
+        fk_cols = {str(fk.get("column") or "") for fk in all_fks}
         for name, values in identifiers.items():
+            if name in fk_cols:
+                continue
             pattern = _identifier_regex(values)
             if pattern:
                 docs.append(_identifier(table, name, pattern))
@@ -146,6 +177,16 @@ def profile_catalog(catalog: Catalog, config: dict[str, Any]) -> list[dict[str, 
     return docs
 
 
+_KIND_FOLDERS = {
+    "entity_set": "entity_set",
+    "entity_set_link": "link",
+    "dimension": "dimension",
+    "metric_set": "metric",
+    "ambiguity_case": "constraint",
+    "identifier_pattern": "identifier",
+}
+
+
 def write_proposals(docs: list[dict[str, Any]], dest: Path) -> list[Path]:
     root = Path(dest)
     root.mkdir(parents=True, exist_ok=True)
@@ -154,14 +195,7 @@ def write_proposals(docs: list[dict[str, Any]], dest: Path) -> list[Path]:
         domain = str(doc["metadata"]["domain"])
         kind = str(doc["kind"])
         name = str(doc["metadata"]["name"])
-        folder = {
-            "entity_set": "entity_set",
-            "entity_set_link": "link",
-            "dimension": "dimension",
-            "metric_set": "metric",
-            "ambiguity_case": "constraint",
-            "identifier_pattern": "identifier",
-        }[kind]
+        folder = _KIND_FOLDERS[kind]
         path = root / domain / folder / f"{name}.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -169,8 +203,15 @@ def write_proposals(docs: list[dict[str, Any]], dest: Path) -> list[Path]:
     return paths
 
 
-def promote_candidate(path: Path, reviewer: str, *, cardinality: str | None = None) -> dict[str, Any]:
-    """人审：只有带 reviewer 才能把 candidate 升成 known。基数不自动改。"""
+def promote_candidate(
+    path: Path,
+    reviewer: str,
+    *,
+    cardinality: str | None = None,
+    accept_suggested: bool = False,
+    dest: Path | None = None,
+) -> dict[str, Any]:
+    """人审：只有带 reviewer 才能把 candidate 升成 known。基数仅在显式指定或 accept_suggested 时采用。"""
     who = str(reviewer or "").strip()
     if not who:
         raise ValueError("reviewer is required to promote a candidate")
@@ -183,12 +224,49 @@ def promote_candidate(path: Path, reviewer: str, *, cardinality: str | None = No
     obj["spec"]["status"] = "known"
     if cardinality:
         obj["spec"]["cardinality"] = str(cardinality)
+    elif accept_suggested and obj["spec"].get("suggested_cardinality"):
+        obj["spec"]["cardinality"] = str(obj["spec"]["suggested_cardinality"])
     metadata = obj.setdefault("metadata", {})
     if not isinstance(metadata, dict):
         raise ValueError(f"{path}: metadata must be a mapping")
     metadata["reviewed_by"] = who
-    Path(path).write_text(yaml.safe_dump(obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    dumped = yaml.safe_dump(obj, allow_unicode=True, sort_keys=False)
+    Path(path).write_text(dumped, encoding="utf-8")
+    if dest is not None:
+        domain = str(metadata.get("domain") or "shared")
+        kind = str(obj.get("kind") or "")
+        name = str(metadata.get("name") or Path(path).stem)
+        folder = _KIND_FOLDERS.get(kind, "misc")
+        target = Path(dest) / domain / folder / f"{name}.yaml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(dumped, encoding="utf-8")
     return obj
+
+
+def promote_directory(
+    directory: Path,
+    reviewer: str,
+    *,
+    cardinality: str | None = None,
+    accept_suggested: bool = False,
+    dest: Path | None = None,
+) -> list[Path]:
+    """批量升格目录下全部 status=candidate 的 YAML（跳过已是 known 的文件），可选同步归位到 dest。"""
+    who = str(reviewer or "").strip()
+    if not who:
+        raise ValueError("reviewer is required to promote a candidate")
+    promoted: list[Path] = []
+    for file_path in sorted(Path(directory).rglob("*.yaml")):
+        obj = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+        if not isinstance(obj, dict) or str((obj.get("spec") or {}).get("status") or "") != "candidate":
+            continue
+        promote_candidate(
+            file_path, who, cardinality=cardinality, accept_suggested=accept_suggested, dest=dest,
+        )
+        promoted.append(file_path)
+    if not promoted:
+        raise ValueError(f"{directory}: no status=candidate YAML files found")
+    return promoted
 
 
 def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -213,11 +291,16 @@ def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("ontology_profile.max_distinct_labels must be between 1 and max_distinct_labels_max")
     if "{term}" not in metric_question or "{value}" not in value_question:
         raise ValueError("ontology_profile questions must keep their {term} and {value} placeholders")
+    non_dim_patterns = _compile_regex_list(
+        raw.get("non_dimension_column_patterns"),
+        "config.ontology_profile.non_dimension_column_patterns",
+    )
     return {
         "sample_rows": sample_rows,
         "max_labels": max_labels,
         "metric_question": metric_question,
         "value_question": value_question,
+        "non_dim_patterns": non_dim_patterns,
     }
 
 
@@ -272,14 +355,20 @@ _NUMERIC = frozenset({"integer", "int", "real", "numeric", "decimal", "float", "
 _ID_VALUE = re.compile(r"([A-Za-z]{1,8}[-_])\d{2,}")
 
 
+def _looks_like_email(text: str) -> bool:
+    local, sep, domain = text.partition("@")
+    return bool(sep and local and "." in domain and " " not in text)
+
+
 def _sampled_labels(
     table: Table,
     columns: list[tuple[str, str, bool]],
     sample_rows: int,
     max_labels: int,
     config: dict[str, Any],
+    non_dim_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """低基数文本做维度；带数字的稳定前缀做编号。一次抽样两用。"""
+    """低基数非 PII 文本做维度；主/非主键带数字的稳定前缀做编号。一次抽样两用。"""
     if not _IDENT.fullmatch(table.name) or not _readable(table.database_file):
         return {}, {}
     labels: dict[str, list[str]] = {}
@@ -287,7 +376,7 @@ def _sampled_labels(
     try:
         connector = open_sqlite(table.database_file, config)
         for name, typ, is_pk in columns:
-            if is_pk or not _IDENT.fullmatch(name):
+            if not _IDENT.fullmatch(name):
                 continue
             if typ and typ.casefold() not in {"text", "varchar", "char", ""}:
                 continue
@@ -307,10 +396,16 @@ def _sampled_labels(
                     plain.append(text)
             plain = list(dict.fromkeys(plain))
             coded = list(dict.fromkeys(coded))
-            if 1 < len(plain) <= max_labels:
-                labels[name] = plain
             if _identifier_regex(coded):
                 identifiers[name] = coded
+            if is_pk:
+                continue
+            if any(pat.search(name) for pat in non_dim_patterns):
+                continue
+            if plain and any(_looks_like_email(val) for val in plain):
+                continue
+            if 1 < len(plain) <= max_labels:
+                labels[name] = plain
     except (ConnectorError, ValueError, OSError):
         return {}, {}
     return labels, identifiers
@@ -393,9 +488,96 @@ def _link(table: Table, fk: dict[str, str], pk_by_table: dict[str, str] | None =
         "status": "candidate",
         "source": "ontology_profile",
     }
+    if fk.get("inferred"):
+        spec["inferred_fk"] = True
     if pk_by_table and pk_by_table.get(dest_table) == fk["references_column"]:
-        spec["suggested_cardinality"] = "many_to_one"
+        spec["suggested_cardinality"] = "one_to_one" if pk_by_table.get(table.ref) == fk["column"] else "many_to_one"
     return _doc("entity_set_link", name, table.system_id, spec)
+
+
+def _reverse_link(
+    table: Table, fk: dict[str, str], pk_by_table: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """为指向父表主键的外键补一条父→子候选边（供 master_detail 使用），仍保持 status=candidate。"""
+    dest_table = fk["references_table"]
+    if "." not in dest_table:
+        dest_table = f"{table.system_id}.{dest_table}"
+    if not pk_by_table or pk_by_table.get(dest_table) != fk["references_column"]:
+        return None
+    parent_short = dest_table.rsplit(".", 1)[-1]
+    name = _stem(f"{table.system_id}_{parent_short}_to_{table.name}")
+    spec: dict[str, Any] = {
+        "from": f"{dest_table}.{fk['references_column']}",
+        "to": f"{table.ref}.{fk['column']}",
+        "cardinality": "one_to_many",
+        "status": "candidate",
+        "source": "ontology_profile",
+    }
+    if fk.get("inferred"):
+        spec["inferred_fk"] = True
+    if pk_by_table.get(table.ref) == fk["column"]:
+        spec["suggested_cardinality"] = "one_to_one"
+    return _doc("entity_set_link", name, table.system_id, spec)
+
+
+def _infer_implicit_fks(
+    table: Table,
+    columns: list[tuple[str, str, bool]],
+    existing_fks: list[dict[str, str]],
+    schemas: list[tuple[Any, list[tuple[str, str, bool]], list[dict[str, str]]]],
+    pk_by_table: dict[str, str],
+    sample_rows: int,
+    config: dict[str, Any],
+) -> list[dict[str, str]]:
+    """无物理 FOREIGN KEY 时，按 `<parent>_id` 命名 + 抽样值 100% 落入目标主键推断候选外键。"""
+    if not _IDENT.fullmatch(table.name) or not _readable(table.database_file):
+        return []
+    known_cols = {fk["column"] for fk in existing_fks}
+    peers = [t for t, _cols, _fks in schemas if t.system_id == table.system_id and t.ref != table.ref]
+    inferred: list[dict[str, str]] = []
+    try:
+        connector = open_sqlite(table.database_file, config)
+        for col_name, _typ, _is_pk in columns:
+            if col_name in known_cols or not col_name.casefold().endswith("_id") or not _IDENT.fullmatch(col_name):
+                continue
+            stem = col_name[:-3].casefold()
+            name_hits = [
+                peer for peer in peers
+                if pk_by_table.get(peer.ref) and peer.name.casefold() in {stem, f"{stem}s", f"{stem}es"}
+            ]
+            candidates = name_hits or [
+                peer for peer in peers
+                if pk_by_table.get(peer.ref) and col_name.casefold() == pk_by_table[peer.ref].casefold()
+            ]
+            if len(candidates) != 1:
+                continue
+            target = candidates[0]
+            target_pk = pk_by_table[target.ref]
+            if not _IDENT.fullmatch(target.name) or not _IDENT.fullmatch(target_pk) or not _readable(target.database_file):
+                continue
+            _, src_rows = connector.execute(
+                f'SELECT DISTINCT "{col_name}" FROM "{table.name}" WHERE "{col_name}" IS NOT NULL LIMIT ?',
+                [sample_rows],
+            )
+            src_vals = [row[0] for row in src_rows if row and row[0] not in (None, "")]
+            if not src_vals:
+                continue
+            target_conn = open_sqlite(target.database_file, config)
+            placeholders = ", ".join("?" for _ in src_vals)
+            _, matched = target_conn.execute(
+                f'SELECT DISTINCT "{target_pk}" FROM "{target.name}" WHERE "{target_pk}" IN ({placeholders})',
+                src_vals,
+            )
+            if len(matched) == len(src_vals):
+                inferred.append({
+                    "column": col_name,
+                    "references_table": target.name,
+                    "references_column": target_pk,
+                    "inferred": True,
+                })
+    except (ConnectorError, ValueError, OSError):
+        return []
+    return inferred
 
 
 def _metric_drafts(
@@ -493,41 +675,70 @@ def _dimension(table: Table, column: str, values: list[str]) -> dict[str, Any]:
     )
 
 
+def _schema_context(catalog: Catalog | None) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    if catalog is None:
+        return {}, {}, {}
+    sys_desc = {str(s.get("system_id") or ""): str(s.get("description") or "") for s in catalog.systems}
+    tbl_desc = {t.ref: str(t.description or "") for t in catalog.tables}
+    col_desc = {f"{t.ref}.{c.name}": str(c.description or "") for t in catalog.tables for c in t.columns}
+    return sys_desc, tbl_desc, col_desc
+
+
 def enrich_proposals(
     docs: list[dict[str, Any]],
     complete_fn: Any,
     *,
     batch_size: int = 12,
+    catalog: Catalog | None = None,
 ) -> list[dict[str, Any]]:
-    """离线分批调用 LLM 为 candidate 指标与维度起草中英文 aliases 和 description。
+    """离线分批调用 LLM 为 candidate 指标/维度/实体/关联起草中文业务名词 aliases、display_name 与 description。
     绝不修改 status（保持 candidate）、物理列或过滤口径；单批解析失败不影响其余批次。"""
     targets = [
         doc for doc in docs
-        if doc.get("kind") in {"metric_set", "dimension"}
+        if doc.get("kind") in {"metric_set", "dimension", "entity_set", "entity_set_link"}
         and str((doc.get("spec") or {}).get("status") or "").casefold() == "candidate"
     ]
     if not targets:
         return docs
+    sys_desc, tbl_desc, col_desc = _schema_context(catalog)
     step = max(1, int(batch_size))
     system_prompt = (
         "Return ONLY a valid JSON object mapping each candidate 'name' to "
-        '{"aliases": ["short noun aliases in Chinese/English"], "description": "concise meaning"}. '
-        "Use noun-level aliases only; never invent SQL, markdown prose, or question sentences."
+        '{"aliases": ["3-5 concise Simplified Chinese business noun aliases"], '
+        '"display_name": "short Chinese entity noun (for entity_set only)", '
+        '"description": "concise Simplified Chinese meaning"}. '
+        "Use the provided table_description/column_description context. "
+        "For entity_set_link, aliases MUST be short Chinese nouns naming the target table/detail "
+        "(e.g. target entity/document noun), NEVER technical suffixes like '链接', '关系', '关联', or 'ID'. "
+        "Output short noun-level aliases only; never invent SQL, markdown prose, or question sentences."
     )
     for start in range(0, len(targets), step):
         batch = targets[start : start + step]
-        summary = [
-            {
+        summary = []
+        for doc in batch:
+            spec = doc.get("spec") or {}
+            domain = str(doc["metadata"]["domain"])
+            ref = str(spec.get("model") or spec.get("field") or spec.get("canonical_key") or "")
+            tbl_ref = ref if ref in tbl_desc else ref.rpartition(".")[0]
+            item: dict[str, Any] = {
                 "name": doc["metadata"]["name"],
                 "kind": doc["kind"],
-                "model": (doc.get("spec") or {}).get("model") or (doc.get("spec") or {}).get("field"),
-                "aggregation": (doc.get("spec") or {}).get("aggregation"),
-                "measure": (doc.get("spec") or {}).get("measure"),
-                "filters": (doc.get("spec") or {}).get("filters"),
-                "aliases": (doc.get("spec") or {}).get("aliases") or [],
+                "system_description": sys_desc.get(domain, ""),
+                "table_description": tbl_desc.get(tbl_ref, ""),
+                "column_description": col_desc.get(ref, ""),
+                "model": ref or spec.get("from"),
+                "aliases": spec.get("aliases") or [],
             }
-            for doc in batch
-        ]
+            if doc["kind"] == "metric_set":
+                item["aggregation"] = spec.get("aggregation")
+                item["measure"] = spec.get("measure")
+                item["filters"] = spec.get("filters")
+            elif doc["kind"] == "entity_set_link":
+                to_ref = str(spec.get("to") or "")
+                item["from"] = spec.get("from")
+                item["to"] = to_ref
+                item["target_table_description"] = tbl_desc.get(to_ref.rpartition(".")[0], "")
+            summary.append(item)
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
@@ -544,10 +755,16 @@ def enrich_proposals(
             if not isinstance(suggestion, dict):
                 continue
             spec = doc["spec"]
-            existing = [str(a) for a in spec.get("aliases") or [] if str(a).strip()]
-            extra = [str(a).strip() for a in suggestion.get("aliases") or [] if str(a).strip()]
-            if extra:
-                spec["aliases"] = list(dict.fromkeys([*existing, *extra]))
+            if doc["kind"] == "entity_set":
+                display = str(suggestion.get("display_name") or "").strip()
+                if display and not spec.get("display_name"):
+                    spec["display_name"] = display
+                    doc["metadata"]["display_name"] = display
+            else:
+                existing = [str(a) for a in spec.get("aliases") or [] if str(a).strip()]
+                extra = [str(a).strip() for a in suggestion.get("aliases") or [] if str(a).strip()]
+                if extra:
+                    spec["aliases"] = list(dict.fromkeys([*existing, *extra]))
             desc = str(suggestion.get("description") or "").strip()
             if desc and not spec.get("description"):
                 spec["description"] = desc

@@ -1,0 +1,15 @@
+kind: identifier_pattern
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: rms_candidates_id
+  domain: rms
+  reviewed_by: Hoii
+spec:
+  regex: (?<![A-Za-z0-9_-])cand\-\d+(?![A-Za-z0-9_-])
+  entity_type: candidates
+  table: rms.candidates
+  column: id
+  status: known
+  source: ontology_profile

@@ -165,6 +165,9 @@ class QueryPlanValidator:
             return
         if mode in {"point_lookup", "master_detail"}:
             self._validate_point_lookup(plan, issues)
+        elif mode == "distinct_values" and (plan.joins or plan.metrics or not plan.dimensions):
+            issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "distinct_values",
+                                    "distinct_values requires fact dimensions with no joins or metrics"))
 
     def _validate_composition(self, plan: QueryPlan, issues: list[PlanIssue]):
         spec = plan.composition or {}
