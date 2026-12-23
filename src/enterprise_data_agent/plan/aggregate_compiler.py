@@ -148,7 +148,9 @@ class AggregatePlanCompiler:
             if default_ids:
                 regular_ids, default_grain = self._regular_dimension_ids(default_ids)
                 dim_grain = dim_grain or default_grain
-        dimensions, joins, dim_reason = self._dimensions_for_ids(regular_ids, fact.ref)
+        dimensions, joins, dim_reason = self._dimensions_for_ids(
+            regular_ids, fact.ref, strict=(slots.source == "model"),
+        )
         if dim_reason:
             return [], [], None, None, dim_reason
         for field_ref in [currency_field, *(str(item.get("field_id") or "") for item in filters)]:
@@ -522,6 +524,8 @@ class AggregatePlanCompiler:
         self,
         dimension_ids: tuple[str, ...],
         fact_ref: str,
+        *,
+        strict: bool = False,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
         """维在事实表上直接挂 field_id；否则 _append_path 向生成器要 hops。"""
         matched = []
@@ -558,7 +562,9 @@ class AggregatePlanCompiler:
                 continue
             reason = self._append_path(joins, fact_ref, table_ref, dim)
             if reason:
-                # 同一个别名可能命中多张表。这张事实表走不到的维丢掉，留走得到的。
+                if strict:
+                    return [], [], reason
+                # 同一个别名可能命中多张表。无模型词法路径丢掉走不到的维，留走得到的。
                 failed = failed or reason
                 continue
             dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})

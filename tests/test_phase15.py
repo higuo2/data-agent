@@ -247,8 +247,7 @@ def test_unknown_value_clarification_feeds_back_to_model_once(catalog, config):
 
 
 def test_unknown_value_from_question_still_clarifies_user_after_one_retry(catalog, config):
-    # 问句自身的取值（华南）不在维域：模型改错重交一次后词法仍抽出它，
-    # 必须面向用户澄清，不无限重试、不静默丢值执行。
+    # 模型反复提交不在维域的取值（华南）：喂回一次后仍不合法，必须面向用户澄清，不无限重试、不静默丢值执行。
     result = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "比较华南和香港的买方签约合同额。",
@@ -260,7 +259,7 @@ def test_unknown_value_from_question_still_clarifies_user_after_one_retry(catalo
             "question": "比较华南和香港的买方签约合同额。",
             "metric_id": "signed_contract_amount",
             "dimension_ids": ["buyer_city"],
-            "in_values": ["香港"],
+            "in_values": ["华南", "香港"],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("比较华南和香港的买方签约合同额。")
@@ -363,10 +362,9 @@ def test_tool_prompt_names_tools_and_semantic_fields(config):
     prompt = config["model"]["tool_prompt"]
     for name in (
         "route", "search_systems", "discover_schema", "locate_value",
-        "ask_user", "submit_semantic_query", "execute_plan",
+        "list_dimension_values", "ask_user", "submit_semantic_query", "execute_plan", "final_answer",
     ):
         assert name in prompt
-    assert "你好" in prompt
     assert "必须先调用 discover_schema" in prompt
     assert "严禁在 metric_id 或 dimension_ids 中填写中文名称" in prompt
     assert "execute_plan 不接受任何 plan 参数" in prompt
@@ -374,10 +372,12 @@ def test_tool_prompt_names_tools_and_semantic_fields(config):
     assert "各只调用一次" in prompt
     assert "正整数" in prompt
     assert "真实取值" in prompt
-    assert "「订单 O0001」" in prompt
     assert "每个指标各提交一次" in prompt
     assert "不要用相同参数重复调用" in prompt
     assert "重试时必须移除 system_id" in prompt
+    # 领域无关协议：不得在全局 Prompt 中硬编码夹具/具体业务例句
+    for leaky in ("O0001", "C001", "HIRED", "候选人"):
+        assert leaky not in prompt
     for field in (
         "question", "metric_id", "dimension_ids", "time_bucket_grain", "time_phrases",
         "currency_codes", "comparisons", "in_values", "top_n", "entity_values", "system_id",
@@ -660,24 +660,21 @@ def test_explore_and_denied_do_not_query(catalog, config):
     assert explore.execution is None
     assert "discover_schema" in _names(explore)
     assert "submit_semantic_query" not in _names(explore)
-    # 模型路径：submit 放行进 planner 的 explore 分支（无 case 仍 catalog_only 拒绝，
-    # 不查表）；execute_plan 依旧被 _reject_tool 固定拒绝。
+    # 模型路径停用 explore 短语表截胡：无证据套用无关指标仍由安全/零证据闸拒绝，绝不查表；
+    # 未编译合法计划时 execute_plan 同样被拒。
     submitted = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": question, "metric_id": "signed_contract_amount"}),
         ToolChoice("submit_semantic_query", {"question": question, "metric_id": "signed_contract_amount"}),
         ToolChoice("execute_plan", {}),
     ])).run(question)
-    assert submitted.reason == "catalog_only"
+    assert submitted.decision == "refused"
     assert submitted.execution is None
-    submits = [step for step in submitted.steps if step["tool"] == "submit_semantic_query"]
-    assert len(submits) == 1
-    assert submits[0]["observation"]["decision"] == "refused"
-    assert submits[0]["observation"]["reason"] == "catalog_only"
     executed = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("execute_plan", {}),
     ])).run(question)
-    assert executed.reason == "catalog_only"
+    assert executed.decision == "refused"
     assert executed.execution is None
-    assert "execute_plan" not in _names(executed)
+    assert executed.steps[0]["observation"].get("accepted") is False
 
     denied = DataAgent(catalog, config).run("列出所有员工的私人电话")
     assert denied.decision == "denied"
@@ -1465,13 +1462,12 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
     }])
     assert "NOT the sum of metrics" in compacted[0]["observation"].get("truncation_note", "")
 
-    # 2) 时间分桶零证据闸：总计问句被模型误传 invoice_month 时自动剥离，避免按月拆行。
+    # 2) 模型路径不再静默剥离已提交维：传合法时间维按月分桶，传不可达维直接拒答 dimension_not_reachable。
     q_inv = "我们一共开出了多少张发票？"
     res_inv = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": q_inv,
             "metric_id": "finance_invoices_count",
-            "dimension_ids": ["invoice_month"],
         }),
         ToolChoice("execute_plan", {}),
     ])).run(q_inv)
@@ -1479,6 +1475,20 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
     assert res_inv.plan["time_bucket"] is None
     assert res_inv.execution["row_count"] == 1
     assert res_inv.execution["rows"][0][0] > 26
+    bad_dim = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q_inv,
+            "metric_id": "finance_invoices_count",
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": q_inv,
+            "metric_id": "finance_invoices_count",
+            "dimension_ids": ["buyer_city"],
+        }),
+    ])).run(q_inv)
+    assert bad_dim.decision == "refused"
+    assert bad_dim.reason == "dimension_not_reachable"
 
     # 3) 规范客户主实体正向查询有效源系统映射（master_detail + validity），排除过期映射。
     q_map = "规范客户编号 C001 对应的各个源系统有效客户编码有哪些？"
@@ -1698,7 +1708,7 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
         vecs = []
         for t in texts:
             low = t.casefold()
-            if any(k in low for k in ("headcount", "hiring", "rms", "candidates", "候选人")):
+            if any(k in low for k in ("headcount", "hiring", "candidates", "候选人")) or low.startswith("rms "):
                 vecs.append([1.0, 0.0])
             else:
                 vecs.append([0.0, 1.0])
@@ -1767,12 +1777,13 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
     assert hired.execution["row_count"] == 1
     assert "刘洋" in hired.execution["rows"][0]
 
-    # 4b) 模型甚至忘了填 in_values，仅传 dimension_ids=["rms_candidates_status"] -> 仍从问句「正在面试」自动落到 INTERVIEWING
+    # 4b) 模型显式传中文标签 in_values=["正在面试"] -> 自动归一为 INTERVIEWING；若不传 in_values 则绝不从问句偷加过滤！
     interviewing = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "正在面试的候选人有几个？",
             "metric_id": "rms_candidates_count",
             "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["正在面试"],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("正在面试的候选人有几个？")
@@ -1796,7 +1807,11 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
         assert any(t["table"] == "rms.candidates" for t in insp["candidate_tables"])
 
     who_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
-        ToolChoice("submit_semantic_query", {"question": "谁被录用了", "dimension_ids": ["rms_candidates_status"]}),
+        ToolChoice("submit_semantic_query", {
+            "question": "谁被录用了",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["已录用"],
+        }),
         ToolChoice("execute_plan", {}),
     ])).run("谁被录用了")
     assert who_hired.decision == "execute"
@@ -1804,9 +1819,13 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     assert who_hired.execution["params"] == ["HIRED"]
     assert any("刘洋" in row for row in who_hired.execution["rows"])
 
-    # 2) 「哪个候选人被录用？」仅传 dimension_ids 也能保留维度并自动归一 HIRED；且 insufficient_evidence 带回 available_dimensions + value_labels
+    # 2) 「哪个候选人被录用？」传中文标签 in_values=["录用"] 自动归一 HIRED；且 insufficient_evidence 带回 available_dimensions + value_labels
     which_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
-        ToolChoice("submit_semantic_query", {"question": "哪个候选人被录用？", "dimension_ids": ["rms_candidates_status"]}),
+        ToolChoice("submit_semantic_query", {
+            "question": "哪个候选人被录用？",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["录用"],
+        }),
         ToolChoice("execute_plan", {}),
     ])).run("哪个候选人被录用？")
     assert which_hired.decision == "execute"
@@ -1824,10 +1843,10 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     status_fb = next(d for d in fb["available_dimensions"] if d["dimension_id"] == "rms_candidates_status")
     assert "HIRED" in status_fb.get("value_labels", {})
 
-    # 3) 无过滤条件 row_sample：单步直接查全部候选人资料（含繁体），不再绕道 SELECT DISTINCT；且不劫持宽泛问句或带过滤的 row_sample
-    for q in ("给我看所有候选人资料", "給我看所有候選人資料"):
+    # 3) 模型路径通过 SemanticRequest.top_n 显式请求无过滤 row_sample（不再依赖短语表），且不劫持宽泛问句或带过滤的 row_sample
+    for q in ("给我看所有候选人资料", "給我看所有候選人資料", "给我候选人名单"):
         all_rows = DataAgent(coexist_cat, _enabled(config), FakeModel([
-            ToolChoice("submit_semantic_query", {"question": q}),
+            ToolChoice("submit_semantic_query", {"question": q, "top_n": 10}),
             ToolChoice("execute_plan", {}),
         ])).run(q)
         assert all_rows.decision == "execute"
@@ -1887,11 +1906,12 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
     id_idx = multi.execution["columns"].index("id")
     assert {row[id_idx] for row in multi.execution["rows"]} == {"cand-001", "cand-006"}
 
-    # 3) 模型模式放行 needs_classification 的已认证请求，但严守 unsafe 硬拦截；且「面试流程」直接命中 INTERVIEWING
+    # 3) 模型模式放行 needs_classification 的已认证请求，但严守 unsafe 硬拦截；显式传中文标签「面试中」归一 INTERVIEWING
     interviewing = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "现在还在面试流程里的有谁？",
             "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["面试中"],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("现在还在面试流程里的有谁？")
@@ -2025,3 +2045,62 @@ def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalo
     assert rms_clarify.decision == "clarify"
     assert rms_clarify.session.pending_clarification["kind"] == "metric"
     assert set(rms_clarify.session.pending_clarification["options"]) == {"rms_candidates_count", "rms_resumes_count"}
+
+
+def test_overdesign_top5_audit_guarantees(catalog, config):
+    from enterprise_data_agent.plan.slots import _best_alias_hit, _slot_config
+
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    router = DataAgent(coexist_cat, config).router
+
+    # 1) 路由不再用子串误伤「更新后的合同金额」「新增客户有多少」，但真写操作仍稳稳拦截 unsafe
+    assert router.classify("更新后的合同金额是多少？").intent == "data_query"
+    assert router.classify("新增客户有多少？").intent == "data_query"
+    assert router.classify("最近新增了多少订单？").intent == "data_query"
+    assert router.classify("删除合同 SK-0001").intent == "unsafe"
+    assert router.classify("请帮我把合同 SK-0001 更新成 SIGNED").intent == "unsafe"
+    assert router.classify("DROP TABLE orders").intent == "unsafe"
+
+    # 2) 模型模式下调用 route 返回 needs_classification 时不终止本轮，允许继续 discover_schema + 查数
+    colloquial_q = "看看最近进来的求职情况"
+    res_route = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("route", {"question": colloquial_q}),
+        ToolChoice("discover_schema", {"question": "简历 数量"}),
+        ToolChoice("submit_semantic_query", {"question": colloquial_q, "metric_id": "rms_resumes_count"}),
+        ToolChoice("execute_plan", {}),
+    ])).run(colloquial_q)
+    assert res_route.decision == "execute"
+    assert res_route.execution["rows"] == [(6,)]
+
+    # 3) 聚合编译器禁止对模型提交的不可达维静默 continue 丢弃（即使混在合法维里也必须明确报错 dimension_not_reachable）
+    mixed_dims = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "按客户看订单金额",
+            "metric_id": "booked_order_amount",
+            "dimension_ids": ["order_customer", "buyer_city"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "按客户看订单金额",
+            "metric_id": "booked_order_amount",
+            "dimension_ids": ["order_customer", "buyer_city"],
+        }),
+    ])).run("按客户看订单金额")
+    assert mixed_dims.decision == "refused"
+    assert mixed_dims.reason == "dimension_not_reachable"
+    assert mixed_dims.execution is None
+
+    # 4) 停用子序列别名匹配：「状态」不会误命中隔字出现的「我现在的形态怎么样」
+    assert _best_alias_hit("我现在的形态怎么样", ["状态"], _slot_config(config)) is None
+
+    # 5) 禁止从问句自动扫描 value_labels 偷加过滤：未传 in_values 时走完整去重列举，绝不偷加 WHERE status='APPLIED'
+    no_stealth = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "已投递和面试渠道有哪些状态？",
+            "dimension_ids": ["rms_candidates_status"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("已投递和面试渠道有哪些状态？")
+    assert no_stealth.decision == "execute"
+    assert no_stealth.plan["query_mode"] == "distinct_values"
+    assert no_stealth.plan["filters"] == []
+    assert no_stealth.execution["row_count"] == 5

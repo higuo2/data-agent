@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
+from .ambiguity import term_in_question
 
 _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 
@@ -505,14 +506,11 @@ class SemanticRetriever:
 
     def _alias_hit(self, question: str, qgrams: set[str], ngram_sizes: tuple[int, ...], aliases: list[str]) -> str | None:
         threshold = self._weight("min_metric_ngram_overlap", 0.5)
-        min_len = int(self.settings.get("min_alias_length") or 2)
         for alias in aliases:
             if not alias:
                 continue
             folded = alias.casefold()
-            if folded in question:
-                return alias
-            if len(folded) >= min_len and _is_subsequence(folded, question):
+            if term_in_question(question, folded):
                 return alias
             grams = _char_ngrams(alias, ngram_sizes)
             if grams and len(qgrams & grams) / len(grams) >= threshold:
@@ -563,8 +561,3 @@ def _dim_value_labels(dim: dict[str, Any]) -> list[str]:
                 if text:
                     out.append(text)
     return out
-
-
-def _is_subsequence(needle: str, haystack: str) -> bool:
-    iterator = iter(haystack)
-    return all(char in iterator for char in needle)

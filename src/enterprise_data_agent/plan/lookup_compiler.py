@@ -146,6 +146,8 @@ class LookupPlanCompiler:
     def _wants_row_sample(self, question: str, slots: SlotProposal) -> bool:
         if slots.metric_ids or slots.comparisons or slots.dimension_ids:
             return False
+        if slots.source == "model":
+            return slots.top_n is not None
         text = fold_text(question or "", self.config).casefold()
         return any(
             fold_text(phrase, self.config).casefold() in text
@@ -160,7 +162,10 @@ class LookupPlanCompiler:
         *,
         order_by: list[dict[str, Any]] | None = None,
         question: str = "",
+        limit: int | None = None,
     ) -> QueryPlan:
+        cap = int(self.config.get("query_plan", {}).get("row_sample_limit_max", 100))
+        eff_limit = min(int(limit), cap) if limit else self._row_sample["limit"]
         return QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
             "source_id": fact.system_id,
@@ -174,7 +179,7 @@ class LookupPlanCompiler:
             "currency_policy": self._agg._currency_or_none(question, fact),
             "resolved_slots": {},
             "ambiguity_status": "not_applicable",
-            "limit": self._row_sample["limit"],
+            "limit": eff_limit,
             "order_by": order_by or [],
         })
 
@@ -202,7 +207,9 @@ class LookupPlanCompiler:
         if mismatch:
             return None, mismatch
         order_by: list[dict[str, Any]] = []
-        if any(phrase.casefold() in (question or "").casefold() for phrase in self._row_sample["recent"] if phrase):
+        if (slots is None or slots.source != "model") and any(
+            phrase.casefold() in (question or "").casefold() for phrase in self._row_sample["recent"] if phrase
+        ):
             fields = self._agg._time_role_fields(fact_ref)
             if len(fields) == 1:
                 order_by.append({"target": fields[0].rsplit(".", 1)[-1], "descending": True})
@@ -214,7 +221,8 @@ class LookupPlanCompiler:
             filters.extend(declared)
             measure = str(metric.get("measure") or "")
             filters.extend({"field_id": f"{fact.ref}.{measure}", "op": item["op"], "value": item["value"]} for item in slots.comparisons)
-        return self._build_row_sample_plan(fact, filters, order_by=order_by, question=question), "ready"
+        req_limit = slots.top_n if (slots is not None and slots.top_n) else None
+        return self._build_row_sample_plan(fact, filters, order_by=order_by, question=question, limit=req_limit), "ready"
 
     def _single_sample_table(self, question: str, tables: list[dict[str, Any]]) -> str:
         """候选表恰好一张，或问句点名了其中恰好一张（表名或实体显示名）。多张又点不准就空。"""
@@ -674,33 +682,25 @@ class LookupPlanCompiler:
         """点查只允许主键、*_id，或 identifier_patterns 声明的列。"""
         if any(c.name == column and (c.primary_key or c.name.casefold().endswith("_id")) for c in fact.columns):
             return True
-        for item in self.catalog.ontology.get("identifier_patterns", []):
-            if resolve_identifier_table(item) == fact.ref and str(item.get("column") or "") == column:
-                return True
-        return False
+        return any(
+            resolve_identifier_table(item) == fact.ref and str(item.get("column") or "") == column
+            for item in self.catalog.ontology.get("identifier_patterns", [])
+        )
 
     def _system_mismatch(self, fact_ref: str, active_request: SemanticRequest | None = None) -> str | None:
-        if active_request is None or not active_request.system_id or not fact_ref:
-            return None
-        system = fact_ref.split(".", 1)[0]
-        if active_request.system_id != system:
+        if active_request and active_request.system_id and fact_ref and active_request.system_id != fact_ref.split(".", 1)[0]:
             return "system_mismatch"
         return None
 
     def _value_dimensions(self, slots: SemanticRequest) -> list[dict[str, Any]]:
-        found = []
-        for ident in slots.dimension_ids:
-            dim = self.dimensions_by_id.get(ident)
-            if dim and not dim.get("time_role") and not dim.get("snapshot_role"):
-                found.append(dim)
-        return found
+        return [
+            dim for ident in slots.dimension_ids
+            if (dim := self.dimensions_by_id.get(ident)) and not dim.get("time_role") and not dim.get("snapshot_role")
+        ]
 
     def _label_value_dimensions(self, slots: SemanticRequest) -> list[dict[str, Any]]:
         """声明了 label_column 的角色维：同一主体可能有多条记录，取值要用户指明。"""
-        return [
-            dim for dim in self._value_dimensions(slots)
-            if str(dim.get("label_column") or "").strip()
-        ]
+        return [dim for dim in self._value_dimensions(slots) if str(dim.get("label_column") or "").strip()]
 
     def _dimension_value_clarification(
         self,

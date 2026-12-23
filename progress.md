@@ -32,10 +32,10 @@
 
 - **已完成范围**：**Phase 1 – Phase 15.5** 全部核心能力 + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
 - **自动化验证基线**：
-  - `python -m pytest -q` → **359 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固、交互式 REPL、Auto Ontology 升级与第一/二批通用问数能力单测全绿，不读 API key、不访问外网）
+  - `python -m pytest -q` → **360 passed**（全量单测 + 40 题行为矩阵 + Phase 15.5 多步/自愈/Agent 加固、去过度设计瘦身、Auto Ontology 升级与通用问数能力单测全绿，不读 API key、不访问外网）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
-  - 代码体量与依赖健康度：全库单文件最大 **800 行**（`plan/lookup_compiler.py` 800 行、`agent/agent.py` 799 行、`plan/planner.py` 798 行、`plan/queryplan.py` 797 行、`catalog/ontology_profile.py` 795 行、`plan/aggregate_compiler.py` 789 行），AST 内部导入环检测 **0 circular dependencies**。
+  - 代码体量与依赖健康度：全库单文件最大 **800 行**（`plan/lookup_compiler.py` 800 行、`plan/queryplan.py` 797 行、`catalog/ontology_profile.py` 795 行、`plan/aggregate_compiler.py` 795 行、`agent/agent.py` 792 行、`plan/planner.py` 770 行），AST 内部导入环检测 **0 circular dependencies**。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
   - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
@@ -105,7 +105,7 @@ src/enterprise_data_agent/
 - **P1 / P2-1（函数拆解与公共工具归一化）**：拆解 `_aggregate_plan`/`_run_model`/`_apply_mapping`/`_validate_detail` 等长函数；归一化 `resolve_identifier_table`、`sample_distinct_values`、`composition_sides`、`validate_pack`、`format_expired_caveat`；修复 `retrieval.py` 缺失 `divide` 左右键（`numerator`/`denominator`）的索引隐患；补齐 `relationships` 别名 IDF 加权与 `canonical_entities.source_keys` 检索传播。
 - **P2-2（大文件模块化拆分与通用语义边界收口）**：
   - 新增 5 个无状态/叶子模块（`plan/plan_types.py`、`plan/sql_renderer.py`、`plan/aggregate_compiler.py`、`plan/lookup_compiler.py`、`agent/discovery.py`），原文件保留完整 `re-export` 兼容；`planner.py` 从 2,154 行降至 787 行，全库所有文件 ≤ 788 行、0 循环依赖。
-  - **通用语义边界修复**（零硬编码）：`plan/slots.py` + `plan/planner.py` 新增剥离已选指标别名后的**维度零证据闸**（`dimension_evidence_score`，拦截无关幻觉分组维同时保留同义泛化）并在 `_in_values` 中剥离关系别名与实体显示名、在已锚定实体问句上跳过连接词见证拆值；`plan/aggregate_compiler.py` 按 `snapshot_date_regex` 等价归一化单日快照短语与 `in_values`；`config/default.json` 将 `insufficient_evidence` 加入 `retain_plan_reasons`、将 `time_policy_required`/`dimension_not_reachable` 加入 `refusal_feedback_reasons`（永不含 `fanout_risk`）。
+- **去过度设计瘦身（2026-12-23 Top 5 收口）**：① 模型路径移除维度词法零证据静默删除与 `missing_witness` 否决，聚合编译器 `strict=True` 对模型提交的不可达维度直接报 `dimension_not_reachable`（禁止 `continue` 静默丢维），同时保留指标零相关底线防张冠李戴与严格口口径反问；② 路由收紧写动词误伤（「更新后的合同金额」「新增客户有多少」正常放行，真写操作仍 `unsafe`），模型模式下 `route` 返回 `needs_classification` 不再终止回合；③ 模型路径停用短语表劫持查询形态（无过滤行抽样改由 `SemanticRequest.top_n` 显式表达，短语表退回无模型回退）；④ 全仓停用子序列别名匹配（`alias_match: "ngram"`）、检索改用 `term_in_question` 防单字母 ASCII 别名误撞英文词、禁止 `normalize_dimension_values` 从问句偷加过滤条件；⑤ 清理 `tool_prompt` 领域例句为纯协议说明，并清理 `models/rms` 维度 `aliases` 中混入的具体枚举值。
 
 ---
 

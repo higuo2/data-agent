@@ -180,7 +180,7 @@ class DataAgent:
                 return self._budget(question)
             if choice.name == "route":
                 intent = str(observed.get("intent") or "")
-                if intent not in self.acfg["data_intents"]:
+                if intent not in self.acfg["data_intents"] and intent != "needs_classification":
                     return self._finish(question, intent, str(observed.get("reason") or intent))
             elif choice.name == "list_dimension_values" and observed.get("ok"):
                 self._turn.executions.append({"plan": None, "execution": observed})
@@ -379,13 +379,6 @@ class DataAgent:
     def _reject_tool(self, question: str, choice: ToolChoice) -> AgentResult | None:
         if choice.name == "run_sql" or choice.name not in self.registry.names():
             return self._finish(question, "refused", f"tool_not_allowed:{choice.name}")
-        # explore 问句的 submit 放行进 planner 的 explore 分支：挂口径歧义 case 的
-        # 透出澄清（与固定路径一致），否则 catalog_only 拒绝；两种结果都不会执行。
-        # execute_plan 仍固定拒绝，双保险。
-        if choice.name == "execute_plan" and question_has_phrase(
-            self._session.original_question or question, self.config, "explore_phrases",
-        ):
-            return self._finish(question, "refused", "catalog_only")
         if choice.name == "execute_plan":
             route = self.router.classify(self._session.original_question or question)
             compiled_ok = route.intent == "needs_classification" and (

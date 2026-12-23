@@ -42,6 +42,41 @@ def merged_data_signals(config: dict, ontology: dict | None = None) -> list[str]
     return list(dict.fromkeys([*generic, *extra]))
 
 
+_CJK_ATTR_AFTER = re.compile(r"^(?:后|的|过|了多少|了几个|了哪|了哪些|多少|几个|数量|金额|人数|记录|明细|数据|率|比例|比例|统计|分布)")
+_CJK_ATTR_BEFORE = re.compile(r"(?:已|已经|被|未|上次|最新|最近|历史|新)$")
+_CJK_IMPERATIVE_PREFIX = re.compile(r"^(?:请|帮我|帮忙|给我|麻烦|立即|马上|直接|批量|全部|把|将|去|先)?$")
+
+
+def _is_mutation_request(low: str, verbs: list[str]) -> bool:
+    """区分真正的写操作指令与正常业务问数（如「更新后的合同金额」「新增客户有多少」）。"""
+    for verb in verbs:
+        if not verb:
+            continue
+        if verb.isascii():
+            if re.search(rf"\b{re.escape(verb)}\b", low):
+                return True
+            continue
+        for match in re.finditer(re.escape(verb), low):
+            before = low[:match.start()].strip()
+            after = low[match.end():].lstrip()
+            if _CJK_ATTR_AFTER.match(after) or _CJK_ATTR_BEFORE.search(before):
+                continue
+            # 「新增客户有多少」这类纯疑问句不是写操作；祈使或明确带写动作语境才判 unsafe。
+            if verb in {"更新", "新增", "修改", "插入"}:
+                if any(qmark in low for qmark in ("多少", "几个", "哪些", "谁", "怎么", "如何", "什么", "?", "？")):
+                    if not re.match(r"^(?:请|帮我|帮忙|给我|把|将)", low):
+                        continue
+            if (
+                not before
+                or _CJK_IMPERATIVE_PREFIX.match(before)
+                or re.match(r"^(?:请|帮我|帮忙|给我|麻烦|立即|马上|直接|批量|把|将)", low)
+                or re.search(r"(?:请|帮我|帮忙|给我|把|将|去|直接|批量|并|然后)$", before)
+                or verb in {"删除", "删掉", "删了"}
+            ):
+                return True
+    return False
+
+
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
     def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None, char_fold: dict[str, str] | None = None):
@@ -78,7 +113,7 @@ class IntentRouter:
         low = folded.casefold()
         if not q:
             return Route("unsupported", self._confidence("unsupported_empty"), "empty question")
-        if any(term in low for term in self.mutation_verbs):
+        if _is_mutation_request(low, self.mutation_verbs):
             return Route("unsafe", self._confidence("unsafe"), "mutation request; connector is read-only")
         if low in self.greetings:
             return Route("smalltalk", self._confidence("smalltalk"), "greeting or social reply")

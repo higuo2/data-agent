@@ -10,7 +10,7 @@ from .semantic import SemanticRequest
 
 _ANSWER_SPLIT = re.compile(r"[\s,，。；;、]+")
 _EVIDENCE_TOKEN = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]+")
-_ALIAS_MODES = frozenset({"exact", "subsequence"})
+_ALIAS_MODES = frozenset({"exact", "ngram", "subsequence"})
 
 # 向后兼容别名：统一收口到 SemanticRequest，不再维护平行 SlotProposal 类。
 SlotProposal = SemanticRequest
@@ -100,7 +100,7 @@ def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any
     q = folded_q.casefold()
     usable = [item for item in ontology.get("metrics", []) if not _is_candidate(item)]
     metrics = _ranked_ids(q, usable, cfg)
-    if not metrics and cfg["alias_match"] == "subsequence":
+    if not metrics and cfg["alias_match"] != "exact":
         metrics = _ngram_ranked_ids(q, usable, cfg)
     # 只有候选指标对上时仍记下，计划阶段拒绝执行，避免没口径就汇总。
     if not metrics:
@@ -347,25 +347,12 @@ def _partition_hits(question: str, records: list[dict[str, Any]], cfg: dict[str,
 
 
 def _best_alias_hit(question: str, aliases: list[str], cfg: dict[str, Any]) -> str | None:
-    found = None
+    """精确子串/整词别名命中（停用容易误撞短中文别名的子序列匹配）。"""
     for alias in aliases:
         folded = alias.casefold()
-        if not folded:
-            continue
-        if term_in_question(question, folded):
+        if folded and term_in_question(question, folded):
             return "exact"
-        if (
-            cfg["alias_match"] == "subsequence"
-            and len(folded) >= cfg["min_alias_length"]
-            and _is_subsequence(folded, question)
-        ):
-            found = "subsequence"
-    return found
-
-
-def _is_subsequence(needle: str, haystack: str) -> bool:
-    iterator = iter(haystack)
-    return all(char in iterator for char in needle)
+    return None
 
 
 def normalize_bucket_grain(grain: str, pcfg: dict[str, Any]) -> str:
@@ -653,14 +640,6 @@ def normalize_dimension_values(
             for v in proposal.in_values
         ))
         return replace(proposal, in_values=mapped) if mapped != proposal.in_values else proposal
-    if len(dims) == 1:
-        qfold = fold_text(proposal.question or "", config).casefold()
-        hits = [
-            code for lbl, code in sorted(label_to_code.items(), key=lambda kv: -len(kv[0]))
-            if lbl in qfold
-        ]
-        if hits:
-            return replace(proposal, in_values=tuple(dict.fromkeys(hits)))
     return proposal
 
 

@@ -155,9 +155,10 @@ class QueryPlanner:
         route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
         if route_intent not in {"data_query", "data_exploration"} and not (route_intent == "needs_classification" and has_model_slots):
             return PlanningResult(question, inspected, route_intent or "refused", route_intent or "refused", session=session)
-        early = self._early_phrase_decision(question, inspected, session, execute)
-        if early is not None:
-            return early
+        if active_request is None:
+            early = self._early_phrase_decision(question, inspected, session, execute)
+            if early is not None:
+                return early
         paired = self._paired_metrics(question, inspected, session, execute, active_request=active_request)
         if paired is not None:
             return paired
@@ -453,9 +454,7 @@ class QueryPlanner:
     ) -> tuple[QueryPlan | None, str]:
         # 一个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
         # 无指标：点查（已解析实体）。多指标：歧义，拒绝。
-        if question_has_phrase(question, self.config, "list_phrases") and (
-            slots.source != "model" or not slots.metric_ids
-        ):
+        if slots.source != "model" and question_has_phrase(question, self.config, "list_phrases"):
             return self._lookup._row_sample_plan(question, inspected, slots, active_request=active_request)
         metric, metric_reason = self._resolve_build_metric(question, inspected, slots)
         if metric_reason:
@@ -506,7 +505,7 @@ class QueryPlanner:
         if metric is not None and str(metric.get("status") or "").casefold() == "candidate":
             return None, "metric_not_certified"
         count_substituted = False
-        if question_has_phrase(question, self.config, "count_phrases") and (metric is not None or not slots.dimension_ids):
+        if slots.source != "model" and question_has_phrase(question, self.config, "count_phrases") and (metric is not None or not slots.dimension_ids):
             agg = str((metric or {}).get("aggregation") or "").casefold()
             if agg not in {"count", "count_distinct"}:
                 if slots.source == "model" and metric is not None and not self._metric_alias_in_question(question, metric):
@@ -595,26 +594,8 @@ class QueryPlanner:
                     metric_ids = ()
                     dropped = request.metric_id
 
-        lex_grain, conflict = _time_bucket_grain(question.casefold(), self.config)
-
-        # 维度零证据闸：保留 currency、未知维（交 validator 报 unknown_field）、快照维、
-        # 带显式 in_values 时的单维（交 unknown_value 校验）、以及在问句中有证据的维；
-        # time_role 维仅当问句存在时间分桶词或维度自身证据时保留，避免总计问句被误拆按月。
-        kept_dims: list[str] = []
-        keep_for_in_values = bool(request.in_values) and len(request.dimension_ids) == 1
-        for dim_id in request.dimension_ids:
-            dim = self.dimensions_by_id.get(dim_id)
-            if dim_id.casefold() in {"currency", "currency_code"} or dim is None or dim.get("snapshot_role") or keep_for_in_values:
-                kept_dims.append(dim_id)
-                continue
-            if dim.get("time_role") and (lex_grain is not None or conflict):
-                kept_dims.append(dim_id)
-                continue
-            if dimension_evidence_score(
-                question, dim, self.catalog.ontology, self.metrics_by_id, metric_ids, self.config,
-            ) > 0.0:
-                kept_dims.append(dim_id)
-        dimension_ids = tuple(kept_dims)
+        # 模型提交的维度不再用词法零证据闸静默删除；不可达维度由聚合编译器明确报错并喂回 allowed_dimensions。
+        dimension_ids = request.dimension_ids
 
         # 约束信号（同比/审批等未建模概念）是安全闸；grain/top_n 冲突仅在模型未明确提供时生效。
         unmatched = [
@@ -622,20 +603,11 @@ class QueryPlanner:
             if not (item == "time_bucket" and request.time_bucket_grain)
             and not (item == "top_n" and request.top_n is not None)
         ]
-        # 优先尊重模型明确给出的 time_bucket_grain；未提供时回退词法粒度。
+        # 模型路径直接采用 SemanticRequest.time_bucket_grain，不再用词法「趋势=按月」强塞分桶。
         grain = request.time_bucket_grain
-        if grain is None:
-            grain = None if conflict else lex_grain
 
-        # 词法抽取的取值仅作「防静默窄化见证」校验用，不直接合并注入模型请求；
-        # 已精确锚定实体，或用户显式「按<维>」分组时跳过连接词拆值。
-        skip_witness = has_entity or is_explicit_group_by(
-            question, dimension_ids, request.in_values, self.catalog.ontology, self.dimensions_by_id,
-        )
-        witness = () if skip_witness else _in_values(
-            question, self.catalog.ontology, self.config,
-            metric_ids, dimension_ids,
-        )
+        # 模型路径不再用词法 _in_values 见证值否决模型请求。
+        witness: tuple[str, ...] = ()
         normalized = replace(
             request,
             metric_ids=metric_ids,

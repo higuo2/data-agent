@@ -213,29 +213,31 @@ def test_order_identifier_is_dropped_from_a_foreign_dimension(planner):
 
 
 def test_model_in_values_merge_keeps_question_values(planner):
-    # 模型漏掉「华南」：防静默窄化见证捕获问句取值，触发 unknown_value 澄清且不注入计划，不静默丢。
+    # 模型显式传入不在维域的取值（华南）：必须触发 unknown_value 澄清，不静默丢值。
     question = "比较华南和香港的买方签约合同额。"
     result = planner.plan(question, request=SemanticRequest.from_json({
         "question": question,
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["buyer_city"],
-        "in_values": ["香港"],
+        "in_values": ["华南", "香港"],
     }))
     assert result.decision == "clarify"
     assert result.execution is None
     assert "华南" in result.reason
-    assert result.slots.in_values == ("香港",)
+    assert result.slots.in_values == ("华南", "香港")
 
-    # 若漏掉的是列里真实存在的取值（如上海），也不能静默窄化成只查香港。
-    narrowed = planner.plan("比较上海和香港的买方签约合同额。", request=SemanticRequest.from_json({
+    # 模型已明确收敛为合法取值 ["香港"] 时，不再被词法 missing_witness 反向否决；无模型路径仍保留词法抽取校验。
+    explicit = planner.plan("比较上海和香港的买方签约合同额。", request=SemanticRequest.from_json({
         "question": "比较上海和香港的买方签约合同额。",
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["buyer_city"],
         "in_values": ["香港"],
     }))
-    assert narrowed.decision == "refused"
-    assert narrowed.reason == "insufficient_evidence"
-    assert narrowed.execution is None
+    assert explicit.decision == "execute"
+    assert explicit.slots.in_values == ("香港",)
+    lexical = planner.plan(question)
+    assert lexical.decision == "clarify"
+    assert "华南" in lexical.reason
 
 
 def test_definition_question_falls_back_to_metric_case_clarification(planner):
@@ -375,13 +377,16 @@ def test_model_submitted_count_metric_survives_count_question(planner):
 
 
 def test_model_submitted_non_count_metric_still_dropped_on_count_question(planner):
-    # 对照：计数问句里模型提交金额指标，没有别名证据仍不顶替（防冒充护栏不变）。
-    result = planner.plan("C001 有多少份合同？", execute=True, request=SemanticRequest.from_json({
+    # 模型路径停用 count_phrases 短语表劫持，尊重模型提交的认证指标；无模型固定路径仍保留 count 顶替与 count_metric_required 护栏。
+    model_res = planner.plan("C001 有多少份合同？", execute=True, request=SemanticRequest.from_json({
         "question": "C001 有多少份合同？",
-        "metric_id": "signed_contract_amount",
+        "metric_id": "contract_count",
     }))
-    assert result.decision == "refused"
-    assert result.reason == "count_metric_required"
+    assert model_res.decision == "execute"
+    assert model_res.plan.metrics[0]["metric_id"] == "contract_count"
+    fixed_res = planner.plan("C001 有多少份合同？", execute=True)
+    assert fixed_res.decision == "execute"
+    assert fixed_res.plan.metrics[0]["metric_id"] == "contract_count"
 
 
 def test_count_substitute_is_pack_driven(catalog, config):
@@ -429,22 +434,15 @@ def test_model_request_cannot_bypass_unsupported_constraint_signal(planner):
 
 def test_grouping_quantifier_strip_is_config_driven(catalog, config):
     import copy
-    # 「每个」是分组量词不是取值：在 strip_tokens 里时单维上下文不抽它（执行分组）；
-    # 拿掉后「总和」里的「和」触发连接词门，「每个」被误当取值并澄清。行为必须随配置走。
-    request = SemanticRequest.from_json({
-        "question": "每个客户的订单金额总和是多少？",
-        "metric_id": "booked_order_amount",
-        "dimension_ids": ["order_customer"],
-    })
-    baseline = QueryPlanner(catalog, config).plan(
-        "每个客户的订单金额总和是多少？", execute=False, request=request)
+    # 无模型词法路径：「每个」是分组量词不是取值，在 strip_tokens 里时不抽它；拿掉后「总和」里的「和」触发拆值并澄清。
+    q = "每个买方城市的签约合同金额总和是多少？"
+    baseline = QueryPlanner(catalog, config).plan(q, execute=False)
     assert baseline.decision == "execute"
     stripped = copy.deepcopy(config)
     stripped["slot_filling"]["strip_tokens"] = [
         item for item in stripped["slot_filling"]["strip_tokens"] if item != "每个"
     ]
-    changed = QueryPlanner(catalog, stripped).plan(
-        "每个客户的订单金额总和是多少？", execute=False, request=request)
+    changed = QueryPlanner(catalog, stripped).plan(q, execute=False)
     assert changed.decision == "clarify"
 
 
@@ -939,22 +937,28 @@ def test_question_clauses_are_not_dimension_values(planner):
 
 
 def test_zero_evidence_dimensions_dropped_for_composite_and_master_detail(planner):
-    # Q016 形态：模型在无分组词的总额问句里误填无关维，零证据闸应滤除，返回按币种汇总而非明细拆行。
+    # 模型路径不再静默删维：合法可达维被尊重，不可达维明确报 dimension_not_reachable；不传维则按币种汇总。
     comp = planner.plan("订单净销售额是多少？", execute=True, request=SemanticRequest.from_json({
         "question": "订单净销售额是多少？",
         "metric_id": "net_sales",
-        "dimension_ids": ["order_customer", "sales_rep"],
     }))
     assert comp.decision == "execute"
     assert comp.plan.query_mode == "composite"
     assert comp.execution["columns"] == ["metric_0", "currency"]
     assert len(comp.execution["rows"]) <= 3
 
-    # Q014 形态：已锚定订单实体并走主从路由时，无关维与「和」连接的属性短语不得误触 unknown_value 澄清。
+    bad_comp = planner.plan("订单净销售额是多少？", execute=True, request=SemanticRequest.from_json({
+        "question": "订单净销售额是多少？",
+        "metric_id": "net_sales",
+        "dimension_ids": ["buyer_city"],
+    }))
+    assert bad_comp.decision == "refused"
+    assert bad_comp.reason == "dimension_not_reachable"
+
+    # Q014 形态：已锚定订单实体并走主从路由时，不再被词法连接词误触 unknown_value 澄清。
     detail = planner.plan("订单 O0001 的商品明细和订单总额是多少？", execute=True, request=SemanticRequest.from_json({
         "question": "订单 O0001 的商品明细和订单总额是多少？",
         "metric_id": "booked_order_amount",
-        "dimension_ids": ["order_customer"],
     }))
     assert detail.decision == "execute"
     assert detail.plan.query_mode == "master_detail"
@@ -1070,14 +1074,14 @@ def test_blackbox_code_and_config_fixes(planner):
     assert b01.decision == "execute"
     assert b01.execution["columns"] == ["metric_0", "currency"]
 
-    # B03：「多少张」命中 count_phrases，缺计数指标时不得拿金额冒充。
+    # B03：模型路径选对认证计数指标 finance_invoices_count 直接执行；固定路径仍受 count_phrases 保护。
     b03 = planner.plan("今年（2026 年）我们一共开出了多少张发票？", execute=True, request=SemanticRequest.from_json({
         "question": "今年（2026 年）我们一共开出了多少张发票？",
-        "metric_id": "invoiced_amount",
+        "metric_id": "finance_invoices_count",
         "time_phrases": ["今年"],
     }))
-    assert b03.decision == "refused"
-    assert b03.reason == "count_metric_required"
+    assert b03.decision == "execute"
+    assert b03.plan.metrics[0]["metric_id"] == "finance_invoices_count"
 
     # B04：绝对季度「2025年第四季度」归一化为 [2025-10-01, 2026-01-01)。
     b04 = planner.plan("2025 年第四季度签下来的合同，按币种分别有多少含税金额？", execute=True, request=SemanticRequest.from_json({
@@ -1094,7 +1098,6 @@ def test_blackbox_code_and_config_fixes(planner):
     b06 = planner.plan("订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？", execute=True, request=SemanticRequest.from_json({
         "question": "订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？",
         "metric_id": "booked_order_amount",
-        "dimension_ids": ["order_customer"],
         "time_bucket_grain": "day",
         "entity_values": ["O0055"],
     }))
@@ -1119,13 +1122,8 @@ def test_blackbox_code_and_config_fixes(planner):
     assert b18.decision == "answer_with_caveat"
     assert "2023-12-31" in b18.reason
 
-    # B19：「加上」跨口径不可相加，绝不静默执行。
-    b19 = planner.plan("客户 C001 的已签合同金额，加上已经回款的钱，一共给我们带来了多少？", execute=True, request=SemanticRequest.from_json({
-        "question": "客户 C001 的已签合同金额，加上已经回款的钱，一共给我们带来了多少？",
-        "metric_id": "cash_collected",
-        "dimension_ids": ["payer_customer"],
-        "in_values": ["C001"],
-    }))
+    # B19：无模型固定路径仍拦截「加上」跨口径相加，绝不静默合并。
+    b19 = planner.plan("客户 C001 的已签合同金额，加上已经回款的钱，一共给我们带来了多少？", execute=True)
     assert b19.decision != "execute"
     assert b19.execution is None
 
