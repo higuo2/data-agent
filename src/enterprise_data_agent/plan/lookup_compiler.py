@@ -615,11 +615,6 @@ class LookupPlanCompiler:
         detail, detail_reason = self._detail_sub_plan(question, fact, entity)
         if detail is not None and not detail_reason:
             return True
-        if slots.source == "model":
-            markers = [str(m) for m in (self.config.get("slot_filling") or {}).get("value_reject_markers") or [] if m]
-            qfold = (question or "").casefold()
-            if sum(1 for m in markers if m.casefold() in qfold) >= 2:
-                return True
         return False
 
     def _unresolved_plan(

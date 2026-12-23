@@ -42,39 +42,17 @@ def merged_data_signals(config: dict, ontology: dict | None = None) -> list[str]
     return list(dict.fromkeys([*generic, *extra]))
 
 
-_CJK_ATTR_AFTER = re.compile(r"^(?:后|的|过|了多少|了几个|了哪|了哪些|多少|几个|数量|金额|人数|记录|明细|数据|率|比例|比例|统计|分布)")
-_CJK_ATTR_BEFORE = re.compile(r"(?:已|已经|被|未|上次|最新|最近|历史|新)$")
-_CJK_IMPERATIVE_PREFIX = re.compile(r"^(?:请|帮我|帮忙|给我|麻烦|立即|马上|直接|批量|全部|把|将|去|先)?$")
+_SQL_MUTATION_RE = re.compile(
+    r"\b(?:drop\s+(?:table|database|schema|index|view)|delete\s+from|truncate\s+(?:table\s+)?|insert\s+into|update\s+[a-z_][a-z0-9_]*\s+set|alter\s+table)\b",
+    re.I,
+)
 
 
 def _is_mutation_request(low: str, verbs: list[str]) -> bool:
-    """区分真正的写操作指令与正常业务问数（如「更新后的合同金额」「新增客户有多少」）。"""
-    for verb in verbs:
-        if not verb:
-            continue
-        if verb.isascii():
-            if re.search(rf"\b{re.escape(verb)}\b", low):
-                return True
-            continue
-        for match in re.finditer(re.escape(verb), low):
-            before = low[:match.start()].strip()
-            after = low[match.end():].lstrip()
-            if _CJK_ATTR_AFTER.match(after) or _CJK_ATTR_BEFORE.search(before):
-                continue
-            # 「新增客户有多少」这类纯疑问句不是写操作；祈使或明确带写动作语境才判 unsafe。
-            if verb in {"更新", "新增", "修改", "插入"}:
-                if any(qmark in low for qmark in ("多少", "几个", "哪些", "谁", "怎么", "如何", "什么", "?", "？")):
-                    if not re.match(r"^(?:请|帮我|帮忙|给我|把|将)", low):
-                        continue
-            if (
-                not before
-                or _CJK_IMPERATIVE_PREFIX.match(before)
-                or re.match(r"^(?:请|帮我|帮忙|给我|麻烦|立即|马上|直接|批量|把|将)", low)
-                or re.search(r"(?:请|帮我|帮忙|给我|把|将|去|直接|批量|并|然后)$", before)
-                or verb in {"删除", "删掉", "删了"}
-            ):
-                return True
-    return False
+    """仅拦截明确的 SQL 写指令/DDL 与配置中的显式删除指令；自然语言改数据交由只读工具集与 Connector 兜底。"""
+    if any(v.isascii() for v in verbs if v) and _SQL_MUTATION_RE.search(low):
+        return True
+    return any((not v.isascii()) and v in low for v in verbs if v)
 
 
 class IntentRouter:

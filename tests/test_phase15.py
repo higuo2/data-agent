@@ -2055,13 +2055,16 @@ def test_overdesign_top5_audit_guarantees(catalog, config):
     coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
     router = DataAgent(coexist_cat, config).router
 
-    # 1) 路由不再用子串误伤「更新后的合同金额」「新增客户有多少」，但真写操作仍稳稳拦截 unsafe
+    # 1) 路由精简为仅拦明确 SQL 写指令/DDL 与显式删除，彻底告别中文文法正则与口语写动词穷举误伤
     assert router.classify("更新后的合同金额是多少？").intent == "data_query"
     assert router.classify("新增客户有多少？").intent == "data_query"
     assert router.classify("最近新增了多少订单？").intent == "data_query"
+    assert router.classify("请帮我看看更新课表的班级").intent != "unsafe"
+    assert router.classify("How many new patients were inserted today?").intent != "unsafe"
     assert router.classify("删除合同 SK-0001").intent == "unsafe"
-    assert router.classify("请帮我把合同 SK-0001 更新成 SIGNED").intent == "unsafe"
     assert router.classify("DROP TABLE orders").intent == "unsafe"
+    assert router.classify("DELETE FROM orders WHERE id = 1").intent == "unsafe"
+    assert router.classify("UPDATE orders SET status = 'PAID'").intent == "unsafe"
 
     # 2) 模型模式下调用 route 返回 needs_classification 时不终止本轮，允许继续 discover_schema + 查数
     colloquial_q = "看看最近进来的求职情况"
@@ -2166,13 +2169,14 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
     exec_step = next(s for s in compacted if s["tool"] == "execute_plan")
     assert "NEVER report row_count as a total count" in exec_step["observation"].get("truncation_note", "")
 
-    # 4) 口语写操作「改成/改为」1 步直判 unsafe；无指标单维错配值（如把 APPLIED 塞进 position）触发 unknown_value 自愈重选 status
-    write_req = DataAgent(coexist_cat, _enabled(config), FakeModel([
-        ToolChoice("route", {"question": "请帮我把赵敏的状态改成已录用"}),
+    # 4) 连续相同工具调用熔断：模型对口语改数据反复调用 route >= 2 次时立即熔断，不再空转 12 步；无指标单维错配值仍触发 unknown_value 自愈
+    looped = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("route", {"question": "请帮我把赵敏的状态改成已录用"}) for _ in range(10)
     ])).run("请帮我把赵敏的状态改成已录用")
-    assert write_req.decision == "unsafe"
-    assert write_req.execution is None
-    assert len(write_req.steps) == 1
+    assert looped.decision == "refused"
+    assert looped.reason == "repeated_tool_call:route"
+    assert looped.execution is None
+    assert len(looped.steps) == 1
 
     wrong_dim_val = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {

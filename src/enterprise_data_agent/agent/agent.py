@@ -2,6 +2,7 @@
 # model.enabled 为 false 时工具顺序是固定的。为 true 时由模型选下一步工具，并提交语义请求。
 # JOIN 由对象图计划生成器沿认证边产生。禁止 run_sql。
 from __future__ import annotations
+import json
 from dataclasses import dataclass, field, replace
 from typing import Any
 from ..catalog import Catalog
@@ -60,6 +61,8 @@ class _TurnState:
     last_plan: dict[str, Any] | None = None
     caveat_reason: str | None = None
     answer: str | None = None
+    last_call_sig: tuple[str, str] | None = None
+    consecutive_repeats: int = 0
 
 
 class DataAgent:
@@ -281,14 +284,18 @@ class DataAgent:
         refused = self._reject_tool(question, choice)
         if refused is not None:
             return refused
+        call_sig = (choice.name, json.dumps(choice.arguments, sort_keys=True, ensure_ascii=False))
+        self._turn.consecutive_repeats = (self._turn.consecutive_repeats + 1) if call_sig == self._turn.last_call_sig else 0
+        self._turn.last_call_sig = call_sig
+        if (choice.name == "route" and self._turn.consecutive_repeats >= 1) or (choice.name != "submit_semantic_query" and self._turn.consecutive_repeats >= 2):
+            if self._turn.executions:
+                return self._finish(question, "answer_with_caveat", self._turn.caveat_reason) if self._turn.caveat_reason else self._finish(question, "execute", "ready")
+            return self._finish(question, *(last_refusal or ("refused", f"repeated_tool_call:{choice.name}")))
         if choice.name in {"discover_schema", "search_systems", "locate_value", "list_dimension_values"}:
             probe_args = dict(choice.arguments)
             if choice.name != "list_dimension_values" and not str(probe_args.get("question") or "").strip():
                 probe_args["question"] = question
-            if any(
-                step["tool"] == choice.name and step.get("arguments") == probe_args
-                for step in self.steps
-            ):
+            if any(step["tool"] == choice.name and step.get("arguments") == probe_args for step in self.steps):
                 self._record_not_accepted(choice.name, {}, "already called with same arguments; adjust parameters or submit_semantic_query")
                 return None
         if choice.name == "ask_user":

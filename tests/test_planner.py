@@ -1094,11 +1094,9 @@ def test_blackbox_code_and_config_fixes(planner):
     assert b04.plan.time["start"] == "2025-10-01"
     assert b04.plan.time["end_exclusive"] == "2026-01-01"
 
-    # B06：单实体多属性问句（含谁/什么时候/分别）走 point_lookup 而非被 time_bucket_grain 拒答。
+    # B06：单实体多属性点查直接传 entity_values 走 point_lookup（不靠疑问词计数强制改道聚合指标）。
     b06 = planner.plan("订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？", execute=True, request=SemanticRequest.from_json({
         "question": "订单 O0055 是谁下的、什么时候下的、金额和状态分别是什么？",
-        "metric_id": "booked_order_amount",
-        "time_bucket_grain": "day",
         "entity_values": ["O0055"],
     }))
     assert b06.decision == "execute"
