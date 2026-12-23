@@ -675,11 +675,13 @@ class QueryPlanner:
         # 模型提交的维度不再用词法零证据闸静默删除；不可达维度由聚合编译器明确报错并喂回 allowed_dimensions。
         dimension_ids = request.dimension_ids
 
-        # 约束信号（同比/审批等未建模概念）是安全闸；grain/top_n 冲突仅在模型未明确提供时生效。
+        # 约束信号（审批/纯窗口函数等未建模概念）是安全闸；grain/top_n 在模型显式提供时放行，
+        # 同比/环比等跨期比较仅在模型拆解为显式单期 time_phrases 查询时放行（随后由 compare_results 确定性计算）。
         unmatched = [
             item for item in lexical.unmatched_constraints
             if not (item == "time_bucket" and request.time_bucket_grain)
             and not (item == "top_n" and request.top_n is not None)
+            and not (item == "window" and bool(request.time_phrases))
         ]
         # 模型路径直接采用 SemanticRequest.time_bucket_grain，不再用词法「趋势=按月」强塞分桶。
         grain = request.time_bucket_grain

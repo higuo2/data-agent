@@ -29,6 +29,7 @@ from .discovery import (
     build_actionable_feedback,
     build_schema_payload,
     compact_steps_for_model,
+    compute_derived_comparison,
     should_reuse_discovery,
     with_resume_context,
 )
@@ -125,6 +126,7 @@ class DataAgent:
             ToolSpec("ask_user", "Emit or record a typed clarification; does not query.", ("answer",), self._tool_ask_user),
             ToolSpec("submit_semantic_query", "Compile a semantic request into a QueryPlan; no SQL string from the caller.", ("question",), self._tool_submit),
             ToolSpec("execute_plan", "Run the last compiled plan through the read-only executor.", (), self._tool_execute),
+            ToolSpec("compare_results", "Compute deterministic diff, growth_rate, ratio, or share over already-executed certified results by execution_index; does not query DB.", (), self._tool_compare_results),
             ToolSpec("final_answer", "Synthesize the final answer from executed certified results; cannot query.", ("summary",), self._tool_final_answer),
         )
         for spec in specs:
@@ -200,6 +202,7 @@ class DataAgent:
                     caveat_dec, caveat_rsn = format_expired_caveat(self.config, observed.get("expired"))
                     if caveat_dec == "answer_with_caveat" and self._model is not None and self._model.pending():
                         plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
+                        observed["execution_index"] = len(self._turn.executions)
                         self._turn.executions.append({"plan": plan_snap, "execution": observed})
                         if plan_snap is not None:
                             self._turn.last_plan = plan_snap
@@ -211,6 +214,7 @@ class DataAgent:
                 if not observed.get("ok"):
                     return self._after_execute(question, observed, {"plan": observed})
                 plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
+                observed["execution_index"] = len(self._turn.executions)
                 self._turn.executions.append({"plan": plan_snap, "execution": observed})
                 if plan_snap is not None:
                     self._turn.last_plan = plan_snap
@@ -314,7 +318,7 @@ class DataAgent:
             self._record_not_accepted("ask_user", {}, "clarification is produced by submit_semantic_query")
             return None
         arguments = dict(choice.arguments)
-        if choice.name not in {"execute_plan", "final_answer", "list_dimension_values"} and not str(arguments.get("question") or "").strip():
+        if choice.name not in {"execute_plan", "final_answer", "list_dimension_values", "compare_results"} and not str(arguments.get("question") or "").strip():
             arguments["question"] = question
         if choice.name == "submit_semantic_query":
             if isinstance(arguments.get("request"), dict):
@@ -348,6 +352,14 @@ class DataAgent:
                 self._record_not_accepted("execute_plan", {}, "no compiled plan; call submit_semantic_query first")
                 return None
             return {}, None
+        if choice.name == "compare_results":
+            if not self._turn.executions:
+                self._record_not_accepted(
+                    "compare_results", {},
+                    "no executed certified results; run execute_plan first",
+                )
+                return None
+            return arguments, None
         if choice.name == "final_answer":
             if not self._turn.executions:
                 self._record_not_accepted(
@@ -745,6 +757,11 @@ class DataAgent:
                 inspected=result.preflight,
             )
         return payload
+
+    def _tool_compare_results(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """受控派生分析：对已执行认证结果按 execution_index 做确定性差值、增长率、比值或占比计算。不访问数据库。"""
+        digits = int((self.config.get("query_plan") or {}).get("float_round_digits", 6))
+        return compute_derived_comparison(self._turn.executions, arguments, digits=digits)
 
     def _tool_final_answer(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """汇总已执行认证结果并结束本轮。不访问数据库。"""
