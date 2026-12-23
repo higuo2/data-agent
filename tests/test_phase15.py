@@ -1934,3 +1934,12 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
     assert "execution" in brief and "executions" not in brief
     assert brief["execution"]["row_count"] == 1
     assert brief["execution"]["params"] == ["HIRED"]
+
+    # 5) 通用 Query Rewrite：discover_schema 使用改写检索词命中候选表，同轮 submit_semantic_query 保留原问句并复用候选表触发选项澄清
+    rewritten_clarify = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "合同 签约 金额"}),
+        ToolChoice("submit_semantic_query", {"question": "看看我们的合同情况"}),
+    ])).run("看看我们的合同情况")
+    assert rewritten_clarify.decision == "clarify"
+    assert rewritten_clarify.session.pending_clarification["kind"] == "metric"
+    assert "signed_contract_amount" in rewritten_clarify.session.pending_clarification["options"]

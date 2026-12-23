@@ -563,6 +563,32 @@ def with_resume_context(
     return [ctx] + list(steps)
 
 
+def should_reuse_discovery(
+    question: str,
+    discovered_question: str,
+    discovered_candidates: list[Any],
+    request: Any,
+    has_executions: bool,
+    metrics_by_id: dict[str, dict[str, Any]],
+    dimensions_by_id: dict[str, dict[str, Any]],
+) -> bool:
+    """支持 discover_schema 使用改写后的检索词并将命中候选表安全传递给同轮 submit_semantic_query。"""
+    if discovered_question == question:
+        return True
+    if not discovered_candidates or request is None or has_executions:
+        return False
+    cand_refs = {str(getattr(c, "ref", "") or "") for c in discovered_candidates} - {""}
+    req_models = {
+        str((metrics_by_id.get(m) or {}).get("model") or "")
+        for m in getattr(request, "metric_ids", ()) or ()
+    } | {
+        str((dimensions_by_id.get(d) or {}).get("field") or "").rpartition(".")[0]
+        for d in getattr(request, "dimension_ids", ()) or ()
+    }
+    req_models.discard("")
+    return not req_models or bool(req_models & cand_refs)
+
+
 @dataclass
 class AgentResult:
     """一轮循环的对外结果。steps 是完整工具轨迹；execution 只在真正查库后才有。"""

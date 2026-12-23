@@ -28,6 +28,7 @@ from .discovery import (
     build_actionable_feedback,
     build_schema_payload,
     compact_steps_for_model,
+    should_reuse_discovery,
     with_resume_context,
 )
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
@@ -684,8 +685,11 @@ class DataAgent:
         if self._session.pending_clarification and self._turn.user_input:
             # 澄清恢复轮次始终把用户本轮原话交给 planner._resume，防止模型改写回原问句吞掉用户回复。
             question = self._turn.user_input
-        use_discovered = self._turn.discovered_question == question
-        use_located = use_discovered and self._turn.located_question == question
+        use_discovered = should_reuse_discovery(
+            question, self._turn.discovered_question, self._turn.discovered_candidates,
+            request, bool(self._turn.executions), self.planner.metrics_by_id, self.planner.dimensions_by_id,
+        )
+        use_located = self._turn.discovered_question == question and self._turn.located_question == question
         result: PlanningResult = self.planner.plan(
             question,
             execute=False,
