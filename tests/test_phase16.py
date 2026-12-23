@@ -178,6 +178,7 @@ def _build_bird_mysql_driver() -> FakeMySQLDriver:
             ("INSERT INTO loan VALUES (?, ?, ?, ?, ?)", (5001, 101, "2025-01-12", 80000.0, "A")),
             ("INSERT INTO loan VALUES (?, ?, ?, ?, ?)", (5002, 101, "2025-04-20", 120000.0, "C")),
             ("INSERT INTO loan VALUES (?, ?, ?, ?, ?)", (5003, 102, "2025-06-08", 50000.0, "A")),
+            ("INSERT INTO loan VALUES (?, ?, ?, ?, ?)", (5004, 102, "2025-07-01", 30000.0, "D")),
         ],
         schema={
             "tables": {
@@ -319,7 +320,7 @@ def _build_coexist_workspace(tmp_path: Path, config: dict[str, Any], driver: Fak
             "field": "bird_financial.loan.status",
             "status": "known",
             "aliases": ["贷款状态", "loan status"],
-            "value_labels": {"A": ["已结清"], "C": ["还款中"]},
+            "value_labels": {"A": ["已结清"], "C": ["还款中"], "D": ["违约欠款中"]},
         },
     })
 
@@ -621,7 +622,7 @@ def test_fake_mysql_coexistence_zero_code_second_db_and_golden_eval(config, tmp_
     assert fin_res.decision == "execute"
     assert fin_res.plan["source_id"] == "bird_financial"
     assert "`loan`" in fin_res.execution["sql"] and "`district`" in fin_res.execution["sql"]
-    assert {r[1]: r[0] for r in fin_res.execution["rows"]} == {"Prague": 200000.0, "South Moravia": 50000.0}
+    assert {r[1]: r[0] for r in fin_res.execution["rows"]} == {"Prague": 200000.0, "South Moravia": 80000.0}
 
     # 2nd MySQL DB: bird_california_schools (zero src/ changes!)
     edu_res = DataAgent(coexist_cat, enabled, FakeModel([
@@ -648,6 +649,28 @@ def test_fake_mysql_coexistence_zero_code_second_db_and_golden_eval(config, tmp_
     ]), connector_for=connector_for).run("Alameda 县有多少所加州学校？")
     assert edu_flt.decision == "execute"
     assert edu_flt.execution["rows"] == [(2,)]
+
+    # Regression: prompt forbids hallucinating currency units & substituting distinct business objects
+    prompt = config["model"]["tool_prompt"]
+    assert "严禁在 final_answer 中自行编造货币单位" in prompt
+    assert "严禁偷换相近指标张冠李戴" in prompt
+
+    # Regression: value_labels containing another system's metric alias (「违约欠款中」contains「欠款」)
+    # MUST NOT hijack into _paired_metrics or silently drop WHERE status = 'D'!
+    defaulted = DataAgent(coexist_cat, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "违约欠款中的贷款总额是多少？",
+            "metric_id": "bird_loan_amount",
+            "dimension_filters": [{"dimension_id": "bird_loan_status", "op": "eq", "values": ["违约欠款中"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ]), connector_for=connector_for).run("违约欠款中的贷款总额是多少？")
+    assert defaulted.decision == "execute"
+    assert defaulted.plan is not None and defaulted.plan["source_id"] == "bird_financial"
+    assert "parts" not in defaulted.execution
+    assert defaulted.execution["params"] == ["D"]
+    assert defaulted.execution["rows"] == [(30000.0,)]
+    assert "WHERE" in defaulted.execution["sql"] and "`status` = ?" in defaulted.execution["sql"]
 
     # 4) Golden Eval dashboard across rms + contracts/sales + bird_financial + bird_california_schools
     golden_cases = [
@@ -824,3 +847,17 @@ def test_real_mysql_readonly_smoke(config):
         assert club.decision == "execute"
         assert club.plan["source_id"] == "bird_student_club"
         assert json.dumps(club.execution["rows"])
+
+        # Live MySQL regression: 「违约欠款中的贷款总额是多少？」must filter WHERE status = 'D' (45 defaulted loans, NOT 103,261,740!)
+        defaulted = DataAgent(cat, enabled, FakeModel([
+            ToolChoice("submit_semantic_query", {
+                "question": "违约欠款中的贷款总额是多少？",
+                "metric_id": "bird_financial_loan_amount",
+                "dimension_filters": [{"dimension_id": "bird_financial_loan_status", "op": "eq", "values": ["违约欠款中"]}],
+            }),
+            ToolChoice("execute_plan", {}),
+        ])).run("违约欠款中的贷款总额是多少？")
+        assert defaulted.decision == "execute"
+        assert "parts" not in defaulted.execution
+        assert defaulted.execution["params"] == ["D"]
+        assert defaulted.execution["rows"][0][0] < 103261740

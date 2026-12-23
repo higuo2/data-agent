@@ -747,10 +747,36 @@ class QueryPlanner:
         """问句里恰好两个认证指标的别名，且没有「加起来」这类定义短语：各做一份计划。"""
         if session.resolved_choices.get("metric"):
             return None
+        # 模型已显式提交过滤条件或分组维时绝不劫持进双指标合单，防止静默丢弃 WHERE/GROUP BY。
+        if active_request is not None and (active_request.dimension_filters or active_request.dimension_ids):
+            return None
         cfg = _slot_config(self.config)
         usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
-        exact, _fuzzy = _partition_hits((question or "").casefold(), usable, cfg)
-        ids = _without_nested_aliases(question, usable, tuple(dict.fromkeys(exact)))
+        metric_alias_set = {
+            fold_text(str(a).strip(), self.config).casefold()
+            for item in usable
+            for a in (item.get("aliases") or [])
+            if str(a or "").strip()
+        }
+        masked_q = fold_text(question or "", self.config).casefold()
+        value_labels = sorted(
+            {
+                fold_text(str(lbl).strip(), self.config).casefold()
+                for dim in self.catalog.ontology.get("dimensions", [])
+                if isinstance(dim.get("value_labels"), dict)
+                for lbls in dim["value_labels"].values()
+                if isinstance(lbls, list)
+                for lbl in lbls
+                if len(str(lbl or "").strip()) >= 2
+            },
+            key=len,
+            reverse=True,
+        )
+        for lbl in value_labels:
+            if lbl not in metric_alias_set and lbl in masked_q:
+                masked_q = masked_q.replace(lbl, " ")
+        exact, _fuzzy = _partition_hits(masked_q, usable, cfg)
+        ids = _without_nested_aliases(masked_q, usable, tuple(dict.fromkeys(exact)))
         if len(ids) != 2:
             return None
         if active_request is not None and active_request.metric_ids and active_request.metric_id not in ids:
