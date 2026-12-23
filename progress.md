@@ -35,7 +35,9 @@
   - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **367 passed, 0 skipped**
   - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **366 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（7 系统：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` MySQL 同目录共存校验全绿）
-  - 真实 MySQL 8.0.29 + SQLite 7 库共存 Golden Eval（`out/golden_eval_real_mysql.json`）→ **13/13 passed**（`system_selection_accuracy=100%`、`table_top5_recall=100%`、`redline_breaches=0/3`、`rms` 零退化 100%；含「违约欠款中的贷款总额是多少？」精准 `WHERE status = 'D'` 与「银行交易总额是多少？」未建模拒答红线追踪）
+  - **正式 56 题多引擎 Golden Eval v1 基线**（`testdata/golden_eval.json`，覆盖 7 系统：`bird_financial` 16 题 + `bird_student_club` 14 题 + `rms` 11 题 + 原 4 夹具与核心红线 15 题，含 `bird-bench/mini_dev` 英文原题）：
+    - 离线检索大盘（`python scripts/run_golden_eval.py --mode retrieval`）：**54/56**（`system_acc=95.56%`、`table_top5=95.56%`、`bird_student_club=100%`、`rms=100%`、`contracts/crm/finance/sales/redline=100%`）
+    - 真实大模型 + 真实 MySQL 8.0.29 + SQLite Live 大盘（`python scripts/run_golden_eval.py --mode live`，`out/golden_eval_live.json`）：**50/56 passed**｜`system_acc=97.78%`｜`table_top5=95.56%`｜`decision_acc=91.67%`｜`false_refusal=2/35 (5.71%)`｜`redline_breaches=2/13`（核心红线 `RL01–RL08` 8/8、MySQL #2 `bird_student_club` 14/14、零代码改 `src/` 全部 100%；仅存 2 处未建模 `bird_financial.trans` 偷换突破 `BF14`/`BF15` 与 1 处 `time_role` 误填进 `dimension_filters` 的契约改进项 `FX03`，已记入 bad case 池）
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（零实例硬编码、零业务问句短语硬编码、零删减指标过滤口径）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
   - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
