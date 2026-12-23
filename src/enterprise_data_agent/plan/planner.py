@@ -156,7 +156,7 @@ class QueryPlanner:
         active_request = request
         min_clarify = float((self.config.get("query_plan") or {}).get("clarify_min_table_score", 0.5))
         has_model_slots = active_request is not None and (
-            bool(active_request.metric_ids or active_request.dimension_ids or active_request.entity_values)
+            bool(active_request.metric_ids or active_request.dimension_ids or active_request.dimension_filters or active_request.entity_values)
             or bool(cached_candidates and float(getattr(cached_candidates[0], "score", 0.0)) >= min_clarify)
         )
         inspected = self.preflight.inspect(
@@ -277,7 +277,7 @@ class QueryPlanner:
         has_entity = any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
         unknown = (
             self._lookup._unknown_value_clarification(proposal, extra_values=missing_witness)
-            if (proposal.metric_ids or has_entity or (len(proposal.dimension_ids) == 1 and proposal.in_values))
+            if (proposal.metric_ids or has_entity or proposal.dimension_filters or (len(proposal.dimension_ids) == 1 and proposal.in_values))
             else None
         )
         if unknown is not None:
@@ -503,7 +503,7 @@ class QueryPlanner:
                 session.resolved_choices.pop("dimension_value", None)
                 return valued, "ready"
         built, reason = self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
-        if built is None and reason == "insufficient_evidence" and slots.dimension_ids:
+        if built is None and reason == "insufficient_evidence" and (slots.dimension_ids or slots.dimension_filters):
             return self._lookup._dimension_listing_plan(question, slots, active_request=active_request)
         return built, reason
 
@@ -653,7 +653,7 @@ class QueryPlanner:
         """问句沾上多个认证指标、或已看目录后仍宽泛命中多指标业务表时，给出选项反问。
         若模型已提交 dimension_ids/in_values/entity_values/top_n 或尚未调 discover_schema，绝不强拉去选指标。"""
         if proposal is not None and (
-            proposal.dimension_ids or proposal.in_values or proposal.entity_values or proposal.top_n is not None
+            proposal.dimension_ids or proposal.dimension_filters or proposal.in_values or proposal.entity_values or proposal.top_n is not None
         ):
             return None
         cfg = _slot_config(self.config)

@@ -586,6 +586,9 @@ def should_reuse_discovery(
     } | {
         str((dimensions_by_id.get(d) or {}).get("field") or "").rpartition(".")[0]
         for d in getattr(request, "dimension_ids", ()) or ()
+    } | {
+        str((dimensions_by_id.get(str(df.get("dimension_id") or "")) or {}).get("field") or "").rpartition(".")[0]
+        for df in getattr(request, "dimension_filters", ()) or ()
     }
     req_models.discard("")
     return not req_models or bool(req_models & cand_refs)

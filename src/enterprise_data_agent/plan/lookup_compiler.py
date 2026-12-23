@@ -12,7 +12,11 @@ from ..retrieve.ambiguity import term_in_question
 from .aggregate_compiler import AggregatePlanCompiler
 from .plan_types import QueryPlan, QueryPlanValidation, build_comparison, format_expired_caveat
 from .semantic import SemanticRequest
-from .slots import SessionState, _is_candidate, bind_in_values_dimension, extract_slots, fold_text
+from .slots import (
+    SessionState, _is_candidate, bind_in_values_dimension,
+    build_dimension_filter_clause, check_unknown_value_filters,
+    extract_slots, fold_text,
+)
 
 
 @dataclass
@@ -144,7 +148,7 @@ class LookupPlanCompiler:
         self._agg = aggregate
 
     def _wants_row_sample(self, question: str, slots: SlotProposal) -> bool:
-        if slots.metric_ids or slots.comparisons or slots.dimension_ids:
+        if slots.metric_ids or slots.comparisons or slots.dimension_ids or slots.dimension_filters:
             return False
         if slots.source == "model":
             return slots.top_n is not None
@@ -337,14 +341,21 @@ class LookupPlanCompiler:
     def _dimension_listing_plan(
         self, question: str, slots: SemanticRequest, *, active_request: SemanticRequest | None = None,
     ) -> tuple[QueryPlan | None, str]:
-        """无指标维查询：带过滤值走单表条件行样本（如「已录用的候选人是谁」），无过滤值走去重列举（如「有哪些职位」）。"""
-        dims = [
+        """无指标维查询：支持结构化 dimension_filters（单/多维过滤明细或过滤去重）与旧 in_values/去重列举。"""
+        proj_dims = [
             self.dimensions_by_id[did] for did in slots.dimension_ids
             if did in self.dimensions_by_id and not _is_candidate(self.dimensions_by_id[did])
         ]
-        if not dims or any(d.get("time_role") or d.get("snapshot_role") or d.get("role_filter") or d.get("label_column") for d in dims):
+        filter_dims: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for df in slots.dimension_filters:
+            d = self.dimensions_by_id.get(str(df.get("dimension_id") or ""))
+            if d is None or _is_candidate(d):
+                return None, "unknown_field" if d is None else "dimension_not_reachable"
+            filter_dims.append((d, df))
+        all_dims = [*proj_dims, *(d for d, _ in filter_dims)]
+        if not all_dims or any(d.get("time_role") or d.get("snapshot_role") or d.get("role_filter") or d.get("label_column") for d in all_dims):
             return None, "insufficient_evidence"
-        refs = {str(d.get("field") or "").rpartition(".")[0] for d in dims}
+        refs = {str(d.get("field") or "").rpartition(".")[0] for d in all_dims}
         if len(refs) != 1:
             return None, "insufficient_evidence"
         fact_ref = next(iter(refs))
@@ -354,23 +365,33 @@ class LookupPlanCompiler:
         mismatch = self._system_mismatch(fact_ref, active_request)
         if mismatch:
             return None, mismatch
+        if filter_dims:
+            built_filters = [
+                build_dimension_filter_clause(d, df, value_lookup=self._value_lookup, limit=self._row_sample["limit"], config=self.config)
+                for d, df in filter_dims
+            ]
+            filter_ids = {str(d.get("id") or "") for d, _ in filter_dims}
+            if proj_dims and any(str(d.get("id") or "") not in filter_ids for d in proj_dims):
+                return self._distinct_values_plan(fact, proj_dims, built_filters), "ready"
+            return self._build_row_sample_plan(fact, built_filters, question=question, limit=slots.top_n), "ready"
         if slots.in_values:
-            bound_dim, vals = bind_in_values_dimension(dims, slots.in_values, self._value_lookup, self._row_sample["limit"], self.config)
+            bound_dim, vals = bind_in_values_dimension(proj_dims, slots.in_values, self._value_lookup, self._row_sample["limit"], self.config)
             if bound_dim is None or not vals:
                 return None, "insufficient_evidence"
             flt = {"field_id": str(bound_dim["field"]), "op": "eq" if len(vals) == 1 else "in", "value": vals[0] if len(vals) == 1 else vals}
             return self._build_row_sample_plan(fact, [flt], question=question), "ready"
+        return self._distinct_values_plan(fact, proj_dims, []), "ready"
+
+    def _distinct_values_plan(self, fact: Table, dims: list[dict[str, Any]], filters: list[dict[str, Any]]) -> QueryPlan:
         return QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
-            "source_id": fact.system_id,
-            "query_mode": "distinct_values",
+            "source_id": fact.system_id, "query_mode": "distinct_values",
             "fact": {"model_id": fact.ref, "grain": fact.grain},
-            "joins": [], "metrics": [], "filters": [], "time": None, "resolved_slots": {},
+            "joins": [], "metrics": [], "filters": filters, "time": None, "resolved_slots": {},
             "dimensions": [{"dimension_id": str(d["id"]), "field_id": str(d["field"])} for d in dims],
-            "currency_policy": {"mode": "none"},
-            "ambiguity_status": "not_applicable",
+            "currency_policy": {"mode": "none"}, "ambiguity_status": "not_applicable",
             "limit": self._row_sample["limit"],
-        }), "ready"
+        })
 
     def _identity_lookup_plan(self, question: str, inspected: dict[str, Any]) -> QueryPlan | None:
         """两个及以上来源编号落在同一规范实体的映射键上：一次 IN 点查。"""
@@ -751,26 +772,18 @@ class LookupPlanCompiler:
     def _unknown_value_clarification(
         self, slots: SemanticRequest, *, extra_values: tuple[str, ...] = (),
     ) -> dict[str, Any] | None:
-        """过滤值（或问句见证取值）不在这一列的取值里就问，不把对不上的值写进 WHERE。"""
+        """校验 dimension_filters 与单维 in_values 值域；未命中时反查同表兄弟维给出精确改维建议。"""
         template = str(self.pcfg.get("unknown_value_question") or "").strip()
-        dims = self._value_dimensions(slots)
-        check_values = tuple(dict.fromkeys([*slots.in_values, *extra_values]))
-        if not template or not check_values or len(dims) != 1:
+        if not template:
             return None
-        dim = dims[0]
         limit = int((self.config.get("ontology_profile") or {}).get("max_distinct_labels") or 6)
-        found = self._value_lookup(str(dim.get("field") or ""), check_values, limit)
-        if found is None:
-            return None
-        missing, sample = found
-        if missing:
-            folded = tuple(fold_text(v, self.config) for v in check_values)
-            if folded != check_values:
-                f2 = self._value_lookup(str(dim.get("field") or ""), folded, limit)
-                if f2 is not None and not f2[0]:
-                    missing = []
-        if not missing:
-            return None
-        alias = next((str(item) for item in dim.get("aliases") or [] if item), str(dim.get("id") or ""))
-        value = "、".join(missing)
-        return {"kind": "unknown_value", "value": value, "options": sample, "question": template.format(value=value, dimension=alias)}
+        checks = [
+            (d, tuple(str(v) for v in df.get("values") or [] if str(v).strip()))
+            for df in slots.dimension_filters
+            if (d := self.dimensions_by_id.get(str(df.get("dimension_id") or ""))) is not None and not _is_candidate(d)
+        ]
+        dims = self._value_dimensions(slots)
+        legacy_vals = tuple(dict.fromkeys([*slots.in_values, *extra_values]))
+        if legacy_vals and len(dims) == 1:
+            checks.append((dims[0], legacy_vals))
+        return check_unknown_value_filters(checks, self.dimensions_by_id, self._value_lookup, limit, self.config, template)

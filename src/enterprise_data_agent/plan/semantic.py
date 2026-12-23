@@ -29,6 +29,8 @@ class SemanticRequest:
     time_bucket_grain: str | None = None
     # 比较对象是指标值（多少、大于），不是物理列。op/value 不含 field_id。
     comparisons: tuple[dict[str, Any], ...] = ()
+    # 结构化维度过滤：[{"dimension_id": "...", "op": "eq"|"in"|"ne", "values": [...]}]；禁止物理列。
+    dimension_filters: tuple[dict[str, Any], ...] = ()
     in_values: tuple[str, ...] = ()
     top_n: int | None = None
     # 已解析的实体字面量（如 SK-0001），供规划器做成等值过滤。
@@ -65,6 +67,7 @@ class SemanticRequest:
             dimension_ids=_optional_strings(raw.get("dimension_ids")),
             time_bucket_grain=str(grain) if grain else None,
             comparisons=_comparison_tuple(raw.get("comparisons")),
+            dimension_filters=_dimension_filter_tuple(raw.get("dimension_filters")),
             in_values=_optional_strings(raw.get("in_values")),
             top_n=top_n,
             entity_values=_optional_strings(raw.get("entity_values")),
@@ -88,6 +91,7 @@ class SemanticRequest:
             dimension_ids=pick(newer.dimension_ids, self.dimension_ids),
             time_bucket_grain=pick(newer.time_bucket_grain, self.time_bucket_grain),
             comparisons=pick(newer.comparisons, self.comparisons),
+            dimension_filters=pick(newer.dimension_filters, self.dimension_filters),
             in_values=pick(newer.in_values, self.in_values),
             top_n=pick(newer.top_n, self.top_n),
             entity_values=pick(newer.entity_values, self.entity_values),
@@ -107,6 +111,10 @@ class SemanticRequest:
             "dimension_ids": list(self.dimension_ids),
             "time_bucket_grain": self.time_bucket_grain,
             "comparisons": [dict(item) for item in self.comparisons],
+            "dimension_filters": [
+                {"dimension_id": item["dimension_id"], "op": item["op"], "values": list(item["values"])}
+                for item in self.dimension_filters
+            ],
             "in_values": list(self.in_values),
             "top_n": self.top_n,
             "entity_values": list(self.entity_values),
@@ -187,4 +195,37 @@ def _comparison_tuple(value: Any) -> tuple[dict[str, Any], ...]:
         if not op:
             continue
         items.append({"op": op, "value": item.get("value")})
+    return tuple(items)
+
+
+def _dimension_filter_tuple(value: Any) -> tuple[dict[str, Any], ...]:
+    """结构化维度过滤校验：仅允许认证 dimension_id + op(eq/in/ne) + values，严禁物理列键。"""
+    if not value:
+        return ()
+    if isinstance(value, dict):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError("dimension_filters must be an array of objects")
+    items: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("dimension_filters entries must be objects")
+        extra = _FORBIDDEN.intersection(item)
+        if extra:
+            raise ValueError(f"semantic request cannot include {sorted(extra)}")
+        did = str(item.get("dimension_id") or "").strip()
+        if not did:
+            raise ValueError("dimension_filters entry requires dimension_id")
+        raw_vals = item.get("values")
+        if raw_vals is None and item.get("value") not in (None, ""):
+            raw_vals = [item.get("value")]
+        vals = list(_optional_strings(raw_vals))
+        if not vals:
+            raise ValueError(f"dimension_filters entry for {did!r} requires non-empty values")
+        op = str(item.get("op") or ("eq" if len(vals) == 1 else "in")).strip().casefold()
+        if op not in {"eq", "in", "ne"}:
+            raise ValueError(f"unsupported dimension_filters op {op!r}")
+        if op == "eq" and len(vals) > 1:
+            op = "in"
+        items.append({"dimension_id": did, "op": op, "values": vals})
     return tuple(items)

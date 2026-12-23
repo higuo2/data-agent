@@ -365,7 +365,6 @@ class DataAgent:
             return None
         if _all_reasons(reason, "system_mismatch"):
             self._record_mismatch(reason)
-            self._clear_request_fields("system_id")
             return None
         kept_plan, kept_many, kept_pair, kept_request = retained_plan or (None, [], "", None)
         if (kept_plan is not None or kept_many) and any(
@@ -396,17 +395,6 @@ class DataAgent:
             if self._session.pending_clarification:
                 return self._finish(question, "clarify", "clarification required")
         return None
-
-    def _clear_request_fields(self, *fields: str) -> None:
-        """清掉会话里已存请求的指定字段。overlay 语义下模型省略字段会保留旧值，
-        错选的 system_id / 被维域拒绝的取值必须由 Agent 显式清掉，重交才有意义。"""
-        stored = self._session.semantic_request
-        if not stored:
-            return
-        raw = dict(stored)
-        for field in fields:
-            raw[field] = [] if field.endswith("values") else None
-        self._session.semantic_request = raw
 
     def _record_mismatch(self, reason: str) -> None:
         """记下本轮被 system_mismatch 拒绝的 (指标, 系统)。paired 形态的原因串自带
@@ -442,10 +430,9 @@ class DataAgent:
         if str(pending.get("kind") or "") != "unknown_value":
             return False
         stored = self._session.semantic_request
-        if not stored or not (stored.get("in_values") or stored.get("entity_values")):
+        if not stored or not (stored.get("in_values") or stored.get("dimension_filters") or stored.get("entity_values")):
             return False
-        self._clear_request_fields("in_values", "entity_values")
-        # 这次澄清是给模型看的，不挂起；否则模型重交会被当成用户在回答澄清。
+        # 这次澄清是给模型看的，不挂起；下一次重交不 overlay，直接提交干净的新 SemanticRequest。
         self._session.pending_clarification = None
         self._turn.unknown_value_retried = True
         return True
@@ -456,7 +443,8 @@ class DataAgent:
         if incoming.system_id and incoming.system_id not in {str(item.get("system_id")) for item in self.catalog.systems}:
             return self._finish(incoming.question, "refused", "unknown_system")
         stored = self._session.semantic_request
-        if stored:
+        # 仅在澄清恢复轮次（pending_clarification 挂起）保留上轮槽位 overlay；普通重试直接用模型新提交的完整请求，避免脏字段残留。
+        if stored and self._session.pending_clarification:
             incoming = SemanticRequest.from_json(stored).overlay(incoming)
         pair = (str(incoming.metric_id or ""), str(incoming.system_id or ""))
         if pair[1] and pair in self._turn.mismatch_rejected:
@@ -728,6 +716,13 @@ class DataAgent:
             "validation": validation,
             "plan": result.plan.to_json() if result.plan else None,
         }
+        if result.decision == "clarify" and self._session.pending_clarification:
+            pending = self._session.pending_clarification
+            if pending.get("kind") == "unknown_value":
+                payload["feedback"] = {
+                    k: pending[k] for k in ("kind", "dimension", "value", "options", "suggested_dimensions", "hint")
+                    if k in pending
+                }
         if result.decision == "refused":
             payload["feedback"] = build_actionable_feedback(
                 result.reason,

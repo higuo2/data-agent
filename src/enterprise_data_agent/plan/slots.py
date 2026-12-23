@@ -614,39 +614,151 @@ def dimension_evidence_score(
     )
 
 
+def _dim_label_map(dim: dict[str, Any], config: dict[str, Any]) -> dict[str, str]:
+    vmap = dim.get("value_labels")
+    if not isinstance(vmap, dict):
+        return {}
+    out: dict[str, str] = {}
+    for code, labels in vmap.items():
+        raw_code = str(code or "").strip()
+        if not raw_code or not isinstance(labels, list):
+            continue
+        for lbl in labels:
+            key = fold_text(str(lbl or "").strip(), config).casefold()
+            if key:
+                out[key] = raw_code
+    return out
+
+
 def normalize_dimension_values(
     proposal: SemanticRequest,
     dimensions_by_id: dict[str, dict[str, Any]],
     config: dict[str, Any],
 ) -> SemanticRequest:
-    """利用维度声明的 value_labels 将中文/口语过滤值归一为数据库真实枚举代码（如「已录用」→「HIRED」）。"""
+    """利用维度声明的 value_labels 将中文/口语过滤值归一为数据库真实枚举代码（支持 dimension_filters 与旧 in_values）。"""
     from dataclasses import replace
 
-    dims = [dimensions_by_id[d] for d in proposal.dimension_ids if d in dimensions_by_id]
-    if not dims:
-        return proposal
-    label_to_code: dict[str, str] = {}
-    for dim in dims:
-        vmap = dim.get("value_labels")
-        if not isinstance(vmap, dict):
+    updated = proposal
+    if updated.dimension_filters:
+        new_filters: list[dict[str, Any]] = []
+        changed = False
+        for flt in updated.dimension_filters:
+            dim = dimensions_by_id.get(str(flt.get("dimension_id") or ""))
+            lmap = _dim_label_map(dim, config) if dim else {}
+            vals = list(flt.get("values") or [])
+            mapped = list(dict.fromkeys(
+                lmap.get(fold_text(str(v).strip(), config).casefold(), str(v))
+                for v in vals
+            )) if lmap else vals
+            if mapped != vals:
+                changed = True
+            new_filters.append({"dimension_id": flt["dimension_id"], "op": flt["op"], "values": mapped})
+        if changed:
+            updated = replace(updated, dimension_filters=tuple(new_filters))
+    dims = [dimensions_by_id[d] for d in updated.dimension_ids if d in dimensions_by_id]
+    if dims and updated.in_values:
+        label_to_code: dict[str, str] = {}
+        for dim in dims:
+            label_to_code.update(_dim_label_map(dim, config))
+        if label_to_code:
+            mapped = tuple(dict.fromkeys(
+                label_to_code.get(fold_text(str(v).strip(), config).casefold(), str(v))
+                for v in updated.in_values
+            ))
+            if mapped != updated.in_values:
+                updated = replace(updated, in_values=mapped)
+    return updated
+
+
+def find_sibling_dimensions_for_values(
+    dim: dict[str, Any],
+    missing_values: list[str],
+    dimensions_by_id: dict[str, dict[str, Any]],
+    value_lookup: Any,
+    limit: int,
+    config: dict[str, Any],
+) -> list[str]:
+    """当过滤值不在指定维度中时，反查同表其他已认证维度是否含这些值，给出精确的改维建议。"""
+    if not missing_values or value_lookup is None:
+        return []
+    dim_id = str(dim.get("id") or "")
+    table_ref = str(dim.get("field") or "").rpartition(".")[0]
+    if not table_ref:
+        return []
+    raw = tuple(str(v) for v in missing_values if str(v).strip())
+    folded = tuple(fold_text(v, config) for v in raw)
+    suggestions: list[str] = []
+    for cand_id, cand in dimensions_by_id.items():
+        if cand_id == dim_id or _is_candidate(cand):
             continue
-        for code, labels in vmap.items():
-            raw_code = str(code or "").strip()
-            if not raw_code or not isinstance(labels, list):
-                continue
-            for lbl in labels:
-                key = fold_text(str(lbl or "").strip(), config).casefold()
-                if key:
-                    label_to_code[key] = raw_code
-    if not label_to_code:
-        return proposal
-    if proposal.in_values:
-        mapped = tuple(dict.fromkeys(
-            label_to_code.get(fold_text(str(v).strip(), config).casefold(), str(v))
-            for v in proposal.in_values
-        ))
-        return replace(proposal, in_values=mapped) if mapped != proposal.in_values else proposal
-    return proposal
+        cfield = str(cand.get("field") or "")
+        if cfield.rpartition(".")[0] != table_ref:
+            continue
+        hit = value_lookup(cfield, raw, limit)
+        if hit is not None and not hit[0]:
+            suggestions.append(cand_id)
+            continue
+        if folded != raw:
+            hit2 = value_lookup(cfield, folded, limit)
+            if hit2 is not None and not hit2[0]:
+                suggestions.append(cand_id)
+    return suggestions
+
+
+def build_dimension_filter_clause(
+    dim: dict[str, Any],
+    df: dict[str, Any],
+    *,
+    value_lookup: Any = None,
+    limit: int = 10,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """将结构化 dimension_filters 条目编译为标准 QueryPlan filter dict（支持繁简回退）。"""
+    raw_vals = list(df.get("values") or [])
+    if value_lookup is not None and config is not None:
+        _, vals = bind_in_values_dimension([dim], tuple(raw_vals), value_lookup, limit, config)
+    else:
+        vals = raw_vals
+    op = str(df.get("op") or ("eq" if len(vals) == 1 else "in")).casefold()
+    return {"field_id": str(dim.get("field") or ""), "op": op, "value": vals[0] if op in {"eq", "ne"} and len(vals) == 1 else vals}
+
+
+def check_unknown_value_filters(
+    checks: list[tuple[dict[str, Any], tuple[str, ...]]],
+    dimensions_by_id: dict[str, dict[str, Any]],
+    value_lookup: Any,
+    limit: int,
+    config: dict[str, Any],
+    template: str,
+) -> dict[str, Any] | None:
+    """校验维度过滤值域；未命中时反查同表兄弟维并给出精确改维建议。"""
+    for dim, check_values in checks:
+        if not check_values:
+            continue
+        found = value_lookup(str(dim.get("field") or ""), check_values, limit)
+        if found is None:
+            continue
+        missing, sample = found
+        if missing:
+            folded = tuple(fold_text(v, config) for v in check_values)
+            if folded != check_values:
+                f2 = value_lookup(str(dim.get("field") or ""), folded, limit)
+                if f2 is not None and not f2[0]:
+                    missing = []
+        if not missing:
+            continue
+        alias = next((str(item) for item in dim.get("aliases") or [] if item), str(dim.get("id") or ""))
+        value = "、".join(missing)
+        siblings = find_sibling_dimensions_for_values(dim, missing, dimensions_by_id, value_lookup, limit, config)
+        out: dict[str, Any] = {
+            "kind": "unknown_value", "dimension": str(dim.get("id") or ""),
+            "value": value, "options": sample, "question": template.format(value=value, dimension=alias),
+        }
+        if siblings:
+            out["suggested_dimensions"] = siblings
+            out["hint"] = f"Value(s) {missing} not in {dim.get('id')}; found in sibling dimension(s) {siblings}. Switch dimension_id in dimension_filters."
+        return out
+    return None
 
 
 def bind_in_values_dimension(

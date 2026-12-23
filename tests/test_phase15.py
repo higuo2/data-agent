@@ -2194,3 +2194,96 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
     assert wrong_dim_val.decision == "execute"
     assert wrong_dim_val.execution["row_count"] == 4
     assert wrong_dim_val.execution["params"] == ["APPLIED", "SCREENING", "INTERVIEWING"]
+
+
+def test_cut1_structured_dimension_filters_sibling_feedback_and_clean_retry(catalog, config):
+    from enterprise_data_agent.plan.semantic import SemanticRequest
+
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    # 1) 多维 AND 结构化过滤（row_sample + 中文 value_labels 归一）：同时过滤渠道「内推」与状态「面试中」-> 陈静
+    multi_flt = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "内推来且面试中的候选人是谁？",
+            "dimension_filters": [
+                {"dimension_id": "rms_candidates_source", "op": "eq", "values": ["内推"]},
+                {"dimension_id": "rms_candidates_status", "op": "eq", "values": ["面试中"]},
+            ],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("内推来且面试中的候选人是谁？")
+    assert multi_flt.decision == "execute"
+    assert multi_flt.plan["query_mode"] == "row_sample"
+    assert multi_flt.execution["params"] == ["内推", "INTERVIEWING"]
+    assert multi_flt.execution["row_count"] == 1
+    assert "陈静" in multi_flt.execution["rows"][0]
+
+    # 2) 结构化过滤 + 投影去重（distinct_values 带 WHERE）：内推来的人应聘什么职位 -> 只出「前端工程师」
+    proj_flt = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "內推來的人是應聘什麼職位的？",
+            "dimension_ids": ["rms_candidates_position"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_source", "op": "eq", "values": ["內推"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("內推來的人是應聘什麼職位的？")
+    assert proj_flt.decision == "execute"
+    assert proj_flt.plan["query_mode"] == "distinct_values"
+    assert proj_flt.execution["params"] == ["内推"]
+    assert proj_flt.execution["rows"] == [("前端工程师",)]
+
+    # 3) 聚合指标 + 结构化 dimension_filters：只做 WHERE 过滤，不强制把过滤维塞进 GROUP BY
+    agg_flt = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "已投递和面试中的候选人总共有多少？",
+            "metric_id": "rms_candidates_count",
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "in", "values": ["已投递", "面试中"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("已投递和面试中的候选人总共有多少？")
+    assert agg_flt.decision == "execute"
+    assert agg_flt.execution["columns"] == ["metric_0"]
+    assert agg_flt.execution["rows"] == [(3,)]
+
+    # 4) 跨维「Did you mean?」反馈 + 无脏 overlay 干净重试：把状态值错填进 position -> 提示兄弟维 rms_candidates_status -> 下一跳干净替换成功
+    sibling = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "哪几个岗位现在有人在应聘？",
+            "dimension_ids": ["rms_candidates_position"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_position", "op": "in", "values": ["APPLIED", "INTERVIEWING"]}],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "哪几个岗位现在有人在应聘？",
+            "dimension_ids": ["rms_candidates_position"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "in", "values": ["APPLIED", "INTERVIEWING"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("哪几个岗位现在有人在应聘？")
+    assert sibling.decision == "execute"
+    first_obs = sibling.steps[0]["observation"]
+    assert first_obs["feedback"]["suggested_dimensions"] == ["rms_candidates_status"]
+    assert "rms_candidates_status" in first_obs["feedback"]["hint"]
+    assert sibling.execution["row_count"] == 2  # 前端工程师 + 后端工程师
+
+    # 5) 普通拒绝重试不再 overlay 旧脏字段：step 1 误传不可达维 buyer_city，step 2 省略 dimension_ids 干净重交即执行
+    clean_retry = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "订单金额是多少？",
+            "metric_id": "booked_order_amount",
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "订单金额是多少？",
+            "metric_id": "booked_order_amount",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("订单金额是多少？")
+    assert clean_retry.decision == "execute"
+    assert clean_retry.execution["ok"] is True
+
+    # 6) 安全护栏：dimension_filters 内含物理键 field_id 必须拒绝
+    with pytest.raises(ValueError, match="field_id"):
+        SemanticRequest.from_json({
+            "question": "q",
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "field_id": "rms.candidates.status", "values": ["HIRED"]}],
+        })

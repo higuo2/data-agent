@@ -12,7 +12,7 @@ from ..retrieve.ambiguity import term_in_question
 from .plan_gen import PlanGenerator
 from .plan_types import QueryPlan, composition_sides, parse_declared_filter
 from .semantic import SemanticRequest
-from .slots import matched_time_phrases, normalize_bucket_grain
+from .slots import _is_candidate, build_dimension_filter_clause, matched_time_phrases, normalize_bucket_grain
 
 
 class AggregatePlanCompiler:
@@ -155,37 +155,32 @@ class AggregatePlanCompiler:
             return [], [], None, None, dim_reason
         for field_ref in [currency_field, *(str(item.get("field_id") or "") for item in filters)]:
             table_ref = field_ref.rpartition(".")[0] if field_ref else ""
-            if table_ref and table_ref != fact.ref:
-                extra_reason = self._append_path(joins, fact.ref, table_ref, {})
-                if extra_reason:
-                    return [], [], None, None, extra_reason
+            if table_ref and table_ref != fact.ref and (extra_reason := self._append_path(joins, fact.ref, table_ref, {})):
+                return [], [], None, None, extra_reason
         extra_tables = {str(j.get("dimension_model_id") or "") for j in joins}
         extra_tables.update(str(j.get("from_model_id") or "") for j in joins if j.get("from_model_id"))
-        entity_filters, entity_joins, entity_reason, canonical_filter = self._entity_filters(
-            inspected, fact.ref, extra_tables, dimensions,
-        )
-        if entity_reason:
+        entity_filters, entity_joins, entity_reason, canonical_filter = self._entity_filters(inspected, fact.ref, extra_tables, dimensions)
+        if entity_reason or (entity_reason := self._merge_joins(joins, entity_joins)):
             return [], [], None, None, entity_reason
-        path_reason = self._merge_joins(joins, entity_joins)
-        if path_reason:
-            return [], [], None, None, path_reason
         filters.extend(entity_filters)
         filters.extend({"field_id": f"{fact.ref}.{measure}", "op": item["op"], "value": item["value"]} for item in slots.comparisons)
+        for df in slots.dimension_filters:
+            fdim = self.dimensions_by_id.get(str(df.get("dimension_id") or ""))
+            if fdim is None or _is_candidate(fdim):
+                return [], [], None, None, ("unknown_field" if fdim is None else "dimension_not_reachable")
+            ftable = str(fdim.get("field") or "").rpartition(".")[0]
+            if ftable and ftable != fact.ref and (fpath_reason := self._append_path(joins, fact.ref, ftable, fdim)):
+                return [], [], None, None, fpath_reason
+            filters.append(build_dimension_filter_clause(fdim, df))
         if slots.in_values:
             snap_val = str(snapshot.get("value") or "") if snapshot else ""
             snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
-            if snap_val and snap_pat and not dimensions and all(
-                re.findall(snap_pat, str(v)) == [snap_val] for v in slots.in_values
-            ):
+            if snap_val and snap_pat and not dimensions and all(re.findall(snap_pat, str(v)) == [snap_val] for v in slots.in_values):
                 return dimensions, joins, dim_grain, canonical_filter, None
             if not dimensions:
                 return [], [], None, None, "unresolved_ambiguity"
             values = list(slots.in_values)
-            filters.append({
-                "field_id": dimensions[0]["field_id"],
-                "op": "eq" if len(values) == 1 else "in",
-                "value": values[0] if len(values) == 1 else values,
-            })
+            filters.append({"field_id": dimensions[0]["field_id"], "op": "eq" if len(values) == 1 else "in", "value": values[0] if len(values) == 1 else values})
         return dimensions, joins, dim_grain, canonical_filter, None
 
     def _resolve_time_and_currency(
