@@ -27,6 +27,8 @@
       "embeddings_path": "/embeddings",
       "timeout_seconds": 15,
       "cache_path": "out/embeddings_cache.json",
+      "batch_size": 32,
+      "max_chars": 1500,
       "weight": 0.55,
       "min_cosine": 0.35
     }

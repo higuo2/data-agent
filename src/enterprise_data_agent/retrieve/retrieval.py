@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -18,6 +19,16 @@ _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
 
 def tokens(text: str) -> set[str]:
     return {x.casefold() for x in _TOKEN.findall(text or "") if len(x) > 1}
+
+
+def _ascii_stem_tokens(text: str) -> set[str]:
+    """轻量英文复数归一化（仅对纯 ASCII 词去尾 s，保留原词），解决 account/accounts 等词形对齐。"""
+    raw = tokens(text)
+    out = set(raw)
+    for tok in raw:
+        if tok.isascii() and len(tok) > 3 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+            out.add(tok[:-1])
+    return out
 
 
 def _char_ngrams(text: str, sizes: tuple[int, ...]) -> set[str]:
@@ -51,12 +62,18 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
     weight = float(raw.get("weight", 0.55))
     min_cos = float(raw.get("min_cosine", 0.35))
     timeout = float(raw.get("timeout_seconds", 15))
+    batch_size = int(raw.get("batch_size", 32))
+    max_chars = int(raw.get("max_chars", 1500))
     if not 0.0 <= weight <= 2.0:
         raise ValueError("retrieval.embedding.weight must be between 0.0 and 2.0")
     if not -1.0 <= min_cos <= 1.0:
         raise ValueError("retrieval.embedding.min_cosine must be between -1.0 and 1.0")
     if not 1.0 <= timeout <= 120.0:
         raise ValueError("retrieval.embedding.timeout_seconds must be between 1 and 120")
+    if not 1 <= batch_size <= 256:
+        raise ValueError("retrieval.embedding.batch_size must be between 1 and 256")
+    if not 100 <= max_chars <= 8000:
+        raise ValueError("retrieval.embedding.max_chars must be between 100 and 8000")
     enabled = bool(raw.get("enabled", False))
     env_flag = os.environ.get(str(raw.get("enabled_env") or ""), "").strip().casefold()
     if env_flag in {"1", "true", "yes", "on"}:
@@ -73,6 +90,8 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "cache_path": str(raw.get("cache_path") or ""),
         "weight": weight,
         "min_cosine": min_cos,
+        "batch_size": batch_size,
+        "max_chars": max_chars,
     }
 
 
@@ -84,11 +103,33 @@ def _http_embedder(ecfg: dict[str, Any]) -> Callable[[list[str]], list[list[floa
 
     def _call(texts: list[str]) -> list[list[float]]:
         body = json.dumps({"model": ecfg["model"], "input": texts}).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=ecfg["timeout_seconds"]) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        items = sorted(payload.get("data") or [], key=lambda x: int(x.get("index", 0)))
-        return [[float(v) for v in (item.get("embedding") or [])] for item in items]
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=ecfg["timeout_seconds"]) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                items = sorted(payload.get("data") or [], key=lambda x: int(x.get("index", 0)))
+                return [[float(v) for v in (item.get("embedding") or [])] for item in items]
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code in {429, 500, 502, 503, 504} and attempt < 2:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    try:
+                        delay = float(retry_after) if retry_after else (1.5 * (2 ** attempt))
+                    except ValueError:
+                        delay = 1.5 * (2 ** attempt)
+                    time.sleep(min(delay, 10.0))
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.0 * (2 ** attempt))
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
 
     return _call
 
@@ -102,10 +143,14 @@ class _EmbeddingIndex:
         *,
         model_key: str = "",
         cache_path: str = "",
+        batch_size: int = 32,
+        max_chars: int = 1500,
     ):
         self._embedder = embedder
         self._model_key = model_key or "custom"
         self._cache_path = Path(cache_path) if cache_path else None
+        self._batch_size = max(1, int(batch_size))
+        self._max_chars = max(100, int(max_chars))
         self._vectors: dict[str, list[float]] = {}
         self._doc_vectors: dict[str, list[float]] = {}
         self._loaded = False
@@ -113,8 +158,13 @@ class _EmbeddingIndex:
     def active(self) -> bool:
         return self._embedder is not None
 
+    def _clip(self, text: str) -> str:
+        raw = (text or "").strip()
+        return raw[:self._max_chars] if len(raw) > self._max_chars else raw
+
     def _key(self, text: str) -> str:
-        return hashlib.sha256(f"{self._model_key}\0{text}".encode("utf-8")).hexdigest()[:24]
+        clipped = self._clip(text)
+        return hashlib.sha256(f"{self._model_key}\0{clipped}".encode("utf-8")).hexdigest()[:24]
 
     def _load_cache(self) -> None:
         if self._loaded:
@@ -141,25 +191,33 @@ class _EmbeddingIndex:
         if not self._embedder or not docs:
             return
         self._load_cache()
-        missing_keys: list[str] = []
-        missing_texts: list[str] = []
+        missing_pairs: dict[str, str] = {}
         for doc_id, text in docs.items():
             if doc_id in self._doc_vectors:
                 continue
-            ckey = self._key(text)
+            clipped = self._clip(text)
+            ckey = self._key(clipped)
             if ckey in self._vectors:
                 self._doc_vectors[doc_id] = self._vectors[ckey]
-            else:
-                missing_keys.append(ckey)
-                missing_texts.append(text)
-        if missing_texts:
-            try:
-                vecs = self._embedder(missing_texts)
-                for ckey, vec in zip(missing_keys, vecs):
-                    self._vectors[ckey] = vec
+            elif ckey not in missing_pairs:
+                missing_pairs[ckey] = clipped
+        if missing_pairs:
+            keys_list = list(missing_pairs.keys())
+            texts_list = [missing_pairs[k] for k in keys_list]
+            updated = False
+            for start in range(0, len(texts_list), self._batch_size):
+                b_keys = keys_list[start:start + self._batch_size]
+                b_texts = texts_list[start:start + self._batch_size]
+                try:
+                    vecs = self._embedder(b_texts)
+                    for ckey, vec in zip(b_keys, vecs):
+                        if vec:
+                            self._vectors[ckey] = vec
+                            updated = True
+                except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
+                    break
+            if updated:
                 self._save_cache()
-            except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
-                return
         for doc_id, text in docs.items():
             if doc_id not in self._doc_vectors:
                 vec = self._vectors.get(self._key(text))
@@ -170,25 +228,42 @@ class _EmbeddingIndex:
         if not self._embedder or not query or not docs:
             return {}
         self.ensure_documents(docs)
-        qkey = self._key(query)
+        qclip = self._clip(query)
+        qkey = self._key(qclip)
         qvec = self._vectors.get(qkey)
         if qvec is None:
             try:
-                got = self._embedder([query])
+                got = self._embedder([qclip])
                 if not got or not got[0]:
                     return {}
                 qvec = got[0]
                 self._vectors[qkey] = qvec
+                self._save_cache()
             except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
                 return {}
-        out: dict[str, float] = {}
+        raw_cos: dict[str, float] = {}
         for doc_id in docs:
             dvec = self._doc_vectors.get(doc_id)
             if not dvec:
-                continue
-            cos = _cosine(qvec, dvec)
+                # 原子覆盖守卫：若因限流/网络异常导致候选池仅有部分文档拿到向量，宁可整体回退纯词法，
+                # 绝不用残缺向量污染排序（防止已缓存干扰系统拿到加分而未缓存真实系统吃亏）。
+                return {}
+            raw_cos[doc_id] = _cosine(qvec, dvec)
+        if not raw_cos:
+            return {}
+        hi = max(raw_cos.values())
+        if hi < min_cosine:
+            return {}
+        # 连续相对分融合（Relative Score Fusion）：消除稠密向量的各向异性抬底与 min_cosine 悬崖跳变。
+        # 当候选池区分度足够大时映射到 [0, 1]；当所有候选均低相关（span 极小）时由 0.10 最小分母压制噪声。
+        lo = max(min_cosine, min(raw_cos.values()))
+        denom = max(hi - lo, 0.10)
+        out: dict[str, float] = {}
+        for doc_id, cos in raw_cos.items():
             if cos >= min_cosine:
-                out[doc_id] = cos
+                rel = max(0.0, (cos - lo) / denom)
+                if rel > 0.0:
+                    out[doc_id] = min(1.0, rel)
         return out
 
 
@@ -210,6 +285,8 @@ class SemanticRetriever:
             active_embedder,
             model_key=str(self._emb_cfg.get("model") or ("injected" if embedder else "")),
             cache_path="" if embedder is not None else str(self._emb_cfg.get("cache_path") or ""),
+            batch_size=int(self._emb_cfg.get("batch_size", 32)),
+            max_chars=int(self._emb_cfg.get("max_chars", 1500)),
         )
         self._tables_by_system: dict[str, list[Table]] = {}
         for table in catalog.tables:
@@ -278,7 +355,7 @@ class SemanticRetriever:
 
     def rank_systems(self, question: str, limit: int = 3) -> list[dict[str, float | str]]:
         question = self._fold(question)
-        qtokens = tokens(question)
+        qtokens = _ascii_stem_tokens(question)
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)
@@ -307,7 +384,7 @@ class SemanticRetriever:
         for system in self.catalog.systems:
             sid = str(system.get("system_id") or "")
             text = sys_docs[sid]
-            ttokens = tokens(text)
+            ttokens = _ascii_stem_tokens(text)
             token_overlap = len(qtokens & ttokens) / max(1, len(qtokens))
             gram_overlap = len(qgrams & _char_ngrams(text, ngram_sizes)) / max(1, len(qgrams))
             score = token_w * token_overlap + gram_w * gram_overlap
@@ -333,7 +410,7 @@ class SemanticRetriever:
         system_ids: set[str] | None = None,
     ) -> list[Candidate]:
         question = self._fold(question)
-        qtokens = tokens(question)
+        qtokens = _ascii_stem_tokens(question)
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)
@@ -354,7 +431,7 @@ class SemanticRetriever:
         for table in scoped_tables:
             evidence: list[str] = []
             text = table_docs[table.ref]
-            ttokens = tokens(text)
+            ttokens = _ascii_stem_tokens(text)
             token_overlap = len(qtokens & ttokens) / max(1, len(qtokens))
             tgrams = _char_ngrams(text, ngram_sizes)
             gram_overlap = len(qgrams & tgrams) / max(1, len(qgrams))
@@ -383,7 +460,7 @@ class SemanticRetriever:
                 if alias_hit:
                     score += self._weight("metric_alias_boost"); evidence.append(f"metric alias: {alias_hit}")
                 metric_text = " ".join(aliases + [str(metric.get("id") or "")])
-                if qtokens & tokens(metric_text):
+                if qtokens & _ascii_stem_tokens(metric_text):
                     score += self._weight("metric_semantic_boost"); evidence.append("metric semantic match")
             extra_weight = table_alias_weights.get(table.ref, 0.0)
             if extra_weight > 0.0:
@@ -484,7 +561,7 @@ class SemanticRetriever:
 
     def _metric_system_hits(self, question: str) -> set[str]:
         q = (question or "").casefold()
-        qtokens = tokens(question)
+        qtokens = _ascii_stem_tokens(question)
         hits: set[str] = set()
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)
@@ -492,7 +569,7 @@ class SemanticRetriever:
             aliases = [str(a) for a in metric.get("aliases", [])]
             alias_hit = self._alias_hit(q, qgrams, ngram_sizes, aliases)
             metric_text = " ".join(aliases + [str(metric.get("id") or "")])
-            if not alias_hit and not (qtokens & tokens(metric_text)):
+            if not alias_hit and not (qtokens & _ascii_stem_tokens(metric_text)):
                 continue
             hits.update({model.split(".", 1)[0] for model in self._models_for_metric(metric) if "." in model})
         return hits
@@ -506,12 +583,19 @@ class SemanticRetriever:
 
     def _alias_hit(self, question: str, qgrams: set[str], ngram_sizes: tuple[int, ...], aliases: list[str]) -> str | None:
         threshold = self._weight("min_metric_ngram_overlap", 0.5)
+        q_stems = _ascii_stem_tokens(question)
         for alias in aliases:
             if not alias:
                 continue
             folded = alias.casefold()
             if term_in_question(question, folded):
                 return alias
+            # 字符 n-gram 回退仅适用于未分词的 CJK 别名；英文/ASCII 别名按整词/轻量复数对齐，避免 2-gram 误撞（如 created_at 撞 greater）。
+            if not any("\u4e00" <= ch <= "\u9fff" for ch in folded):
+                words = [w for w in re.split(r"[^a-z0-9]+", folded) if len(w) >= 2]
+                if words and all((w in q_stems or (len(w) > 3 and w.endswith("s") and w[:-1] in q_stems)) for w in words):
+                    return alias
+                continue
             grams = _char_ngrams(alias, ngram_sizes)
             if grams and len(qgrams & grams) / len(grams) >= threshold:
                 return alias

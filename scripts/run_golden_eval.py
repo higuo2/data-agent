@@ -63,13 +63,15 @@ def evaluate_golden_cases(
     by_domain: dict[str, dict[str, int]] = {}
     total_n = len(cases)
 
+    shared_agent = DataAgent(catalog, config, connector_for=connector_for) if (retrieval_only and model_factory is None) else None
+
     for idx, case in enumerate(cases, start=1):
         case_id = str(case.get("id") or f"G{idx:03d}")
         domain = str(case.get("domain") or case.get("expected_system_id") or "general")
         question = str(case["question"])
         case_retrieval_only = retrieval_only or str(case.get("eval_mode") or "") == "retrieval_only"
         model = model_factory(case) if model_factory is not None else None
-        agent = DataAgent(catalog, config, model=model, connector_for=connector_for)
+        agent = shared_agent if (shared_agent is not None and case_retrieval_only) else DataAgent(catalog, config, model=model, connector_for=connector_for)
 
         if progress:
             print(f"[{idx:02d}/{total_n:02d}] {case_id} ({domain}) {question}", flush=True)
@@ -196,13 +198,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", type=Path, default=ROOT / "testdata" / "golden_eval.json")
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "default.json")
     parser.add_argument("--mode", choices=("retrieval", "fixed", "live"), default="retrieval")
+    parser.add_argument("--embedding", action="store_true", help="Enable optional Hybrid Search embeddings (reads .env; off by default)")
     parser.add_argument("--sleep-seconds", type=float, default=0.8, help="Pacing delay between live LLM calls")
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
 
-    if args.mode == "live":
+    if args.mode == "live" or args.embedding:
         _load_dotenv(ROOT / ".env")
     config = copy.deepcopy(json.loads(args.config.read_text(encoding="utf-8")))
+    if args.embedding:
+        config.setdefault("retrieval", {}).setdefault("embedding", {})["enabled"] = True
+        os.environ["DATA_AGENT_EMBEDDING_ENABLED"] = "true"
     if args.mode == "live":
         config.setdefault("model", {})["enabled"] = True
     else:
