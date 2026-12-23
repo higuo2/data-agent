@@ -44,10 +44,12 @@ class Preflight:
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
+        allow_unclassified: bool = False,
     ) -> dict[str, Any]:
         route = self.router.classify(question)
         result: dict[str, Any] = {"question": question, "route": route.__dict__, "decision": route.intent}
-        if route.intent not in {"data_query", "data_exploration"}:
+        allowed_intents = {"data_query", "data_exploration", "needs_classification"} if allow_unclassified else {"data_query", "data_exploration"}
+        if route.intent not in allowed_intents:
             result["candidates"] = {"systems": [], "tables": []}
             result["entity_matches"] = []
             result["clarification"] = None

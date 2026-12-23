@@ -14,6 +14,8 @@ spec:
   - 求职简历数量
   - 应聘简历数量
   - 简历数目
+  - 投递简历数
+  - 简历份数
   model: rms.resumes
   measure: candidate_id
   aggregation: count_distinct

@@ -32,6 +32,8 @@ def load_config(path: Path) -> dict:
 
 
 def _brief_execution(item: dict) -> dict:
+    if "values" in item and "rows" not in item:
+        return {"ok": item.get("ok"), "dimension_id": item.get("dimension_id"), "values": item.get("values")}
     out: dict = {
         "ok": item.get("ok"),
         "row_count": item.get("row_count"),
@@ -83,13 +85,17 @@ def format_brief(result) -> dict:
             if step.get("tool") == "submit_semantic_query" and isinstance(obs, dict) and obs.get("feedback"):
                 brief["suggestion"] = obs["feedback"]
                 break
-    executions = payload.get("executions") or []
-    if len(executions) > 1:
-        brief["executions"] = [
-            _brief_execution(item.get("execution") if isinstance(item.get("execution"), dict) else item)
-            for item in executions
-            if isinstance(item, dict)
-        ]
+    raw_execs = [
+        item.get("execution") if isinstance(item.get("execution"), dict) else item
+        for item in (payload.get("executions") or [])
+        if isinstance(item, dict)
+    ]
+    sql_execs = [ex for ex in raw_execs if "rows" in ex or "parts" in ex]
+    shown = sql_execs or raw_execs
+    if len(shown) > 1:
+        brief["executions"] = [_brief_execution(ex) for ex in shown]
+    elif len(shown) == 1:
+        brief["execution"] = _brief_execution(shown[0])
     elif isinstance(payload.get("execution"), dict):
         brief["execution"] = _brief_execution(payload["execution"])
     return brief

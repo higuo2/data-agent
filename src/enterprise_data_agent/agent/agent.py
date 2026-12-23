@@ -387,7 +387,10 @@ class DataAgent:
             return self._finish(question, "refused", "catalog_only")
         if choice.name == "execute_plan":
             route = self.router.classify(self._session.original_question or question)
-            if route.intent not in self.acfg["data_intents"]:
+            compiled_ok = route.intent == "needs_classification" and (
+                self._turn.compiled is not None or bool(self._turn.compiled_many)
+            )
+            if route.intent not in self.acfg["data_intents"] and not compiled_ok:
                 return self._finish(question, route.intent, route.reason)
             if self._session.pending_clarification:
                 return self._finish(question, "clarify", "clarification required")

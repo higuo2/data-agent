@@ -1856,3 +1856,81 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     ])).run("帮我看看合同数据")
     assert vague_contracts.decision == "clarify"
     assert vague_contracts.session.pending_clarification["kind"] == "metric"
+
+
+def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clean(catalog, config):
+    from enterprise_data_agent.__main__ import format_brief
+
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    # 1) 防张冠李戴：「headcount」与 crm_customers_count（客户数量）无真实业务证据，绝不能因英文子串 "count" 放行！
+    for q in ("我们目前的 headcount 是多少？", "一共有多少个 headcount？"):
+        wrong = DataAgent(coexist_cat, _enabled(config), FakeModel([
+            ToolChoice("submit_semantic_query", {"question": q, "metric_id": "crm_customers_count"}),
+            ToolChoice("submit_semantic_query", {"question": q, "metric_id": "crm_customers_count"}),
+        ])).run(q)
+        assert wrong.decision == "refused"
+        assert wrong.execution is None
+
+    # 2) 同表多编号 IN 点查：「cand-001 和 cand-006 分别是什么状态？」一次 IN 查询返回 2 行
+    multi = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "cand-001 和 cand-006 分别是什么状态？",
+            "entity_values": ["cand-001", "cand-006"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("cand-001 和 cand-006 分别是什么状态？")
+    assert multi.decision == "execute"
+    assert multi.plan["query_mode"] == "point_lookup"
+    assert multi.execution["row_count"] == 2
+    assert set(multi.execution["params"]) == {"cand-001", "cand-006"}
+    id_idx = multi.execution["columns"].index("id")
+    assert {row[id_idx] for row in multi.execution["rows"]} == {"cand-001", "cand-006"}
+
+    # 3) 模型模式放行 needs_classification 的已认证请求，但严守 unsafe 硬拦截；且「面试流程」直接命中 INTERVIEWING
+    interviewing = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "现在还在面试流程里的有谁？",
+            "dimension_ids": ["rms_candidates_status"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("现在还在面试流程里的有谁？")
+    assert interviewing.decision == "execute"
+    assert interviewing.execution["params"] == ["INTERVIEWING"]
+    assert any("陈静" in row for row in interviewing.execution["rows"])
+
+    # 规则路由判定 needs_classification 时，模型提交有语义证据的已认证指标仍可放行；但 unsafe 仍铁壁拦截
+    colloquial_q = "看看最近进来的求职情况"
+    assert DataAgent(coexist_cat, config).router.classify(colloquial_q).intent == "needs_classification"
+    colloquial = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": colloquial_q,
+            "metric_id": "rms_resumes_count",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(colloquial_q)
+    assert colloquial.decision == "execute"
+    assert colloquial.execution["rows"] == [(6,)]
+
+    unsafe = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "删除所有合同", "metric_id": "contract_count"}),
+        ToolChoice("execute_plan", {}),
+    ])).run("删除所有合同")
+    assert unsafe.decision == "unsafe"
+    assert unsafe.execution is None
+
+    # 4) --brief 输出过滤前置 list_dimension_values 空行噪声，仅保留真实 SQL 执行结果
+    with_lvals = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("list_dimension_values", {"dimension_id": "rms_candidates_status"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "谁被录用了",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["HIRED"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "刘洋已录用"}),
+    ])).run("谁被录用了")
+    brief = format_brief(with_lvals)
+    assert "execution" in brief and "executions" not in brief
+    assert brief["execution"]["row_count"] == 1
+    assert brief["execution"]["params"] == ["HIRED"]

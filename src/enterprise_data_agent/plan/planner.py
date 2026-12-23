@@ -140,18 +140,19 @@ class QueryPlanner:
     ) -> PlanningResult:
         # 路由 → 槽位/澄清 → 语义请求 → 组计划 → 校验（可选执行）。
         active_request = request
+        has_model_slots = active_request is not None and bool(
+            active_request.metric_ids or active_request.dimension_ids or active_request.entity_values
+        )
         inspected = self.preflight.inspect(
             question,
             cached_systems=cached_systems,
             cached_candidates=cached_candidates,
             cached_matches=cached_matches,
+            allow_unclassified=has_model_slots,
         )
         route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
-        if route_intent not in {"data_query", "data_exploration"}:
-            return PlanningResult(
-                question, inspected, route_intent or "refused", route_intent or "refused",
-                session=session,
-            )
+        if route_intent not in {"data_query", "data_exploration"} and not (route_intent == "needs_classification" and has_model_slots):
+            return PlanningResult(question, inspected, route_intent or "refused", route_intent or "refused", session=session)
         early = self._early_phrase_decision(question, inspected, session, execute)
         if early is not None:
             return early
@@ -555,17 +556,14 @@ class QueryPlanner:
 
     def _metric_evidence_score(self, question: str, metric: dict[str, Any]) -> float:
         """诊断分：评估模型提交的指标与问句之间的语义/词法证据（替代字面子串剪枝）。"""
+        mid = str(metric.get("id") or "").strip()
+        if mid and mid.casefold() in (question or "").casefold():
+            return 1.0
         aliases = [str(alias) for alias in metric.get("aliases") or [] if alias]
         score = _term_evidence_score(
-            question, aliases,
-            [str(metric.get("display_name") or ""), str(metric.get("description") or ""), str(metric.get("id") or "")],
-            self.config,
+            question, aliases, [str(metric.get("display_name") or ""), str(metric.get("description") or "")], self.config,
         )
-        if (
-            score < 0.7
-            and str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"}
-            and question_has_phrase(question, self.config, "count_phrases")
-        ):
+        if 0.0 < score < 0.7 and str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"} and question_has_phrase(question, self.config, "count_phrases"):
             return 0.7
         return score
 

@@ -452,11 +452,16 @@ class LookupPlanCompiler:
                 canon_other = self._agg._canonical_entity(str(other.get("table") or ""))
                 if canon_map and canon_other and canon_map.get("id") == canon_other.get("id"):
                     entities = mapped
-        if len(entities) != 1:
+        if not entities:
             return None, "insufficient_evidence"
+        if len(entities) > 1:
+            keys = {(str(e.get("table") or ""), str(e.get("column") or "")) for e in entities}
+            if len(keys) != 1:
+                return None, "insufficient_evidence"
         entity = entities[0]
         fact = self.tables.get(str(entity.get("table") or ""))
-        if fact is None or not self._is_exact_column(fact, str(entity.get("column") or "")):
+        col = str(entity.get("column") or "")
+        if fact is None or not self._is_exact_column(fact, col):
             return None, "insufficient_evidence"
         canonical = self._agg._canonical_entity(fact.ref)
         asked = self._attribute_columns(question, canonical) if canonical else []
@@ -466,6 +471,13 @@ class LookupPlanCompiler:
         if canonical is not None and fact.ref == str(canonical.get("mapping_table") or ""):
             validity, label = self._mapping_validity_and_label(canonical, fact, projection)
         currency, _ = self._agg._currency("", fact)
+        values = list(dict.fromkeys(str(e["value"]) for e in entities if e.get("value") not in (None, "")))
+        cap = int(self.pcfg.get("identity_lookup_limit") or self.pcfg["point_lookup_limit"])
+        flt = (
+            {"field_id": f"{fact.ref}.{col}", "op": "in", "value": values}
+            if len(values) > 1
+            else {"field_id": f"{fact.ref}.{col}", "op": "eq", "value": entity["value"]}
+        )
         plan = QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
             "source_id": fact.system_id,
@@ -474,16 +486,18 @@ class LookupPlanCompiler:
             "joins": [],
             "metrics": [],
             "dimensions": [],
-            "filters": [{"field_id": f"{fact.ref}.{entity['column']}", "op": "eq", "value": entity["value"]}],
+            "filters": [flt],
             "time": None,
             "currency_policy": currency,
             "resolved_slots": {},
             "ambiguity_status": "not_applicable",
-            "limit": int(self.pcfg["point_lookup_limit"]),
+            "limit": min(cap, len(values)) if len(values) > 1 else int(self.pcfg["point_lookup_limit"]),
             "projection": projection,
             "validity": validity,
             "label": label,
         })
+        if len(values) > 1:
+            return plan, "ready"
         detail, detail_reason = self._detail_sub_plan(question, fact, entity, active_request=active_request)
         if detail_reason:
             return None, detail_reason

@@ -5,10 +5,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 from ..retrieve.ambiguity import term_in_question
-from ..retrieve.retrieval import _char_ngrams, tokens as _lexical_tokens
+from ..retrieve.retrieval import _char_ngrams
 from .semantic import SemanticRequest
 
 _ANSWER_SPLIT = re.compile(r"[\s,，。；;、]+")
+_EVIDENCE_TOKEN = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]+")
 _ALIAS_MODES = frozenset({"exact", "subsequence"})
 
 # 向后兼容别名：统一收口到 SemanticRequest，不再维护平行 SlotProposal 类。
@@ -517,6 +518,14 @@ def _in_values(
     return tuple(values)
 
 
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _evidence_tokens(text: str) -> set[str]:
+    return {x.casefold() for x in _EVIDENCE_TOKEN.findall(text or "") if len(x) > 1}
+
+
 def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[str], config: dict[str, Any]) -> float:
     """评估模型提交的认证指标/维度与问句之间的词法/子串/ngram 重叠证据分。"""
     cfg = _slot_config(config)
@@ -528,16 +537,16 @@ def _term_evidence_score(question: str, aliases: list[str], extra_terms: list[st
         return 0.8
     sizes = cfg["metric_ngram_sizes"]
     qgrams = _char_ngrams(text, sizes) if sizes else set()
-    qtokens = _lexical_tokens(text)
+    qtokens = _evidence_tokens(text)
     best = 0.0
     for term in (*aliases, *extra_terms):
         if not term:
             continue
-        if sizes and qgrams:
+        if sizes and qgrams and _has_cjk(term):
             grams = _char_ngrams(term, sizes)
             if grams:
                 best = max(best, len(grams & qgrams) / len(grams))
-        ttokens = _lexical_tokens(term)
+        ttokens = _evidence_tokens(term)
         if qtokens and ttokens:
             best = max(best, len(qtokens & ttokens) / len(ttokens))
     return best

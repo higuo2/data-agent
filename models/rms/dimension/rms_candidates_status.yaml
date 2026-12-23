@@ -22,6 +22,7 @@ spec:
   value_labels:
     APPLIED:
     - 已投递
+    - 投递
     - 新投递
     - 刚投递
     SCREENING:
@@ -32,6 +33,7 @@ spec:
     - 面试中
     - 正在面试
     - 面试阶段
+    - 面试
     HIRED:
     - 已录用
     - 录用
