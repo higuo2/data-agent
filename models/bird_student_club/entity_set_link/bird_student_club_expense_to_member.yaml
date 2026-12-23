@@ -1,0 +1,12 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set_link
+metadata:
+  name: bird_student_club_expense_to_member
+  domain: bird_student_club
+spec:
+  from: bird_student_club.expense.link_to_member
+  to: bird_student_club.member.member_id
+  cardinality: many_to_one
+  status: known

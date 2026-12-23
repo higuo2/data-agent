@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_student_club_member_count
+  domain: bird_student_club
+spec:
+  model: bird_student_club.member
+  measure: member_id
+  aggregation: count_distinct
+  grain: member
+  aliases:
+  - 社团成员数
+  - 社员人数
+  - club member count
+  description: 学生社团成员总数
+  status: known

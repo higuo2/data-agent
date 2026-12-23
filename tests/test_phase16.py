@@ -258,9 +258,9 @@ def _build_coexist_workspace(tmp_path: Path, config: dict[str, Any], driver: Fak
     """
     monkeypatch.setenv("BIRD_MYSQL_PASSWORD", "readonly-test-secret")
 
-    # Copy models/ into tmp_path/models and add bird_financial + bird_california_schools packs
+    # Copy base (non-bird_*) models/ into tmp_path/models so fake BIRD packs stay isolated from real models/bird_*
     pack_dir = tmp_path / "models"
-    shutil.copytree(ROOT / "models", pack_dir)
+    shutil.copytree(ROOT / "models", pack_dir, ignore=shutil.ignore_patterns("bird_*"))
 
     # bird_financial pack (pure YAML data — zero Python code edits)
     _write_yaml(pack_dir / "bird_financial" / "entity_set_link" / "loan_to_account.yaml", {
@@ -512,6 +512,20 @@ def test_readonly_connector_protocol_and_mysql_security(config, tmp_path, monkey
     assert len(rows) == 2
     assert any(sql == "SET SESSION TRANSACTION READ ONLY" for _, sql, _ in driver.executed)
     assert any("%s" in sql and "`loan`" in sql for _, sql, _ in driver.executed)
+
+    # 5) Regression: DATE_FORMAT('%Y-%m') with bound params escapes literal % to %% for PyMySQL mogrify
+    from enterprise_data_agent.connector import _qmark_to_pyformat
+    pyfmt = _qmark_to_pyformat("SELECT DATE_FORMAT(f.`granted_at`, '%Y-%m') FROM `loan` WHERE f.`status` = ?")
+    assert "%%Y-%%m" in pyfmt and pyfmt.endswith("= %s")
+    assert (pyfmt % ("'A'",)).endswith("= 'A'") and "'%Y-%m'" in (pyfmt % ("'A'",))
+
+    # 6) Regression: MySQL Decimal & datetime.date normalize to JSON-serializable Python types
+    from datetime import date
+    from decimal import Decimal
+    from enterprise_data_agent.plan.executor import _normalize_rows
+    norm = _normalize_rows([(Decimal("12932412"), Decimal("495.0200001"), date(2025, 1, 12))], 6)
+    assert norm == [(12932412, 495.02, "2025-01-12")]
+    assert json.dumps(norm) == '[[12932412, 495.02, "2025-01-12"]]'
 
 
 def test_sql_renderer_dual_engine_dialects(config, tmp_path, monkeypatch):
@@ -771,8 +785,8 @@ def test_real_mysql_readonly_smoke(config):
         "engine": "mysql",
         "host": os.environ["BIRD_MYSQL_HOST"],
         "port": int(os.environ.get("BIRD_MYSQL_PORT", "3306")),
-        "database": os.environ.get("BIRD_MYSQL_DATABASE", "BIRD"),
-        "user": os.environ.get("BIRD_MYSQL_USER", "root"),
+        "database": os.environ.get("BIRD_MYSQL_DATABASE", "bird_financial"),
+        "user": os.environ.get("BIRD_MYSQL_USER", "bird_ro"),
         "password_env": os.environ.get("BIRD_MYSQL_PASSWORD_ENV", "BIRD_MYSQL_PASSWORD"),
     }
     conn = open_mysql(spec, config)
@@ -780,3 +794,33 @@ def test_real_mysql_readonly_smoke(config):
     assert isinstance(tables, list) and len(tables) >= 1
     cols = conn.describe_table(tables[0])
     assert len(cols) >= 1
+
+    # Full 7-system real MySQL (bird_financial + bird_student_club) + SQLite (rms + fixtures) coexistence smoke
+    coexist_path = ROOT / "testdata" / "catalog_coexist_bird_mysql.json"
+    if coexist_path.is_file() and (ROOT / "models" / "bird_financial").is_dir():
+        cat = Catalog.load(coexist_path, umodel_pack=ROOT / "models")
+        enabled = copy.deepcopy(config)
+        enabled["model"]["enabled"] = True
+        fin = DataAgent(cat, enabled, FakeModel([
+            ToolChoice("submit_semantic_query", {
+                "question": "按年统计银行贷款笔数？",
+                "metric_id": "bird_financial_loan_count",
+                "time_bucket_grain": "year",
+            }),
+            ToolChoice("execute_plan", {}),
+        ])).run("按年统计银行贷款笔数？")
+        assert fin.decision == "execute"
+        assert "DATE_FORMAT" in fin.execution["sql"]
+        assert json.dumps(fin.execution["rows"])
+
+        club = DataAgent(cat, enabled, FakeModel([
+            ToolChoice("submit_semantic_query", {
+                "question": "按收入来源统计社团收入总额是多少？",
+                "metric_id": "bird_student_club_income_amount",
+                "dimension_ids": ["bird_student_club_income_source"],
+            }),
+            ToolChoice("execute_plan", {}),
+        ])).run("按收入来源统计社团收入总额是多少？")
+        assert club.decision == "execute"
+        assert club.plan["source_id"] == "bird_student_club"
+        assert json.dumps(club.execution["rows"])

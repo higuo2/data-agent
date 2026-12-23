@@ -1,0 +1,14 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_account_frequency
+  domain: bird_financial
+spec:
+  field: bird_financial.account.frequency
+  aliases:
+  - 账单周期
+  - 对账频率
+  - account frequency
+  status: known

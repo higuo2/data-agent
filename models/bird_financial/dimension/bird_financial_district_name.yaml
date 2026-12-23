@@ -1,0 +1,14 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_district_name
+  domain: bird_financial
+spec:
+  field: bird_financial.district.A2
+  aliases:
+  - 捷克行政区
+  - district name
+  - A2
+  status: known

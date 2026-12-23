@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_client_gender
+  domain: bird_financial
+spec:
+  field: bird_financial.client.gender
+  aliases:
+  - 银行客户性别
+  - client gender
+  value_labels:
+    M:
+    - 男性
+    F:
+    - 女性
+  status: known

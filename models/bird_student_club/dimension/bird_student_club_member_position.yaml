@@ -1,0 +1,14 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_student_club_member_position
+  domain: bird_student_club
+spec:
+  field: bird_student_club.member.position
+  aliases:
+  - 社团职务
+  - 成员职位
+  - member position
+  status: known

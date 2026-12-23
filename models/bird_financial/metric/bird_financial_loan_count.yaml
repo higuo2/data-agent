@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_financial_loan_count
+  domain: bird_financial
+spec:
+  model: bird_financial.loan
+  measure: loan_id
+  aggregation: count_distinct
+  grain: loan
+  aliases:
+  - 贷款笔数
+  - 贷款数量
+  - loan count
+  description: 银行贷款笔数
+  status: known

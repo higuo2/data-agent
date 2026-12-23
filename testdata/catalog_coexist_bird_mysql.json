@@ -1,0 +1,2536 @@
+{
+  "dataset": "coexist-fixture-rms-and-bird-mysql",
+  "systems": [
+    {
+      "system_id": "crm",
+      "description": "Customer relationship management",
+      "database_file": "fixture/data/crm.sqlite",
+      "tables": [
+        {
+          "name": "accounts",
+          "description": "CRM commercial account linked to a customer.",
+          "grain": "one row per customer account",
+          "columns": [
+            {
+              "name": "account_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "account_name",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "account_type",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "opened_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "customer_id",
+              "references_table": "customers",
+              "references_column": "customer_id"
+            }
+          ]
+        },
+        {
+          "name": "contacts",
+          "description": "Contact persons; city here is contact location, not buyer/seller contract location.",
+          "grain": "one row per contact",
+          "columns": [
+            {
+              "name": "contact_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "full_name",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "email",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "city",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "role",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "is_primary",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "customer_id",
+              "references_table": "customers",
+              "references_column": "customer_id"
+            }
+          ]
+        },
+        {
+          "name": "crm_activity",
+          "description": "CRM interactions; notes are synthetic and contain no real PII.",
+          "grain": "one row per activity",
+          "columns": [
+            {
+              "name": "activity_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "activity_type",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "occurred_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "owner_employee_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "notes",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "customer_id",
+              "references_table": "customers",
+              "references_column": "customer_id"
+            }
+          ]
+        },
+        {
+          "name": "customer_id_map",
+          "description": "Cross-system source customer ID to canonical customer mapping; validity interval matters.",
+          "grain": "one row per source ID validity period",
+          "columns": [
+            {
+              "name": "source_system",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "source_customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "canonical_customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "valid_from",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "valid_to",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "confidence",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "canonical_customer_id",
+              "references_table": "customers",
+              "references_column": "customer_id"
+            }
+          ]
+        },
+        {
+          "name": "customers",
+          "description": "CRM customer master; canonical customer record and customer tier.",
+          "grain": "one row per canonical customer",
+          "columns": [
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "legal_name",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "display_name",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_tier",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "region",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "owner_employee_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "created_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "is_active",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "leads",
+          "description": "Prospect leads; estimated_value is pipeline estimate, not booked revenue.",
+          "grain": "one row per lead",
+          "columns": [
+            {
+              "name": "lead_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "source",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "stage",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "estimated_value",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "created_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "assigned_to",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "customer_id",
+              "references_table": "customers",
+              "references_column": "customer_id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "system_id": "sales",
+      "description": "Sales orders, quotations and refunds",
+      "database_file": "fixture/data/sales.sqlite",
+      "tables": [
+        {
+          "name": "order_items",
+          "description": "Sales order lines; joining order_total here repeats header amount per line.",
+          "grain": "one row per product line per order",
+          "columns": [
+            {
+              "name": "item_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "order_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "product_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "quantity",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "unit_price",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "discount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "line_total",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "order_id",
+              "references_table": "orders",
+              "references_column": "order_id"
+            }
+          ]
+        },
+        {
+          "name": "orders",
+          "description": "Sales order header; order_total is header-grain booked order amount.",
+          "grain": "one row per order",
+          "columns": [
+            {
+              "name": "order_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "order_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "order_total",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "sales_rep_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "channel",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "sales_rep_id",
+              "references_table": "sales_reps",
+              "references_column": "sales_rep_id"
+            }
+          ]
+        },
+        {
+          "name": "quote_items",
+          "description": "Quotation line items; line grain.",
+          "grain": "one row per quote line",
+          "columns": [
+            {
+              "name": "quote_item_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "quote_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "product_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "quantity",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "unit_price",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "line_total",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "quote_id",
+              "references_table": "quotes",
+              "references_column": "quote_id"
+            }
+          ]
+        },
+        {
+          "name": "quotes",
+          "description": "Sales quotations; quote_total is proposed value and is not signed contract amount.",
+          "grain": "one row per quote",
+          "columns": [
+            {
+              "name": "quote_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "quote_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "quote_total",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "owner_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "owner_id",
+              "references_table": "sales_reps",
+              "references_column": "sales_rep_id"
+            }
+          ]
+        },
+        {
+          "name": "refunds",
+          "description": "Approved order refunds; subtract only approved refunds for net sales.",
+          "grain": "one row per refund",
+          "columns": [
+            {
+              "name": "refund_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "order_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "refund_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "reason",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "order_id",
+              "references_table": "orders",
+              "references_column": "order_id"
+            }
+          ]
+        },
+        {
+          "name": "sales_reps",
+          "description": "Sales representative lookup and regional assignment.",
+          "grain": "one row per sales rep",
+          "columns": [
+            {
+              "name": "sales_rep_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "employee_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "full_name",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "region",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "manager_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "active",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": []
+        }
+      ]
+    },
+    {
+      "system_id": "contracts",
+      "description": "Contract lifecycle management",
+      "database_file": "fixture/data/contracts.sqlite",
+      "tables": [
+        {
+          "name": "contract_approval",
+          "description": "Approval workflow rows; not financial amounts.",
+          "grain": "one row per approval step",
+          "columns": [
+            {
+              "name": "approval_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "approver_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "decision",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "decided_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "sequence_no",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "contract_id",
+              "references_table": "contract_header",
+              "references_column": "contract_id"
+            }
+          ]
+        },
+        {
+          "name": "contract_header",
+          "description": "Authoritative signed contract header; official signed amount and lifecycle dates.",
+          "grain": "one row per contract",
+          "columns": [
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_number",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "title",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "signed_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "effective_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "expiry_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "signed_amount_tax_included",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "signed_amount_tax_excluded",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "source_customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "owner_employee_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "contract_party",
+          "description": "Contract parties with semantic role BUYER/SELLER; same city values may occur in both roles.",
+          "grain": "one row per party role per contract",
+          "columns": [
+            {
+              "name": "party_row_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "party_role",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "party_code",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "party_name",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "city",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "canonical_customer_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "contract_id",
+              "references_table": "contract_header",
+              "references_column": "contract_id"
+            }
+          ]
+        },
+        {
+          "name": "contract_status_history",
+          "description": "Historical status changes; current state is on contract_header.",
+          "grain": "one row per status transition",
+          "columns": [
+            {
+              "name": "history_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "old_status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "new_status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "changed_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "changed_by",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "contract_id",
+              "references_table": "contract_header",
+              "references_column": "contract_id"
+            }
+          ]
+        },
+        {
+          "name": "contract_terms",
+          "description": "Payment terms and installments; multiple terms can multiply contract header amounts.",
+          "grain": "one row per term per contract",
+          "columns": [
+            {
+              "name": "term_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "term_type",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "term_text",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "due_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "contract_id",
+              "references_table": "contract_header",
+              "references_column": "contract_id"
+            }
+          ]
+        },
+        {
+          "name": "contract_version",
+          "description": "Contract revisions; only is_current=1 is current. Joining without filtering multiplies contract values.",
+          "grain": "one row per contract version",
+          "columns": [
+            {
+              "name": "version_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "version_no",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "changed_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "change_type",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "signed_amount_tax_included",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "is_current",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "contract_id",
+              "references_table": "contract_header",
+              "references_column": "contract_id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "system_id": "finance",
+      "description": "Invoicing, cash collection and receivables",
+      "database_file": "fixture/data/finance.sqlite",
+      "tables": [
+        {
+          "name": "finance_adjustments",
+          "description": "Approved finance adjustments/credit notes; do not mix unapproved rows.",
+          "grain": "one row per adjustment",
+          "columns": [
+            {
+              "name": "adjustment_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "invoice_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "adjustment_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "adjustment_type",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "approved",
+              "type": "INTEGER",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "invoice_id",
+              "references_table": "invoices",
+              "references_column": "invoice_id"
+            }
+          ]
+        },
+        {
+          "name": "fx_rates",
+          "description": "Monthly synthetic FX reference rates to HKD; conversion date policy must be explicit.",
+          "grain": "one row per currency and rate date",
+          "columns": [
+            {
+              "name": "rate_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "rate_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "from_currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "to_currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "rate",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "invoices",
+          "description": "Issued invoice header; gross amount is invoiced amount, not necessarily cash collected.",
+          "grain": "one row per invoice",
+          "columns": [
+            {
+              "name": "invoice_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "invoice_number",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "contract_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "customer_source_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "issued_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "due_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "gross_amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "tax_amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "payment_allocations",
+          "description": "Bridge connecting payments and invoices; use allocated_amount to attribute cash.",
+          "grain": "one row per payment-invoice allocation",
+          "columns": [
+            {
+              "name": "allocation_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "payment_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "invoice_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "allocated_amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "invoice_id",
+              "references_table": "invoices",
+              "references_column": "invoice_id"
+            },
+            {
+              "column": "payment_id",
+              "references_table": "payments",
+              "references_column": "payment_id"
+            }
+          ]
+        },
+        {
+          "name": "payments",
+          "description": "Settled cash receipts; a payment may be allocated across invoice(s).",
+          "grain": "one row per payment",
+          "columns": [
+            {
+              "name": "payment_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "paid_at",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "payer_source_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "currency",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "method",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "receivables",
+          "description": "Point-in-time AR snapshot; use as_of_date for outstanding balance.",
+          "grain": "one row per invoice snapshot date",
+          "columns": [
+            {
+              "name": "receivable_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "invoice_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "as_of_date",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "outstanding_amount",
+              "type": "REAL",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "aging_bucket",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            },
+            {
+              "name": "snapshot_status",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Synthetic field; see table description and benchmark cases."
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "invoice_id",
+              "references_table": "invoices",
+              "references_column": "invoice_id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "system_id": "rms",
+      "description": "招聘流程管理系统 RMS，管理候选人基本信息、应聘职位、当前招聘状态、来源渠道与简历原文",
+      "database_file": "rms/rms.sqlite",
+      "tables": [
+        {
+          "name": "candidates",
+          "description": "候选人主表，记录候选人姓名、联系方式、应聘职位、当前招聘状态与来源渠道",
+          "grain": "one row per candidate",
+          "columns": [
+            {
+              "name": "id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "候选人唯一编号"
+            },
+            {
+              "name": "name",
+              "type": "TEXT",
+              "nullable": false,
+              "primary_key": false,
+              "description": "候选人姓名"
+            },
+            {
+              "name": "phone",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "联系电话"
+            },
+            {
+              "name": "email",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": false,
+              "description": "联系邮箱"
+            },
+            {
+              "name": "position",
+              "type": "TEXT",
+              "nullable": false,
+              "primary_key": false,
+              "description": "应聘职位"
+            },
+            {
+              "name": "status",
+              "type": "TEXT",
+              "nullable": false,
+              "primary_key": false,
+              "description": "当前招聘状态（APPLIED/SCREENING/INTERVIEWING/HIRED/REJECTED）"
+            },
+            {
+              "name": "source",
+              "type": "TEXT",
+              "nullable": false,
+              "primary_key": false,
+              "description": "来源渠道"
+            },
+            {
+              "name": "created_at",
+              "type": "TEXT",
+              "nullable": false,
+              "primary_key": false,
+              "description": "投递创建时间"
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "resumes",
+          "description": "候选人简历原文表",
+          "grain": "one row per candidate resume",
+          "columns": [
+            {
+              "name": "candidate_id",
+              "type": "TEXT",
+              "nullable": true,
+              "primary_key": true,
+              "description": "关联候选人编号"
+            },
+            {
+              "name": "resume_text",
+              "type": "TEXT",
+              "nullable": false,
+              "primary_key": false,
+              "description": "简历原文内容"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "candidate_id",
+              "references_table": "candidates",
+              "references_column": "id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "system_id": "bird_financial",
+      "description": "BIRD Czech bank financial system: accounts, loans, districts, clients, cards, dispositions, orders, transactions",
+      "engine": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "bird_financial",
+      "user": "bird_ro",
+      "password_env": "BIRD_MYSQL_PASSWORD",
+      "tables": [
+        {
+          "name": "account",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "account_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "district_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "frequency",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "date",
+              "type": "date",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "district_id",
+              "references_table": "district",
+              "references_column": "district_id"
+            }
+          ]
+        },
+        {
+          "name": "card",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "card_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "disp_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "issued",
+              "type": "date",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "disp_id",
+              "references_table": "disp",
+              "references_column": "disp_id"
+            }
+          ]
+        },
+        {
+          "name": "client",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "client_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "gender",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "birth_date",
+              "type": "date",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "district_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "district_id",
+              "references_table": "district",
+              "references_column": "district_id"
+            }
+          ]
+        },
+        {
+          "name": "disp",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "disp_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "client_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "account_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "account_id",
+              "references_table": "account",
+              "references_column": "account_id"
+            },
+            {
+              "column": "client_id",
+              "references_table": "client",
+              "references_column": "client_id"
+            }
+          ]
+        },
+        {
+          "name": "district",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "district_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "A2",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A3",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A4",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A5",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A6",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A7",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A8",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A9",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A10",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A11",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A12",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A13",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A14",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A15",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "A16",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "loan",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "loan_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "account_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "date",
+              "type": "date",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "amount",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "duration",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "payments",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "status",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "account_id",
+              "references_table": "account",
+              "references_column": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "order",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "order_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "account_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "bank_to",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "account_to",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "amount",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "k_symbol",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "account_id",
+              "references_table": "account",
+              "references_column": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "trans",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "trans_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "account_id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "date",
+              "type": "date",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "operation",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "amount",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "balance",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "k_symbol",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "bank",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "account",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "account_id",
+              "references_table": "account",
+              "references_column": "account_id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "system_id": "bird_student_club",
+      "description": "BIRD university student club system: members, majors, events, attendance, club budgets, club expenses, club income",
+      "engine": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "bird_student_club",
+      "user": "bird_ro",
+      "password_env": "BIRD_MYSQL_PASSWORD",
+      "tables": [
+        {
+          "name": "attendance",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "link_to_event",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "link_to_member",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "link_to_event",
+              "references_table": "event",
+              "references_column": "event_id"
+            },
+            {
+              "column": "link_to_member",
+              "references_table": "member",
+              "references_column": "member_id"
+            }
+          ]
+        },
+        {
+          "name": "budget",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "budget_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "category",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "spent",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "remaining",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "amount",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "event_status",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "link_to_event",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "link_to_event",
+              "references_table": "event",
+              "references_column": "event_id"
+            }
+          ]
+        },
+        {
+          "name": "event",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "event_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "event_name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "event_date",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "notes",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "location",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "status",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "expense",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "expense_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "expense_description",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "expense_date",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "cost",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "approved",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "link_to_member",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "link_to_budget",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "link_to_budget",
+              "references_table": "budget",
+              "references_column": "budget_id"
+            },
+            {
+              "column": "link_to_member",
+              "references_table": "member",
+              "references_column": "member_id"
+            }
+          ]
+        },
+        {
+          "name": "income",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "income_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "date_received",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "amount",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "source",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "notes",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "link_to_member",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "link_to_member",
+              "references_table": "member",
+              "references_column": "member_id"
+            }
+          ]
+        },
+        {
+          "name": "major",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "major_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "major_name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "department",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "college",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "member",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "member_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "first_name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "last_name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "email",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "position",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "t_shirt_size",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "phone",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "zip",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "link_to_major",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "link_to_major",
+              "references_table": "major",
+              "references_column": "major_id"
+            },
+            {
+              "column": "zip",
+              "references_table": "zip_code",
+              "references_column": "zip_code"
+            }
+          ]
+        },
+        {
+          "name": "zip_code",
+          "description": "",
+          "grain": "",
+          "columns": [
+            {
+              "name": "zip_code",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": ""
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "city",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "county",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "state",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "short_state",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        }
+      ]
+    }
+  ]
+}

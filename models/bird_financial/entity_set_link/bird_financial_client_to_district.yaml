@@ -1,0 +1,12 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set_link
+metadata:
+  name: bird_financial_client_to_district
+  domain: bird_financial
+spec:
+  from: bird_financial.client.district_id
+  to: bird_financial.district.district_id
+  cardinality: many_to_one
+  status: known

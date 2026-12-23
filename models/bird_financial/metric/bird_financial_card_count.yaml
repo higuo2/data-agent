@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_financial_card_count
+  domain: bird_financial
+spec:
+  model: bird_financial.card
+  measure: card_id
+  aggregation: count_distinct
+  grain: card
+  aliases:
+  - 银行卡数量
+  - 信用卡数量
+  - card count
+  description: 发行银行卡总数
+  status: known

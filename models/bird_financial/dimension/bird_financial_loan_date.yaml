@@ -1,0 +1,16 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_loan_date
+  domain: bird_financial
+spec:
+  field: bird_financial.loan.date
+  time_role: true
+  bucket_grain: year
+  aliases:
+  - 放款日期
+  - 贷款日期
+  - loan date
+  status: known

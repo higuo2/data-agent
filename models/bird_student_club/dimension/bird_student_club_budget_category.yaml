@@ -1,0 +1,14 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_student_club_budget_category
+  domain: bird_student_club
+spec:
+  field: bird_student_club.budget.category
+  aliases:
+  - 预算类别
+  - 支出类别
+  - budget category
+  status: known

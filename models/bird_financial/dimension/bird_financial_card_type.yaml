@@ -1,0 +1,14 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_card_type
+  domain: bird_financial
+spec:
+  field: bird_financial.card.type
+  aliases:
+  - 卡类型
+  - 银行卡等级
+  - card type
+  status: known

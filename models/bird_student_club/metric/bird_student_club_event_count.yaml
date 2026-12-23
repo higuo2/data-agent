@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_student_club_event_count
+  domain: bird_student_club
+spec:
+  model: bird_student_club.event
+  measure: event_id
+  aggregation: count_distinct
+  grain: event
+  aliases:
+  - 社团活动数
+  - 活动数量
+  - club event count
+  description: 学生社团活动总数
+  status: known

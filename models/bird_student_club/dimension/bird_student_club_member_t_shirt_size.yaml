@@ -1,0 +1,13 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_student_club_member_t_shirt_size
+  domain: bird_student_club
+spec:
+  field: bird_student_club.member.t_shirt_size
+  aliases:
+  - T恤尺码
+  - t shirt size
+  status: known

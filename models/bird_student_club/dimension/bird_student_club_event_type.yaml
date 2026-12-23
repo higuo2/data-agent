@@ -1,0 +1,13 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_student_club_event_type
+  domain: bird_student_club
+spec:
+  field: bird_student_club.event.type
+  aliases:
+  - 活动类型
+  - event type
+  status: known

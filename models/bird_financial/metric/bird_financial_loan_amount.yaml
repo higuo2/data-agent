@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_financial_loan_amount
+  domain: bird_financial
+spec:
+  model: bird_financial.loan
+  measure: amount
+  aggregation: sum
+  grain: loan
+  aliases:
+  - 贷款金额
+  - 贷款总额
+  - bank loan amount
+  description: 捷克银行贷款总金额
+  status: known

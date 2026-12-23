@@ -1,0 +1,15 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_district_region
+  domain: bird_financial
+spec:
+  field: bird_financial.district.A3
+  aliases:
+  - 捷克大区
+  - 银行大区
+  - district region
+  - A3
+  status: known

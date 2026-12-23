@@ -1,0 +1,12 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set_link
+metadata:
+  name: bird_financial_loan_to_account
+  domain: bird_financial
+spec:
+  from: bird_financial.loan.account_id
+  to: bird_financial.account.account_id
+  cardinality: many_to_one
+  status: known

@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_financial_account_count
+  domain: bird_financial
+spec:
+  model: bird_financial.account
+  measure: account_id
+  aggregation: count_distinct
+  grain: account
+  aliases:
+  - 银行账户数
+  - 账户数量
+  - account count
+  description: 银行账户总数
+  status: known

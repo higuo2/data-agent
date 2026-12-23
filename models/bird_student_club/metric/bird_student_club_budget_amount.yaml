@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_student_club_budget_amount
+  domain: bird_student_club
+spec:
+  model: bird_student_club.budget
+  measure: amount
+  aggregation: sum
+  grain: budget
+  aliases:
+  - 社团预算
+  - 预算总额
+  - club budget amount
+  description: 学生社团预算总金额
+  status: known

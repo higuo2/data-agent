@@ -10,6 +10,8 @@ rejects.
 """
 from __future__ import annotations
 from dataclasses import replace
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Callable
 from ..catalog import Catalog, Table, sample_distinct_values
 from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector
@@ -82,13 +84,17 @@ def _float_round_digits(qcfg: dict[str, Any]) -> int:
 
 
 def _normalize_rows(rows: list[tuple], digits: int) -> list[tuple]:
-    return [
-        tuple(
-            round(cell, digits) if isinstance(cell, float) and not isinstance(cell, bool) else cell
-            for cell in row
-        )
-        for row in rows
-    ]
+    def _norm_cell(cell: Any) -> Any:
+        if isinstance(cell, Decimal):
+            val = float(cell)
+            return int(cell) if cell == int(cell) else round(val, digits)
+        if isinstance(cell, (datetime, date)):
+            return cell.isoformat()
+        if isinstance(cell, float) and not isinstance(cell, bool):
+            return round(cell, digits)
+        return cell
+
+    return [tuple(_norm_cell(cell) for cell in row) for row in rows]
 
 
 class QueryExecutor:

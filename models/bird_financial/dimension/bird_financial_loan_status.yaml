@@ -1,0 +1,22 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_financial_loan_status
+  domain: bird_financial
+spec:
+  field: bird_financial.loan.status
+  aliases:
+  - 贷款状态
+  - loan status
+  value_labels:
+    A:
+    - 已结清无违约
+    B:
+    - 已结束有违约
+    C:
+    - 正常还款中
+    D:
+    - 违约欠款中
+  status: known

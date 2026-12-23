@@ -429,14 +429,30 @@ class QueryPlanner:
             chosen = session.resolved_choices.get(kind)
             if chosen and chosen in options:
                 return True
-            if len(slots.metric_ids) != 1 or str(slots.metric_ids[0]) not in options:
+            if len(slots.metric_ids) != 1:
+                return False
+            mid = str(slots.metric_ids[0])
+            metric = self.metrics_by_id.get(mid) or {}
+            if mid not in options:
+                # 跨系统共存防串扰：其他系统的专有认证指标若在问句中有比歧义词更具体的精确别名（如「社团收入」vs「收入」），
+                # 不被无关系统的通用词歧义 case 跨库误拦。
+                term = str(clarification.get("term") or "").strip().casefold()
+                qfold = (question or "").casefold()
+                opt_systems = {
+                    str((self.metrics_by_id.get(opt) or {}).get("model") or "").split(".", 1)[0]
+                    for opt in options
+                }
+                metric_sys = str(metric.get("model") or "").split(".", 1)[0]
+                if metric_sys and metric_sys not in opt_systems:
+                    aliases = [str(a).casefold() for a in (metric.get("aliases") or []) if a]
+                    if any(a in qfold and len(a) > len(term) for a in aliases):
+                        return True
                 return False
             # ngram 撞名不算证据：口径澄清只认问句里精确出现的别名。
             # 歧义词本身（如「合同金额」）不算用户已经选定某一个候选指标。
-            metric = self.metrics_by_id.get(str(slots.metric_ids[0])) or {}
             if not self._metric_alias_in_question(question, metric):
                 return False
-            return self._disambiguating_term_present(question, clarification, str(slots.metric_ids[0]))
+            return self._disambiguating_term_present(question, clarification, mid)
         if kind == "dimension_value":
             chosen = session.resolved_choices.get(kind)
             return bool(chosen and chosen in options)

@@ -1,0 +1,14 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: dimension
+metadata:
+  name: bird_student_club_income_source
+  domain: bird_student_club
+spec:
+  field: bird_student_club.income.source
+  aliases:
+  - 收入来源
+  - 经费来源
+  - income source
+  status: known

@@ -1,0 +1,12 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set_link
+metadata:
+  name: bird_financial_card_to_disp
+  domain: bird_financial
+spec:
+  from: bird_financial.card.disp_id
+  to: bird_financial.disp.disp_id
+  cardinality: many_to_one
+  status: known

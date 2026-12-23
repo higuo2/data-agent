@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_financial_client_count
+  domain: bird_financial
+spec:
+  model: bird_financial.client
+  measure: client_id
+  aggregation: count_distinct
+  grain: client
+  aliases:
+  - 银行持卡人数
+  - 银行客户数
+  - bank client count
+  description: 银行客户总数
+  status: known

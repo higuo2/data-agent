@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_student_club_expense_cost
+  domain: bird_student_club
+spec:
+  model: bird_student_club.expense
+  measure: cost
+  aggregation: sum
+  grain: expense
+  aliases:
+  - 社团支出
+  - 活动花费
+  - club expense cost
+  description: 学生社团报销支出总额
+  status: known

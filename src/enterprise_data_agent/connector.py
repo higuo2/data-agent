@@ -79,7 +79,7 @@ def _check_single_statement(sql: str, allowed_heads: frozenset[str]) -> str:
 
 
 def _qmark_to_pyformat(sql: str) -> str:
-    """将位置占位符 ? 安全转换为 PyMySQL 的 %s，跳过单引号字符串字面量内部。"""
+    """将位置占位符 ? 安全转换为 PyMySQL 的 %s，并转义所有字面 %（含 DATE_FORMAT('%Y-%m') 内部）以适配 PyMySQL %s 格式化。"""
     out: list[str] = []
     in_single = False
     for ch in sql:
@@ -88,7 +88,7 @@ def _qmark_to_pyformat(sql: str) -> str:
             out.append(ch)
         elif ch == "?" and not in_single:
             out.append("%s")
-        elif ch == "%" and not in_single:
+        elif ch == "%":
             out.append("%%")
         else:
             out.append(ch)
@@ -261,12 +261,15 @@ class MySQLConnector:
 
     def execute(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> tuple[list[str], list[tuple]]:
         statement = _check_single_statement(sql, _MYSQL_ALLOWED)
-        mysql_sql = _qmark_to_pyformat(statement)
+        bound = tuple(params)
         con = self._connect()
         try:
             with con.cursor() as cursor:
                 cursor.execute("SET SESSION TRANSACTION READ ONLY")
-                cursor.execute(mysql_sql, tuple(params))
+                if bound:
+                    cursor.execute(_qmark_to_pyformat(statement), bound)
+                else:
+                    cursor.execute(statement)
                 cols = [d[0] for d in cursor.description] if cursor.description else []
                 rows = [tuple(row) for row in cursor.fetchall()]
         except Exception as exc:

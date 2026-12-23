@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: metric_set
+metadata:
+  name: bird_student_club_income_amount
+  domain: bird_student_club
+spec:
+  model: bird_student_club.income
+  measure: amount
+  aggregation: sum
+  grain: income
+  aliases:
+  - 社团收入
+  - 筹款收入
+  - club income amount
+  description: 学生社团收入总金额
+  status: known
