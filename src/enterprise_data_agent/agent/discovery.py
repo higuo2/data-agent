@@ -531,7 +531,8 @@ def compact_steps_for_model(steps: list[dict[str, Any]]) -> list[dict[str, Any]]
         elif tool == "execute_plan" and isinstance(obs, dict) and obs.get("truncated"):
             noted = dict(obs)
             noted["truncation_note"] = (
-                "Rows are truncated to max_result_rows; row_count is the number of groups/rows, NOT the sum of metrics."
+                "Rows are truncated by LIMIT/max_result_rows; row_count is ONLY the displayed sample size, NOT the true total count. "
+                "NEVER report row_count as a total count; for counts/totals use a certified COUNT/COUNT_DISTINCT metric or explicitly state that results are truncated."
             )
             compacted.append({"tool": tool, "arguments": step.get("arguments"), "observation": noted})
         else:
@@ -556,7 +557,8 @@ def with_resume_context(
             "user_answer": user_answer,
             "hint": (
                 "User is answering pending_clarification for original_question. "
-                "Call submit_semantic_query with question=user_answer (previous semantic_request is preserved), then execute_plan."
+                "Call submit_semantic_query with question=user_answer AND explicitly set the chosen metric_id "
+                "(for kind=metric) or dimension_ids (for kind=dimension_role) from pending_clarification.options, then execute_plan."
             ),
         },
     }

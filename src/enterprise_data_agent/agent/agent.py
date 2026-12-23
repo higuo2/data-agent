@@ -539,7 +539,7 @@ class DataAgent:
             posted["truncated"] = True
             posted["truncated_to"] = cap
         else:
-            posted["truncated"] = False
+            posted["truncated"] = bool(posted.get("truncated"))
         posted["row_count"] = int(posted.get("row_count") or len(rows))
         return posted
 

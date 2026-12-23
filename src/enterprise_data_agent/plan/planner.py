@@ -19,10 +19,10 @@ from .plan_types import QueryPlan, QueryPlanValidation
 from .queryplan import QueryPlanValidator
 from .semantic import SemanticRequest
 from .slots import (
-    SessionState, _best_alias_hit, _in_values, _is_candidate, _partition_hits,
-    _slot_config, _term_evidence_score, _time_bucket_grain, apply_session_slots,
-    clarification_kind_key, dimension_evidence_score, extract_slots,
-    is_abandon, is_explicit_group_by, merge_clarification_answer,
+    SessionState, _best_alias_hit, _is_candidate, _partition_hits,
+    _slot_config, _term_evidence_score, apply_session_slots,
+    clarification_kind_key, extract_slots, fold_text,
+    is_abandon, merge_clarification_answer,
     normalize_dimension_values, record_clarification_choice,
 )
 
@@ -92,7 +92,7 @@ class QueryPlanner:
             return PlanningResult(question, {}, "closed", "session closed", session=session)
 
         if session.pending_clarification:
-            result = self._resume(question, session)
+            result = self._resume(question, session, request=request)
             if result is not None:
                 return result
             question = session.working_question()
@@ -107,20 +107,34 @@ class QueryPlanner:
             cached_matches=cached_matches,
         )
 
-    def _resume(self, answer: str, session: SessionState) -> PlanningResult | None:
+    def _resume(
+        self,
+        answer: str,
+        session: SessionState,
+        *,
+        request: SemanticRequest | None = None,
+    ) -> PlanningResult | None:
         """澄清回答：放弃则关会话；无法匹配选项则继续问；匹配则返回 None 让 _plan_question 重跑。"""
         if is_abandon(answer, self.config):
             session.closed = True
             session.pending_clarification = None
             return PlanningResult(answer, {}, "closed", "clarification abandoned", session=session)
-        chosen = merge_clarification_answer(answer, session.pending_clarification or {}, self.catalog.ontology, self.config)
+        pending = session.pending_clarification or {}
+        chosen = merge_clarification_answer(answer, pending, self.catalog.ontology, self.config)
+        if chosen is None and (answer or "").strip() and request is not None:
+            kind = clarification_kind_key(pending)
+            options = {str(item) for item in pending.get("options") or []}
+            if kind == "metric" and request.metric_id and request.metric_id in options:
+                chosen = request.metric_id
+            elif kind == "dimension_role" and len(request.dimension_ids) == 1 and request.dimension_ids[0] in options:
+                chosen = request.dimension_ids[0]
         if chosen is None:
             inspected = self.preflight.inspect(session.working_question() or session.original_question)
             plan = self._lookup._unresolved_plan(session.original_question, inspected)
             validation = self.validator.validate(plan) if plan else None
             return PlanningResult(
                 answer, inspected, "clarify",
-                str((session.pending_clarification or {}).get("question") or "clarification required"),
+                str(pending.get("question") or "clarification required"),
                 plan, validation, False, None, session,
             )
         record_clarification_choice(session, chosen, answer)
@@ -202,7 +216,10 @@ class QueryPlanner:
             active_request=active_request, model_metric_dropped=model_metric_dropped,
         )
         if built is None and reason == "insufficient_evidence":
-            guided = self._postbuild_clarify(question, inspected, proposal, session)
+            guided = self._postbuild_clarify(
+                question, inspected, proposal, session,
+                has_discovered=(cached_candidates is not None),
+            )
             if guided is not None:
                 return guided
         if built is None:
@@ -277,6 +294,8 @@ class QueryPlanner:
         inspected: dict[str, Any],
         proposal: SemanticRequest,
         session: SessionState,
+        *,
+        has_discovered: bool = True,
     ) -> PlanningResult | None:
         valued = self._lookup._dimension_value_clarification(proposal, inspected)
         if valued is not None:
@@ -285,7 +304,9 @@ class QueryPlanner:
                 question, inspected, "clarify", str(valued["question"]),
                 session=session, slots=proposal,
             )
-        return self._metric_guidance(question, session, inspected=inspected, proposal=proposal)
+        return self._metric_guidance(
+            question, session, inspected=inspected, proposal=proposal, has_discovered=has_discovered,
+        )
 
     def _early_phrase_decision(
         self,
@@ -627,16 +648,22 @@ class QueryPlanner:
         *,
         inspected: dict[str, Any] | None = None,
         proposal: SemanticRequest | None = None,
+        has_discovered: bool = True,
     ) -> PlanningResult | None:
-        """问句沾上多个认证指标、或高置信度命中含多个认证指标的业务表但未锁定口径时，给出选项反问。"""
+        """问句沾上多个认证指标、或已看目录后仍宽泛命中多指标业务表时，给出选项反问。
+        若模型已提交 dimension_ids/in_values/entity_values/top_n 或尚未调 discover_schema，绝不强拉去选指标。"""
+        if proposal is not None and (
+            proposal.dimension_ids or proposal.in_values or proposal.entity_values or proposal.top_n is not None
+        ):
+            return None
         cfg = _slot_config(self.config)
         usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
-        exact, fuzzy = _partition_hits((question or "").casefold(), usable, cfg)
+        exact, fuzzy = _partition_hits(fold_text(question or "", self.config).casefold(), usable, cfg)
         ids = list(dict.fromkeys([*exact, *fuzzy]))
-        if len(ids) < 2 and cfg["alias_match"] != "exact" and inspected:
+        allow_table_guidance = (proposal is None or proposal.source != "model" or has_discovered)
+        if len(ids) < 2 and cfg["alias_match"] != "exact" and inspected and allow_table_guidance:
             has_entity = any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
-            has_dims = bool(proposal and proposal.dimension_ids)
-            if not has_entity and not has_dims:
+            if not has_entity:
                 qcfg = self.config.get("query_plan") or {}
                 min_score = float(qcfg.get("clarify_min_table_score", 0.5))
                 cap = max(2, int(qcfg.get("clarify_max_options", 4)))
@@ -694,6 +721,8 @@ class QueryPlanner:
         active_request: SemanticRequest | None = None,
     ) -> PlanningResult | None:
         """问句里恰好两个认证指标的别名，且没有「加起来」这类定义短语：各做一份计划。"""
+        if session.resolved_choices.get("metric"):
+            return None
         cfg = _slot_config(self.config)
         usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
         exact, _fuzzy = _partition_hits((question or "").casefold(), usable, cfg)

@@ -1460,7 +1460,7 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
         "arguments": {},
         "observation": {"ok": True, "truncated": True, "row_count": 26, "rows": []},
     }])
-    assert "NOT the sum of metrics" in compacted[0]["observation"].get("truncation_note", "")
+    assert "NOT the true total count" in compacted[0]["observation"].get("truncation_note", "")
 
     # 2) 模型路径不再静默剥离已提交维：传合法时间维按月分桶，传不可达维直接拒答 dimension_not_reachable。
     q_inv = "我们一共开出了多少张发票？"
@@ -1724,8 +1724,9 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
     with pytest.raises(ValueError, match="embedding.weight"):
         Preflight(coexist_cat, bad_emb)
 
-    # 2) Clarify-with-Options：高置信度命中含多个认证指标的业务表但模型未锁定具体指标时，返回 clarify + 指标选项，而非冷冰冰 refused。
+    # 2) Clarify-with-Options：看目录后高置信度命中含多个认证指标的业务表但模型未锁定具体指标时，返回 clarify + 指标选项，而非冷冰冰 refused。
     vague = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "帮我看看合同数据"}),
         ToolChoice("submit_semantic_query", {"question": "帮我看看合同数据"}),
     ])).run("帮我看看合同数据")
     assert vague.decision == "clarify"
@@ -1869,8 +1870,9 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     assert filtered_show.execution["params"] == ["HIRED"]
     assert filtered_show.execution["row_count"] == 1
 
-    # 宽泛问句「帮我看看合同数据」依然触发 clarify 而非 row_sample
+    # 宽泛问句「帮我看看合同数据」（已看目录后）依然触发 clarify 而非 row_sample
     vague_contracts = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "帮我看看合同数据"}),
         ToolChoice("submit_semantic_query", {"question": "帮我看看合同数据"}),
     ])).run("帮我看看合同数据")
     assert vague_contracts.decision == "clarify"
@@ -2104,3 +2106,62 @@ def test_overdesign_top5_audit_guarantees(catalog, config):
     assert no_stealth.plan["query_mode"] == "distinct_values"
     assert no_stealth.plan["filters"] == []
     assert no_stealth.execution["row_count"] == 5
+
+
+def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog, config):
+    from enterprise_data_agent.agent.discovery import compact_steps_for_model
+
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    # 1a) 澄清恢复：用户回「已经签约的」/「签约金额不是报价金额」，模型选中 options 中唯一 metric_id 直接放行，不再死循环
+    for reply in ("已经签约的", "签约金额不是报价金额"):
+        first = DataAgent(catalog, _enabled(config), FakeModel([
+            ToolChoice("discover_schema", {"question": "更新后的合同金额是多少？"}),
+            ToolChoice("submit_semantic_query", {"question": "更新后的合同金额是多少？"}),
+        ])).run("更新后的合同金额是多少？")
+        assert first.decision == "clarify"
+        resumed = DataAgent(catalog, _enabled(config), FakeModel([
+            ToolChoice("submit_semantic_query", {"question": reply, "metric_id": "signed_contract_amount"}),
+            ToolChoice("execute_plan", {}),
+        ])).run(reply, session=first.session)
+        assert resumed.decision == "execute"
+        assert resumed.execution["ok"] is True
+        assert resumed.execution["row_count"] == 3
+
+    # 1b) 澄清恢复：用户照着选项标签直接回「合同金额」，精确别名单项命中 signed_contract_amount（不被「最新版本合同金额」撞成 2 项）
+    first_bare = DataAgent(catalog, config).run("合同金额是多少")
+    assert first_bare.decision == "clarify"
+    resumed_bare = DataAgent(catalog, config).run("合同金额", session=first_bare.session)
+    assert resumed_bare.decision == "execute"
+    assert resumed_bare.execution["ok"] is True
+
+    # 2) 未看 discover_schema 盲交空请求不直接拉去选计数指标，先喂回 insufficient_evidence 促使模型看目录再精准过滤查人
+    recovered = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "谁被录用了"}),
+        ToolChoice("discover_schema", {"question": "候选人 状态"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "谁被录用了",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["HIRED"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("谁被录用了")
+    assert recovered.decision == "execute"
+    assert recovered.plan["query_mode"] == "row_sample"
+    assert any("刘洋" in row for row in recovered.execution["rows"])
+
+    # 3) distinct_values 命中 LIMIT 10 截断时必须如实标 truncated=True，并附带禁止误报总数的 truncation_note
+    dist = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "有哪些下单客户？",
+            "dimension_ids": ["order_customer"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("有哪些下单客户？")
+    assert dist.decision == "execute"
+    assert dist.plan["query_mode"] == "distinct_values"
+    assert dist.execution["row_count"] == 10
+    assert dist.execution["truncated"] is True
+    compacted = compact_steps_for_model(dist.steps)
+    exec_step = next(s for s in compacted if s["tool"] == "execute_plan")
+    assert "NEVER report row_count as a total count" in exec_step["observation"].get("truncation_note", "")

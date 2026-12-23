@@ -184,14 +184,20 @@ def merge_clarification_answer(
     dims = {str(d.get("id") or ""): d for d in ontology.get("dimensions", [])}
     metrics = {str(m.get("id") or ""): m for m in ontology.get("metrics", [])}
     parts = [part for part in _ANSWER_SPLIT.split(text) if part]
+    exact_alias_hits: list[str] = []
     hits: list[str] = []
     for option in options:
         labels = [option]
         record = dims.get(option) or metrics.get(option) or {}
         labels.extend(str(a) for a in record.get("aliases", []) if a)
         folded_labels = [fold_text(label, config).casefold() for label in labels if label]
+        if any(text == label or any(part == label for part in parts) for label in folded_labels):
+            exact_alias_hits.append(option)
         if any(_label_hit(text, label) or any(_label_hit(part, label) for part in parts) for label in folded_labels):
             hits.append(option)
+    unique_exact = list(dict.fromkeys(exact_alias_hits))
+    if len(unique_exact) == 1:
+        return unique_exact[0]
     unique = list(dict.fromkeys(hits))
     if len(unique) == 1:
         return unique[0]

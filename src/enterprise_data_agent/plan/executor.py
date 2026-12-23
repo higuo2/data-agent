@@ -126,8 +126,17 @@ class QueryExecutor:
                 return probe
         sql, params = self.renderer.render(plan, self.catalog)
         table = self._fact_table(plan)
-        cols, rows = self._query(table.database_file, sql, params)
-        if str(plan.query_mode or "").casefold() == "point_lookup" and plan.validity and not rows:
+        mode = str(plan.query_mode or "").casefold()
+        truncated = False
+        if mode in {"distinct_values", "row_sample"} and int(plan.limit) > 0:
+            probe_sql, probe_params = self.renderer.render(replace(plan, limit=int(plan.limit) + 1), self.catalog)
+            cols, rows = self._query(table.database_file, probe_sql, probe_params)
+            if len(rows) > int(plan.limit):
+                truncated = True
+                rows = rows[:int(plan.limit)]
+        else:
+            cols, rows = self._query(table.database_file, sql, params)
+        if mode == "point_lookup" and plan.validity and not rows:
             expired = self._expired_mapping(plan)
             if expired:
                 return {
@@ -145,7 +154,10 @@ class QueryExecutor:
         if plan.entity_mapping:
             return self._apply_mapping(plan, sql, params, cols, rows)
         rows = _normalize_rows(rows, self._float_round_digits)
-        return {"ok": True, "sql": sql, "params": params, "columns": cols, "rows": rows, "row_count": len(rows)}
+        out = {"ok": True, "sql": sql, "params": params, "columns": cols, "rows": rows, "row_count": len(rows)}
+        if truncated:
+            out["truncated"] = True
+        return out
 
     def lookup_values(
         self,
