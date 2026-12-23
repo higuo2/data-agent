@@ -277,7 +277,7 @@ class QueryPlanner:
         has_entity = any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
         unknown = (
             self._lookup._unknown_value_clarification(proposal, extra_values=missing_witness)
-            if (proposal.metric_ids or has_entity)
+            if (proposal.metric_ids or has_entity or (len(proposal.dimension_ids) == 1 and proposal.in_values))
             else None
         )
         if unknown is not None:

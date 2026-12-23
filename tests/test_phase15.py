@@ -2165,3 +2165,28 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
     compacted = compact_steps_for_model(dist.steps)
     exec_step = next(s for s in compacted if s["tool"] == "execute_plan")
     assert "NEVER report row_count as a total count" in exec_step["observation"].get("truncation_note", "")
+
+    # 4) 口语写操作「改成/改为」1 步直判 unsafe；无指标单维错配值（如把 APPLIED 塞进 position）触发 unknown_value 自愈重选 status
+    write_req = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("route", {"question": "请帮我把赵敏的状态改成已录用"}),
+    ])).run("请帮我把赵敏的状态改成已录用")
+    assert write_req.decision == "unsafe"
+    assert write_req.execution is None
+    assert len(write_req.steps) == 1
+
+    wrong_dim_val = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "哪几个岗位现在有人在应聘？",
+            "dimension_ids": ["rms_candidates_position"],
+            "in_values": ["APPLIED", "SCREENING", "INTERVIEWING"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "哪几个岗位现在有人在应聘？",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["APPLIED", "SCREENING", "INTERVIEWING"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("哪几个岗位现在有人在应聘？")
+    assert wrong_dim_val.decision == "execute"
+    assert wrong_dim_val.execution["row_count"] == 4
+    assert wrong_dim_val.execution["params"] == ["APPLIED", "SCREENING", "INTERVIEWING"]

@@ -729,13 +729,7 @@ class LookupPlanCompiler:
         template = str((self.config.get("clarification") or {}).get("value_question") or "").strip()
         if not template:
             raise ValueError("config.clarification.value_question is required")
-        return {
-            "kind": "dimension_value",
-            "dimension": str(dim.get("id") or ""),
-            "label_field": label_field,
-            "options": list(sample),
-            "question": template.format(label=label),
-        }
+        return {"kind": "dimension_value", "dimension": str(dim.get("id") or ""), "label_field": label_field, "options": list(sample), "question": template.format(label=label)}
 
     def _identifier_column(self, value: str) -> str | None:
         """编号若完整命中带表列的标识模式，返回那一列。否则不是已绑定的编号。"""
@@ -743,38 +737,24 @@ class LookupPlanCompiler:
             if not item.get("table") or not item.get("column"):
                 continue
             try:
-                matched = re.fullmatch(str(item["regex"]), value, re.I) is not None
+                if re.fullmatch(str(item["regex"]), value, re.I) is not None:
+                    return str(item["column"])
             except re.error:
                 continue
-            if matched:
-                return str(item["column"])
         return None
 
     def _filter_foreign_identifiers(self, values: tuple[str, ...], slots: SemanticRequest) -> tuple[str, ...]:
-        columns = {
-            str(dim.get("field") or "").rsplit(".", 1)[-1]
-            for dim in self._value_dimensions(slots)
-        }
-        kept = []
-        for value in values:
-            bound = self._identifier_column(str(value))
-            if bound and bound not in columns:
-                continue
-            kept.append(str(value))
+        columns = {str(dim.get("field") or "").rsplit(".", 1)[-1] for dim in self._value_dimensions(slots)}
+        kept = [str(v) for v in values if not ((b := self._identifier_column(str(v))) and b not in columns)]
         return tuple(dict.fromkeys(kept))
 
     def _without_foreign_identifiers(self, slots: SemanticRequest) -> SemanticRequest:
         """已经绑到别的列上的编号，不能再当这个维的过滤值。"""
         unique = self._filter_foreign_identifiers(slots.in_values, slots)
-        if unique == slots.in_values:
-            return slots
-        return replace(slots, in_values=unique)
+        return slots if unique == slots.in_values else replace(slots, in_values=unique)
 
     def _unknown_value_clarification(
-        self,
-        slots: SemanticRequest,
-        *,
-        extra_values: tuple[str, ...] = (),
+        self, slots: SemanticRequest, *, extra_values: tuple[str, ...] = (),
     ) -> dict[str, Any] | None:
         """过滤值（或问句见证取值）不在这一列的取值里就问，不把对不上的值写进 WHERE。"""
         template = str(self.pcfg.get("unknown_value_question") or "").strip()
@@ -788,13 +768,14 @@ class LookupPlanCompiler:
         if found is None:
             return None
         missing, sample = found
+        if missing:
+            folded = tuple(fold_text(v, self.config) for v in check_values)
+            if folded != check_values:
+                f2 = self._value_lookup(str(dim.get("field") or ""), folded, limit)
+                if f2 is not None and not f2[0]:
+                    missing = []
         if not missing:
             return None
         alias = next((str(item) for item in dim.get("aliases") or [] if item), str(dim.get("id") or ""))
         value = "、".join(missing)
-        return {
-            "kind": "unknown_value",
-            "value": value,
-            "options": sample,
-            "question": template.format(value=value, dimension=alias),
-        }
+        return {"kind": "unknown_value", "value": value, "options": sample, "question": template.format(value=value, dimension=alias)}
