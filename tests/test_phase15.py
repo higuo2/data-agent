@@ -225,14 +225,14 @@ def test_stale_system_id_does_not_leak_into_the_next_question(catalog, config):
 
 
 def test_unknown_value_clarification_feeds_back_to_model_once(catalog, config):
-    # live 实测 Q015：模型把「每个」塞进取值槽位被维域拒绝。先把拒绝喂回模型
-    # 改错一次（清空请求里的取值字段重交），仍澄清才面向用户。
+    # live 实测 Q015：模型把「每个」塞进过滤值槽位被维域拒绝。先把拒绝喂回模型
+    # 改错一次（清空请求里的过滤字段重交），仍澄清才面向用户。
     result = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "每个客户的订单金额总和是多少？",
             "metric_id": "booked_order_amount",
             "dimension_ids": ["order_customer"],
-            "in_values": ["每个"],
+            "dimension_filters": [{"dimension_id": "order_customer", "op": "eq", "values": ["每个"]}],
         }),
         ToolChoice("submit_semantic_query", {
             "question": "每个客户的订单金额总和是多少？",
@@ -253,13 +253,13 @@ def test_unknown_value_from_question_still_clarifies_user_after_one_retry(catalo
             "question": "比较华南和香港的买方签约合同额。",
             "metric_id": "signed_contract_amount",
             "dimension_ids": ["buyer_city"],
-            "in_values": ["华南", "香港"],
+            "dimension_filters": [{"dimension_id": "buyer_city", "op": "in", "values": ["华南", "香港"]}],
         }),
         ToolChoice("submit_semantic_query", {
             "question": "比较华南和香港的买方签约合同额。",
             "metric_id": "signed_contract_amount",
             "dimension_ids": ["buyer_city"],
-            "in_values": ["华南", "香港"],
+            "dimension_filters": [{"dimension_id": "buyer_city", "op": "in", "values": ["华南", "香港"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("比较华南和香港的买方签约合同额。")
@@ -380,7 +380,7 @@ def test_tool_prompt_names_tools_and_semantic_fields(config):
         assert leaky not in prompt
     for field in (
         "question", "metric_id", "dimension_ids", "dimension_filters", "time_bucket_grain", "time_phrases",
-        "currency_codes", "comparisons", "top_n", "entity_values", "system_id",
+        "currency_codes", "comparisons", "top_n", "entity_values", "include_mapping", "system_id",
     ):
         assert field in prompt
     assert "in_values" not in prompt
@@ -1666,12 +1666,11 @@ def test_batch1_string_attributes_distinct_values_filtered_rows_and_global_char_
     assert listed.decision == "execute"
     assert listed.answer is not None and "direct" in listed.answer
 
-    # 4) 条件过滤明细（无指标 + dimension_ids + in_values）：如「哪些订单来自 web 渠道？」走单表过滤 row_sample。
+    # 4) 条件过滤明细（无指标 + 结构化 dimension_filters）：如「哪些订单来自 web 渠道？」走单表过滤 row_sample。
     filtered = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "哪些订单来自 web 渠道？",
-            "dimension_ids": ["sales_orders_channel"],
-            "in_values": ["web"],
+            "dimension_filters": [{"dimension_id": "sales_orders_channel", "op": "eq", "values": ["web"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("哪些订单来自 web 渠道？")
@@ -1764,12 +1763,11 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
     status_dim = next(d for d in schema_obs["dimensions"] if d["dimension_id"] == "rms_candidates_status")
     assert "HIRED" in status_dim.get("value_labels", {})
 
-    # 4a) 模型传中文繁体过滤值 in_values=["已錄用"] -> 自动映射为 HIRED 并查出 cand-005 刘洋
+    # 4a) 模型传中文繁体过滤值 dimension_filters=[{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已錄用"]}] -> 自动映射为 HIRED 并查出 cand-005 刘洋
     hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "已錄用的候選人是誰？",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["已錄用"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已錄用"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("已錄用的候選人是誰？")
@@ -1779,13 +1777,12 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
     assert hired.execution["row_count"] == 1
     assert "刘洋" in hired.execution["rows"][0]
 
-    # 4b) 模型显式传中文标签 in_values=["正在面试"] -> 自动归一为 INTERVIEWING；若不传 in_values 则绝不从问句偷加过滤！
+    # 4b) 模型显式传中文标签 dimension_filters -> 自动归一为 INTERVIEWING；若不传过滤则绝不从问句偷加过滤！
     interviewing = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "正在面试的候选人有几个？",
             "metric_id": "rms_candidates_count",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["正在面试"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["正在面试"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("正在面试的候选人有几个？")
@@ -1811,8 +1808,7 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     who_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "谁被录用了",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["已录用"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已录用"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("谁被录用了")
@@ -1821,12 +1817,11 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     assert who_hired.execution["params"] == ["HIRED"]
     assert any("刘洋" in row for row in who_hired.execution["rows"])
 
-    # 2) 「哪个候选人被录用？」传中文标签 in_values=["录用"] 自动归一 HIRED；且 insufficient_evidence 带回 available_dimensions + value_labels
+    # 2) 「哪个候选人被录用？」传中文标签 dimension_filters 自动归一 HIRED；且 insufficient_evidence 带回 available_dimensions + value_labels
     which_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "哪个候选人被录用？",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["录用"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["录用"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("哪个候选人被录用？")
@@ -1861,8 +1856,7 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     filtered_show = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "给我看被录用的候选人",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["HIRED"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["HIRED"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("给我看被录用的候选人")
@@ -1913,8 +1907,7 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
     interviewing = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "现在还在面试流程里的有谁？",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["面试中"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["面试中"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("现在还在面试流程里的有谁？")
@@ -1947,8 +1940,7 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
         ToolChoice("list_dimension_values", {"dimension_id": "rms_candidates_status"}),
         ToolChoice("submit_semantic_query", {
             "question": "谁被录用了",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["HIRED"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["HIRED"]}],
         }),
         ToolChoice("execute_plan", {}),
         ToolChoice("final_answer", {"summary": "刘洋已录用"}),
@@ -2152,8 +2144,7 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
         ToolChoice("discover_schema", {"question": "候选人 状态"}),
         ToolChoice("submit_semantic_query", {
             "question": "谁被录用了",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["HIRED"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["HIRED"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("谁被录用了")
@@ -2189,13 +2180,11 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
     wrong_dim_val = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "哪几个岗位现在有人在应聘？",
-            "dimension_ids": ["rms_candidates_position"],
-            "in_values": ["APPLIED", "SCREENING", "INTERVIEWING"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_position", "op": "in", "values": ["APPLIED", "SCREENING", "INTERVIEWING"]}],
         }),
         ToolChoice("submit_semantic_query", {
             "question": "哪几个岗位现在有人在应聘？",
-            "dimension_ids": ["rms_candidates_status"],
-            "in_values": ["APPLIED", "SCREENING", "INTERVIEWING"],
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "in", "values": ["APPLIED", "SCREENING", "INTERVIEWING"]}],
         }),
         ToolChoice("execute_plan", {}),
     ])).run("哪几个岗位现在有人在应聘？")
@@ -2315,3 +2304,111 @@ def test_cut1_structured_dimension_filters_sibling_feedback_and_clean_retry(cata
     assert agg_flat.steps[0]["observation"]["decision"] == "refused"
     assert "dimension_filters" in agg_flat.steps[0]["observation"]["feedback"]["hint"]
     assert agg_flat.execution["params"] == ["HIRED"]
+
+
+def test_role_clarify_never_model_chosen_retired_in_values_and_include_mapping(catalog, config):
+    from enterprise_data_agent.plan.semantic import SemanticRequest
+
+    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+
+    # 1) AGENTS.md 第 5 条红线：角色澄清恢复轮用户回「随便」，即使模型强填 buyer_city 也绝不代选执行！
+    role_first = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "按城市统计已签合同金额",
+            "metric_id": "signed_contract_amount",
+        }),
+    ])).run("按城市统计已签合同金额")
+    assert role_first.decision == "clarify"
+    assert role_first.session.pending_clarification["kind"] == "dimension_role"
+
+    role_vague = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "随便",
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("随便", session=role_first.session)
+    assert role_vague.decision == "clarify"
+    assert role_vague.execution is None
+
+    # 用户明确回复「買方」（繁简折叠匹配 buyer_city）仍正常恢复并执行
+    role_ok = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "買方",
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("買方", session=role_first.session)
+    assert role_ok.decision == "execute"
+    assert role_ok.execution["ok"] is True
+
+    # 2) 口径澄清恢复轮同样防御「随便」敷衍回复：用户回复与所选指标 0 证据关联时拒绝代选，保持 clarify
+    metric_first = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "合同金额是多少？",
+            "metric_id": "signed_contract_amount",
+        }),
+    ])).run("合同金额是多少？")
+    assert metric_first.decision == "clarify"
+    assert metric_first.session.pending_clarification["kind"] == "metric"
+
+    metric_vague = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "随便",
+            "metric_id": "signed_contract_amount",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("随便", session=metric_first.session)
+    assert metric_vague.decision == "clarify"
+    assert metric_vague.execution is None
+
+    # 3) 模型路径彻底退役扁平 in_values（包括单维）：拒答 dimension_filter_required 并提示 dimension_filters，改交后执行
+    retired = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "谁被录用了",
+            "dimension_ids": ["rms_candidates_status"],
+            "in_values": ["HIRED"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": "谁被录用了",
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["HIRED"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("谁被录用了")
+    assert retired.decision == "execute"
+    assert retired.steps[0]["observation"]["decision"] == "refused"
+    assert retired.steps[0]["observation"]["reason"] == "dimension_filter_required"
+    assert "dimension_filters" in retired.steps[0]["observation"]["feedback"]["hint"]
+    assert retired.execution["params"] == ["HIRED"]
+
+    # 4) 映射明细由结构化 include_mapping 触发：问句不含「源系统/映射/编码」照样返回 master_detail；不传则保持纯 point_lookup
+    q_no_phrase = "客户 C001 在合同和财务两边的 ID 分别是啥？"
+    with_map = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q_no_phrase,
+            "entity_values": ["C001"],
+            "include_mapping": True,
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_no_phrase)
+    assert with_map.decision == "execute"
+    assert with_map.plan["query_mode"] == "master_detail"
+    assert with_map.execution["detail"]["row_count"] == 2
+    src_idx = with_map.execution["detail"]["columns"].index("source_customer_id")
+    assert {row[src_idx] for row in with_map.execution["detail"]["rows"]} == {"PTY-001", "FIN-001"}
+
+    without_map = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "客户 C001 的基本信息是什么？",
+            "entity_values": ["C001"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run("客户 C001 的基本信息是什么？")
+    assert without_map.decision == "execute"
+    assert without_map.plan["query_mode"] == "point_lookup"
+    assert "detail" not in without_map.execution
+
+    with pytest.raises(ValueError, match="include_mapping"):
+        SemanticRequest.from_json({"question": "q", "include_mapping": "yes"})

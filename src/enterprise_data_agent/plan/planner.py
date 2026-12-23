@@ -124,10 +124,12 @@ class QueryPlanner:
         if chosen is None and (answer or "").strip() and request is not None:
             kind = clarification_kind_key(pending)
             options = {str(item) for item in pending.get("options") or []}
+            # 角色澄清（dimension_role）严禁模型代选，只认 merge_clarification_answer 匹配到的用户明示回答；
+            # 口径澄清（metric）仅在用户回复本身与所选指标别名/描述有正相关证据时才采纳，防止「随便」等敷衍回复被代选。
             if kind == "metric" and request.metric_id and request.metric_id in options:
-                chosen = request.metric_id
-            elif kind == "dimension_role" and len(request.dimension_ids) == 1 and request.dimension_ids[0] in options:
-                chosen = request.dimension_ids[0]
+                metric = self.metrics_by_id.get(request.metric_id)
+                if metric is not None and self._metric_evidence_score(answer, metric) > 0.0:
+                    chosen = request.metric_id
         if chosen is None:
             inspected = self.preflight.inspect(session.working_question() or session.original_question)
             plan = self._lookup._unresolved_plan(session.original_question, inspected)
@@ -169,6 +171,11 @@ class QueryPlanner:
         route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
         if route_intent not in {"data_query", "data_exploration"} and not (route_intent == "needs_classification" and has_model_slots):
             return PlanningResult(question, inspected, route_intent or "refused", route_intent or "refused", session=session)
+        if active_request is not None and active_request.source == "model" and active_request.in_values:
+            return PlanningResult(
+                question, inspected, "refused", "dimension_filter_required",
+                session=session, request=active_request,
+            )
         if active_request is None:
             early = self._early_phrase_decision(question, inspected, session, execute)
             if early is not None:

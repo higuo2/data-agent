@@ -76,6 +76,7 @@ def apply_session_slots(slots: SemanticRequest, session: SessionState) -> Semant
 
     metric_ids = list(slots.metric_ids)
     dimension_ids = list(slots.dimension_ids)
+    dimension_filters = list(slots.dimension_filters)
     in_values = list(slots.in_values)
     chosen_metric = session.resolved_choices.get("metric")
     if chosen_metric:
@@ -84,12 +85,21 @@ def apply_session_slots(slots: SemanticRequest, session: SessionState) -> Semant
     if chosen_dim and chosen_dim not in dimension_ids:
         dimension_ids.append(chosen_dim)
     clarified_val = str(session.resolved_choice_values.get("dimension_role") or "").strip()
-    if chosen_dim and clarified_val and clarified_val not in in_values:
-        in_values.append(clarified_val)
+    if chosen_dim and clarified_val:
+        if slots.source == "model":
+            already = any(
+                str(df.get("dimension_id") or "") == chosen_dim and clarified_val in (df.get("values") or [])
+                for df in dimension_filters
+            )
+            if not already:
+                dimension_filters.append({"dimension_id": chosen_dim, "op": "eq", "values": [clarified_val]})
+        elif clarified_val not in in_values:
+            in_values.append(clarified_val)
     return replace(
         slots,
         metric_ids=tuple(metric_ids),
         dimension_ids=tuple(dimension_ids),
+        dimension_filters=tuple(dimension_filters),
         in_values=tuple(in_values),
     )
 

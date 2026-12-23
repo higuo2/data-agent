@@ -353,6 +353,32 @@ def build_actionable_feedback(
                 "Leave currency_codes empty to group by all currencies, or pass exactly one code to filter a single currency."
             ),
         }
+    if reason == "dimension_filter_required":
+        pref = inspected or {}
+        hit_refs = {str(t.get("table") or "") for t in (pref.get("candidate_tables") or [])[:4] if t.get("table")}
+        req_sys = str(req.get("system_id") or "").strip()
+        scoped_dims: list[dict[str, Any]] = []
+        for d in catalog.ontology.get("dimensions") or []:
+            if not isinstance(d, dict) or not d.get("id"):
+                continue
+            tref = str(d.get("field") or "").rpartition(".")[0]
+            if (hit_refs and tref in hit_refs) or (not hit_refs and (not req_sys or tref.startswith(f"{req_sys}."))):
+                entry: dict[str, Any] = {
+                    "dimension_id": str(d["id"]),
+                    "aliases": [str(a) for a in (d.get("aliases") or [])[:4]],
+                }
+                if isinstance(d.get("value_labels"), dict) and d["value_labels"]:
+                    entry["value_labels"] = d["value_labels"]
+                scoped_dims.append(entry)
+        out_df: dict[str, Any] = {
+            "hint": (
+                "Flat in_values is retired on the model path. "
+                'Use structured dimension_filters instead, e.g. [{"dimension_id": "...", "op": "eq"|"in", "values": ["..."]}].'
+            ),
+        }
+        if scoped_dims[:6]:
+            out_df["available_dimensions"] = scoped_dims[:6]
+        return out_df
     if reason == "insufficient_evidence":
         pref = inspected or {}
         entities = [e for e in (pref.get("resolved_entities") or []) if int(e.get("rows") or 0) >= 1]

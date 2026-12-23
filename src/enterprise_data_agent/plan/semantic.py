@@ -40,6 +40,8 @@ class SemanticRequest:
     currency_codes: tuple[str, ...] = ()
     # 可选。只能是目录里的系统 id，并且要和指标事实表同一个系统。
     system_id: str | None = None
+    # 查询规范主实体在各源系统的有效映射明细（替代模型路径依赖问句短语表）。
+    include_mapping: bool = False
     extracted_constraints: tuple[str, ...] = ()
     unmatched_constraints: tuple[str, ...] = ()
     source: str = "model"
@@ -74,6 +76,7 @@ class SemanticRequest:
             time_phrases=_optional_strings(raw.get("time_phrases")),
             currency_codes=_optional_strings(currency),
             system_id=str(system_id) if system_id else None,
+            include_mapping=_optional_bool(raw.get("include_mapping")),
             extracted_constraints=_optional_strings(raw.get("extracted_constraints")),
             unmatched_constraints=_optional_strings(raw.get("unmatched_constraints")),
             source=str(raw.get("source") or default_source),
@@ -98,6 +101,7 @@ class SemanticRequest:
             time_phrases=pick(newer.time_phrases, self.time_phrases),
             currency_codes=pick(newer.currency_codes, self.currency_codes),
             system_id=pick(newer.system_id, self.system_id),
+            include_mapping=bool(newer.include_mapping or self.include_mapping),
             extracted_constraints=pick(newer.extracted_constraints, self.extracted_constraints),
             unmatched_constraints=pick(newer.unmatched_constraints, self.unmatched_constraints),
             source=newer.source or self.source,
@@ -121,6 +125,7 @@ class SemanticRequest:
             "time_phrases": list(self.time_phrases),
             "currency_codes": list(self.currency_codes),
             "system_id": self.system_id,
+            "include_mapping": self.include_mapping,
             "extracted_constraints": list(self.extracted_constraints),
             "unmatched_constraints": list(self.unmatched_constraints),
             "source": self.source,
@@ -157,6 +162,14 @@ def _top_n(value: Any) -> int | None:
     if number < 1:
         raise ValueError("top_n must be a positive integer")
     return number
+
+
+def _optional_bool(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    raise ValueError("include_mapping must be a boolean")
 
 
 def _optional_strings(value: Any) -> tuple[str, ...]:

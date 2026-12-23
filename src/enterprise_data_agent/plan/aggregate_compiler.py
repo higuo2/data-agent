@@ -119,7 +119,13 @@ class AggregatePlanCompiler:
         filters, filter_reason = self._metric_filters(metric, fact)
         if filter_reason:
             return "", [], None, filter_reason
-        snapshot, snapshot_reason = self._snapshot_filter(question, metric, fact, slots.time_phrases)
+        required_dim = str(metric.get("required_dimension") or "")
+        snap_phrases = list(slots.time_phrases)
+        if required_dim:
+            for df in slots.dimension_filters:
+                if str(df.get("dimension_id") or "") == required_dim:
+                    snap_phrases.extend(str(v) for v in (df.get("values") or []) if str(v).strip())
+        snapshot, snapshot_reason = self._snapshot_filter(question, metric, fact, tuple(snap_phrases))
         if snapshot_reason:
             return "", [], None, snapshot_reason
         if snapshot:
@@ -168,19 +174,26 @@ class AggregatePlanCompiler:
             fdim = self.dimensions_by_id.get(str(df.get("dimension_id") or ""))
             if fdim is None or _is_candidate(fdim):
                 return [], [], None, None, ("unknown_field" if fdim is None else "dimension_not_reachable")
+            if fdim.get("snapshot_role"):
+                snap_val = str(snapshot.get("value") or "") if snapshot else ""
+                snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
+                vals = [str(v) for v in (df.get("values") or []) if str(v).strip()]
+                if snap_val and snap_pat and vals and all(re.findall(snap_pat, v) == [snap_val] for v in vals):
+                    continue
+                return [], [], None, None, "time_policy_required"
             ftable = str(fdim.get("field") or "").rpartition(".")[0]
             if ftable and ftable != fact.ref and (fpath_reason := self._append_path(joins, fact.ref, ftable, fdim)):
                 return [], [], None, None, fpath_reason
             filters.append(build_dimension_filter_clause(fdim, df))
         if slots.in_values:
+            if slots.source == "model":
+                return [], [], None, None, "dimension_filter_required"
             snap_val = str(snapshot.get("value") or "") if snapshot else ""
             snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
             if snap_val and snap_pat and not dimensions and all(re.findall(snap_pat, str(v)) == [snap_val] for v in slots.in_values):
                 return dimensions, joins, dim_grain, canonical_filter, None
             if not dimensions:
                 return [], [], None, None, "unresolved_ambiguity"
-            if slots.source == "model" and len(dimensions) > 1:
-                return [], [], None, None, "insufficient_evidence"
             values = list(slots.in_values)
             filters.append({"field_id": dimensions[0]["field_id"], "op": "eq" if len(values) == 1 else "in", "value": values[0] if len(values) == 1 else values})
         return dimensions, joins, dim_grain, canonical_filter, None

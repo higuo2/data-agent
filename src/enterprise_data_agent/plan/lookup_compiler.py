@@ -375,8 +375,8 @@ class LookupPlanCompiler:
                 return self._distinct_values_plan(fact, proj_dims, built_filters), "ready"
             return self._build_row_sample_plan(fact, built_filters, question=question, limit=slots.top_n), "ready"
         if slots.in_values:
-            if slots.source == "model" and len(proj_dims) > 1:
-                return None, "insufficient_evidence"
+            if slots.source == "model":
+                return None, "dimension_filter_required"
             bound_dim, vals = bind_in_values_dimension(proj_dims, slots.in_values, self._value_lookup, self._row_sample["limit"], self.config)
             if bound_dim is None or not vals:
                 return None, "insufficient_evidence"
@@ -588,8 +588,11 @@ class LookupPlanCompiler:
         *,
         active_request: SemanticRequest | None = None,
     ) -> tuple[QueryPlan | None, str | None]:
-        """当点查命中规范主实体主键且问句询问源系统映射/编码时，附加有效映射表 row_sample 子计划。"""
-        if not question_has_phrase(question, self.config, "mapping_lookup_phrases"):
+        """当点查命中规范主实体主键时附加有效映射表子计划：模型路径由 include_mapping 显式触发，冻结词法路径沿用短语表。"""
+        if active_request is not None and active_request.source == "model":
+            if not active_request.include_mapping:
+                return None, None
+        elif not question_has_phrase(question, self.config, "mapping_lookup_phrases"):
             return None, None
         canonical = self._agg._canonical_entity(fact.ref)
         if canonical is None:
@@ -623,7 +626,7 @@ class LookupPlanCompiler:
     ) -> bool:
         """无过滤头表金额/明细混合问法（如单号+商品明细+订单总额）：不走会触发扇出的
         聚合，只在单实体命中头表且无额外聚合维/比较/时间槽时走安全的 master_detail 双查询。"""
-        if metric.get("filters") or slots.dimension_ids or slots.comparisons or slots.in_values or slots.top_n is not None or slots.time_phrases:
+        if metric.get("filters") or slots.dimension_ids or slots.dimension_filters or slots.comparisons or slots.in_values or slots.top_n is not None or slots.time_phrases:
             return False
         entities = [e for e in inspected.get("resolved_entities") or [] if int(e.get("rows") or 0) >= 1]
         if len(entities) != 1:
@@ -767,9 +770,30 @@ class LookupPlanCompiler:
         return tuple(dict.fromkeys(kept))
 
     def _without_foreign_identifiers(self, slots: SemanticRequest) -> SemanticRequest:
-        """已经绑到别的列上的编号，不能再当这个维的过滤值。"""
-        unique = self._filter_foreign_identifiers(slots.in_values, slots)
-        return slots if unique == slots.in_values else replace(slots, in_values=unique)
+        """已经绑到别的列上的编号，不能再当这个维的过滤值（同时覆盖 dimension_filters 与旧 in_values）。"""
+        updated = slots
+        if updated.in_values:
+            unique = self._filter_foreign_identifiers(updated.in_values, updated)
+            if unique != updated.in_values:
+                updated = replace(updated, in_values=unique)
+        if updated.dimension_filters:
+            kept_filters: list[dict[str, Any]] = []
+            changed = False
+            for df in updated.dimension_filters:
+                dim = self.dimensions_by_id.get(str(df.get("dimension_id") or ""))
+                col = str(dim.get("field") or "").rsplit(".", 1)[-1] if dim else ""
+                raw_vals = [str(v) for v in (df.get("values") or []) if str(v).strip()]
+                if col:
+                    kept_vals = [v for v in raw_vals if not ((b := self._identifier_column(v)) and b != col)]
+                else:
+                    kept_vals = raw_vals
+                if kept_vals != raw_vals:
+                    changed = True
+                if kept_vals:
+                    kept_filters.append({"dimension_id": df["dimension_id"], "op": df["op"], "values": kept_vals})
+            if changed:
+                updated = replace(updated, dimension_filters=tuple(kept_filters))
+        return updated
 
     def _unknown_value_clarification(
         self, slots: SemanticRequest, *, extra_values: tuple[str, ...] = (),

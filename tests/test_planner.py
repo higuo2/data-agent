@@ -201,15 +201,15 @@ def test_master_detail_validator_rejects_an_unpinned_detail(planner):
 
 
 def test_order_identifier_is_dropped_from_a_foreign_dimension(planner):
-    # O0001 已绑定 order_id，不能再当客户维的过滤值。
+    # O0001 已绑定 order_id，不能再当客户维的过滤值（结构化 dimension_filters 路径同样剥离）。
     question = "订单 O0001 的商品明细和订单总额是多少？"
     result = planner.plan(question, execute=True, request=SemanticRequest.from_json({
         "question": question,
         "dimension_ids": ["order_customer"],
-        "in_values": ["O0001"],
+        "dimension_filters": [{"dimension_id": "order_customer", "op": "eq", "values": ["O0001"]}],
     }))
     assert result.slots is not None
-    assert "O0001" not in result.slots.in_values
+    assert not any("O0001" in (df.get("values") or []) for df in result.slots.dimension_filters)
 
 
 def test_model_in_values_merge_keeps_question_values(planner):
@@ -219,22 +219,22 @@ def test_model_in_values_merge_keeps_question_values(planner):
         "question": question,
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["buyer_city"],
-        "in_values": ["华南", "香港"],
+        "dimension_filters": [{"dimension_id": "buyer_city", "op": "in", "values": ["华南", "香港"]}],
     }))
     assert result.decision == "clarify"
     assert result.execution is None
     assert "华南" in result.reason
-    assert result.slots.in_values == ("华南", "香港")
+    assert result.slots.dimension_filters[0]["values"] == ["华南", "香港"]
 
     # 模型已明确收敛为合法取值 ["香港"] 时，不再被词法 missing_witness 反向否决；无模型路径仍保留词法抽取校验。
     explicit = planner.plan("比较上海和香港的买方签约合同额。", request=SemanticRequest.from_json({
         "question": "比较上海和香港的买方签约合同额。",
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["buyer_city"],
-        "in_values": ["香港"],
+        "dimension_filters": [{"dimension_id": "buyer_city", "op": "eq", "values": ["香港"]}],
     }))
     assert explicit.decision == "execute"
-    assert explicit.slots.in_values == ("香港",)
+    assert explicit.slots.dimension_filters[0]["values"] == ["香港"]
     lexical = planner.plan(question)
     assert lexical.decision == "clarify"
     assert "华南" in lexical.reason
@@ -609,7 +609,7 @@ def test_blank_top_n_is_absent_and_invented_filters_are_dropped(planner):
         "question": amount,
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["source_customer"],
-        "in_values": ["source_customer:SK-0001"],
+        "dimension_filters": [{"dimension_id": "source_customer", "op": "eq", "values": ["source_customer:SK-0001"]}],
         "top_n": "",
     }))
     # 模型自造不在列取值域里的过滤值，不再静默丢弃放行，而是触发 unknown_value 澄清。
@@ -621,7 +621,7 @@ def test_blank_top_n_is_absent_and_invented_filters_are_dropped(planner):
         "question": city,
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["buyer_city"],
-        "in_values": ["Hong Kong"],
+        "dimension_filters": [{"dimension_id": "buyer_city", "op": "eq", "values": ["Hong Kong"]}],
     }))
     assert ambiguous.decision == "clarify"
     assert ambiguous.execution is None
@@ -839,7 +839,7 @@ def test_attribute_lookup_mapping_window_and_city_role(catalog, config):
         "question": amount,
         "metric_id": "signed_contract_amount",
         "dimension_ids": ["source_customer"],
-        "in_values": ["SK-0001"],
+        "dimension_filters": [{"dimension_id": "source_customer", "op": "eq", "values": ["SK-0001"]}],
     }))
     assert linked.executable is True
     assert any(item["field_id"].endswith("contract_number") and item["value"] == "SK-0001" for item in linked.plan.filters)
@@ -970,7 +970,7 @@ def test_snapshot_single_date_phrases_and_in_values_normalize(planner):
     for extra in (
         {"time_phrases": ["截至 2025-12-31"]},
         {"time_phrases": ["as_of_date=2025-12-31"]},
-        {"dimension_ids": ["as_of_date"], "in_values": ["2025-12-31"]},
+        {"dimension_filters": [{"dimension_id": "as_of_date", "op": "eq", "values": ["2025-12-31"]}]},
     ):
         res = planner.plan(question, execute=True, request=SemanticRequest.from_json({
             "question": question,
