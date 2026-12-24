@@ -1,0 +1,21 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_event
+  domain: bird_student_club
+  display_name: 社团活动
+spec:
+  description: 社团活动表，记录每场社团活动的名称、时间、类型、地点、备注与状态。(Student club event table recording
+    event name, date, type, location, notes, and status.)
+  canonical_key: bird_student_club.event.event_id
+  status: known
+  attributes:
+  - event_name
+  - event_date
+  - type
+  - notes
+  - location
+  - status
+  display_name: 社团活动

@@ -11,4 +11,5 @@ spec:
   - 所属学院
   - 学院
   - college
+  description: 专业所属的大学学院名称。(The college that houses the department offering the major.)
   status: known

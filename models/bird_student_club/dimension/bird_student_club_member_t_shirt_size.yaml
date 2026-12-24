@@ -10,4 +10,5 @@ spec:
   aliases:
   - T恤尺码
   - t shirt size
+  description: 社团成员订购T恤的尺码。(The size of tee shirt that the member wants when shirts are ordered.)
   status: known

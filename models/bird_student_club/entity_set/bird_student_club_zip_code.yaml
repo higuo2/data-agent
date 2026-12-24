@@ -1,0 +1,20 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_zip_code
+  domain: bird_student_club
+  display_name: 邮编地区
+spec:
+  description: 美国邮编地区表，记录邮编类型、所属城市、县与州信息。(US ZIP code directory table recording zip
+    code type, city, county, and state.)
+  canonical_key: bird_student_club.zip_code.zip_code
+  status: known
+  attributes:
+  - type
+  - city
+  - county
+  - state
+  - short_state
+  display_name: 邮编地区

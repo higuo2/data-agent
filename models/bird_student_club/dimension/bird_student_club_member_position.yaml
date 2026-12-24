@@ -11,4 +11,5 @@ spec:
   - 社团职务
   - 成员职位
   - member position
+  description: 成员在社团中担任的职务。(The position the member holds in the student club.)
   status: known

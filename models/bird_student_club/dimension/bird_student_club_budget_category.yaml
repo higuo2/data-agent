@@ -11,4 +11,5 @@ spec:
   - 预算类别
   - 支出类别
   - budget category
+  description: 社团预算与支出类别，如广告、食物、停车等。(The area for which the amount is budgeted, such as advertisement, food, parking.)
   status: known

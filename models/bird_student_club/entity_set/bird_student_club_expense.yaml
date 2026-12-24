@@ -1,0 +1,22 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_expense
+  domain: bird_student_club
+  display_name: 社团支出
+spec:
+  description: 社团支出明细表，记录每笔社团支出的费用金额、日期、用途说明、审批状态、关联成员与预算项。(Student club expense table
+    recording expense cost, date, description, approval status, member, and budget
+    link.)
+  canonical_key: bird_student_club.expense.expense_id
+  status: known
+  attributes:
+  - expense_description
+  - expense_date
+  - cost
+  - approved
+  - link_to_member
+  - link_to_budget
+  display_name: 社团支出

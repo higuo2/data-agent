@@ -1,0 +1,24 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_member
+  domain: bird_student_club
+  display_name: 社团成员
+spec:
+  description: 社团成员表，记录每位社团成员的姓名、邮箱、电话、社团职务、T恤尺码、所属专业与邮编。(Student club member table
+    recording member name, contact info, club position, t-shirt size, major, and hometown
+    zip code.)
+  canonical_key: bird_student_club.member.member_id
+  status: known
+  attributes:
+  - first_name
+  - last_name
+  - email
+  - position
+  - t_shirt_size
+  - phone
+  - zip
+  - link_to_major
+  display_name: 社团成员

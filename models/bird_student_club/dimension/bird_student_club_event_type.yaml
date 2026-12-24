@@ -10,4 +10,5 @@ spec:
   aliases:
   - 活动类型
   - event type
+  description: 社团活动类型，如比赛、社交、选举等。(The kind of event, such as game, social, election.)
   status: known

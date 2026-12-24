@@ -1,0 +1,20 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_income
+  domain: bird_student_club
+  display_name: 社团收入
+spec:
+  description: 社团收入明细表，记录每笔社团经费收入的金额、收款日期、资金来源、备注与经办成员。(Student club income table
+    recording fund amount, date received, funding source, notes, and member link.)
+  canonical_key: bird_student_club.income.income_id
+  status: known
+  attributes:
+  - date_received
+  - amount
+  - source
+  - notes
+  - link_to_member
+  display_name: 社团收入

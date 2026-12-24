@@ -11,4 +11,5 @@ spec:
   - 收入来源
   - 经费来源
   - income source
+  description: 社团资金/收入来源，如会费、学校拨款、赞助、筹款等。(Where the club funds come from, such as dues, school appropriation, sponsorship, fundraising.)
   status: known

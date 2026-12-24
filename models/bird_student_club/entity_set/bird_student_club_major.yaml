@@ -1,0 +1,18 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_major
+  domain: bird_student_club
+  display_name: 专业学院
+spec:
+  description: 专业与学院表，记录各大学专业名称、所属院系与所在学院。(Academic major table recording major name,
+    offering department, and college.)
+  canonical_key: bird_student_club.major.major_id
+  status: known
+  attributes:
+  - major_name
+  - department
+  - college
+  display_name: 专业学院

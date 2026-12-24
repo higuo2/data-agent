@@ -1,0 +1,15 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_attendance
+  domain: bird_student_club
+  display_name: 活动签到
+spec:
+  description: 社团活动签到表，记录每位成员参加社团活动的签到关联关系。(Event attendance table recording which
+    student club members attended each event.)
+  canonical_key: bird_student_club.attendance.link_to_event
+  status: known
+  attributes: []
+  display_name: 活动签到

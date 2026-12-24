@@ -1,0 +1,21 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_student_club_budget
+  domain: bird_student_club
+  display_name: 社团预算
+spec:
+  description: 社团预算表，记录各活动与预算类别的预算金额、已支出金额、剩余预算及活动状态。(Student club budget table recording
+    budgeted amount, spent amount, remaining balance, category, and event status.)
+  canonical_key: bird_student_club.budget.budget_id
+  status: known
+  attributes:
+  - category
+  - spent
+  - remaining
+  - amount
+  - event_status
+  - link_to_event
+  display_name: 社团预算
