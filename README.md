@@ -1,24 +1,115 @@
-# Enterprise Data Agent
+# Data Agent
 
-干净重写的企业级智能问数 Data Agent（纯 Python，无 LangGraph，模型严禁编写 SQL）。完整进度、里程碑、评测基线与未完成项见 [`progress.md`](progress.md)，开发约束见 [`AGENTS.md`](AGENTS.md)。
+基于 **UModel 语义层 + 对象图计划生成器 + 纯 Python 多步 Agent** 实现的智能问数 Data Agent。
 
-核心机制：UModel YAML 语义层（`models/`）+ 对象图计划生成器 + `QueryPlanValidator` 防扇出/多币种/口径校验 + 双引擎只读 Connector（SQLite & MySQL）+ 原生 Function Calling 多步 Data Agent（含多轮对话记忆、受控派生对比、同表多指标/`HAVING`/`MIN-MAX`、答案溯源卡片、数值防幻觉落地校验与 0 行有界自检）。
+- **模型不写 SQL**：大模型只提交含认证对象/指标/维度/过滤的 `SemanticRequest`，物理表、JOIN 路径、认证口径过滤与方言 SQL 全部由计划生成器与只读 Connector 确定性产出。
+- **一套 Agent 适配多系统多引擎**：原生支持多业务系统与数百张表共存（当前已实测 SQLite + MySQL 8.0.29 共 7 个业务库共存）；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
+- **纯 Python 原生实现**：不依赖 LangGraph 等编排框架，核心循环、工具注册、原生 Function Calling、会话记忆、计划编译、安全校验与执行器全部手写可控。
 
-## 环境准备与模型配置
+> 详细阶段进度与评测记录见 [`progress.md`](progress.md)，开发与安全红线见 [`AGENTS.md`](AGENTS.md)。
 
-Python 3.10+：
+---
+
+## 一、整体架构
+
+```mermaid
+flowchart TB
+    U["用户自然语言提问 / 多轮追问"] --> AG
+
+    subgraph AG["Data Agent 循环（纯 Python · 原生 Function Calling · 硬禁 run_sql）"]
+        R["1. 意图路由 route<br/>拦截闲聊 / 写操作 / 敏感拒绝 / 外部工具"]
+        D["2. 自主选库选表<br/>search_systems → discover_schema<br/>（词法 + 可选 Hybrid 向量检索）"]
+        L["3. 精确查证<br/>locate_value（编号只读核对）<br/>list_dimension_values（维度枚举采样）"]
+        S["4. 提交语义请求<br/>submit_semantic_query（SemanticRequest）"]
+        X["5. 只读执行与分析<br/>execute_plan / compare_results（差值·同比·占比）"]
+        F["6. 落地校验与输出<br/>final_answer（数值防幻觉校验 + 确定性溯源卡片）"]
+        R --> D --> L --> S --> X --> F
+    end
+
+    subgraph SEM["UModel 语义层与对象图编译器（确定性 · 零自由 SQL）"]
+        YM["models/ YAML 模型包<br/>entity_sets / metrics / dimensions / relationships / ambiguity_cases"]
+        PL["QueryPlanner + ObjectGraph<br/>澄清挂起恢复 · 同表多指标 · HAVING · MIN/MAX · 时间/币种策略"]
+        VL["QueryPlanValidator<br/>独立重算：防 1:N 扇出 / 跨源 JOIN / 跨币种相加 / 未认证边"]
+        RD["SqlRenderer（双引擎方言）<br/>SQLite 双引号 + strftime / MySQL 反引号 + DATE_FORMAT · 参数绑定"]
+        YM --> PL --> VL --> RD
+    end
+
+    subgraph DB["统一只读 Connector 层"]
+        CN["ReadOnlyConnector<br/>SqliteConnector（mode=ro, query_only）<br/>MySQLConnector（password_env, SET SESSION TRANSACTION READ ONLY）"]
+    end
+
+    S <--> PL
+    X <--> RD
+    RD --> CN
+    L --> CN
+```
+
+---
+
+## 二、核心流程
+
+### 1. 在线问数执行流程
+
+1. **前置路由拦截**：对显式写指令/DDL、敏感拒绝、闲聊、未配置外部工具直接短路返回，不查库、不消耗模型步数。
+2. **目录探索（Agent 自主选库）**：模型调用 `search_systems` 和 `discover_schema` 获取当前问题命中的业务系统、表、认证 `metric_id`、`allowed_dimensions` 及 `value_labels`，支持口语改写检索词；遇到编号调用 `locate_value` 参数化核对。
+3. **语义编译与安全闸**：模型提交结构化 `SemanticRequest`（禁止 `sql`/`joins`/`field_id` 等物理键）：
+   - **歧义反问**：触发角色冲突（如买方城市 vs 卖方城市）、口径歧义或汇率折算时挂起 `SessionState`，返回带选项的结构化澄清，等待用户回复后恢复执行（角色澄清严禁模型代选）。
+   - **确定性规划与校验**：沿 `status: known` 认证边做有界 BFS 生成 JOIN，自动注入指标认证过滤（如 `status = 'SIGNED'`）、快照/时间窗与多币种分组策略，经 `QueryPlanValidator` 独立复核防扇出与跨源风险。
+4. **只读执行与多步分析**：
+   - `execute_plan` 经只读 Connector 参数化执行，支持同表多指标、`HAVING`（完整聚合表达式）、`MIN`/`MAX`、组合指标（减法/比率）、主从双查询（`master_detail`）与点查/去重列举。
+   - 跨期同比/环比/差值/占比由模型拆成单期认证查询后交 `compare_results` 确定性计算，严禁模型手算或跨币种相加。
+   - **0 行有界自检**：带时间/过滤条件返回 0 行时，允许最多 1 次只读补查确认实际数据覆盖年份/范围，超限由代码层强制收口。
+5. **可信收口与多轮记忆**：
+   - `final_answer` 前执行确定性**数值防幻觉落地校验**（排除年份/编号/排名/问句阈值，拦截凭空数字与截断总数误报，有界重试 1 次）。
+   - 输出附带由 `QueryPlan` 确定性生成的**溯源卡片（`provenance`）**，并将本轮语义摘要沉淀进 `SessionState.history` 支持多轮追问下钻。
+
+### 2. 离线新库接入流程（Auto Ontology）
+
+接入新业务库不改 Agent 代码，固定走 4 步人机协同闭环：
+
+```text
+业务只读库 ──▶ cli catalog（扫表结构生成目录）
+           ──▶ cli profile（抽样起草 status: candidate 候选 YAML，可选 --enrich 辅助起草别名）
+           ──▶ 人工审核 + cli promote（核对口径与关系基数，升格为 status: known 入 models/）
+           ──▶ cli validate（全仓模型包与目录一致性静态校验）
+```
+
+> `status: candidate` 候选关系仅可用于检索召回加分，在人工 `promote` 为 `known` 前绝不可参与聚合 JOIN。
+
+---
+
+## 三、代码框架与分层
+
+仓库严格执行**单向分层依赖**（由 `tests/test_phase12.py` 自动化守护，0 循环依赖）：
+
+```text
+agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py
+```
+
+| 层级 / 模块 | 核心职责 |
+|---|---|
+| `src/enterprise_data_agent/connector.py` | 统一只读 `ReadOnlyConnector` 抽象、`SqliteConnector` 与 `MySQLConnector`（`password_env`、强制 `READ ONLY`、仅放行单条 `SELECT`）及元数据自省 |
+| `src/enterprise_data_agent/catalog/` | 目录与 UModel YAML 模型包加载/校验（`catalog.py`、`umodel.py`），以及离线只读扫库起草候选包（`ontology_profile.py`） |
+| `src/enterprise_data_agent/retrieve/` | 规则路由（`routing.py`）、三级词法 + 可选 Hybrid 向量检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、预检编排（`preflight.py`） |
+| `src/enterprise_data_agent/plan/` | `SemanticRequest` 契约（`semantic.py`）、会话与值域校验（`slots.py`）、对象图 BFS（`plan_gen.py`）、聚合/组合与点查/抽样编译器（`aggregate_compiler.py`、`lookup_compiler.py`）、规划器状态机（`planner.py`）、独立校验器（`queryplan.py`）、双引擎 SQL 渲染器（`sql_renderer.py`）、只读执行器（`executor.py`） |
+| `src/enterprise_data_agent/agent/` | 9 个只读/语义工具注册与 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影/受控派生/溯源卡片/数值落地校验/洞察（`discovery.py`）、主循环与有界恢复（`agent.py`） |
+| `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
+| `models/` | 版本化 UModel YAML 模型包（当前共存 7 个系统：`crm`、`contracts`、`sales`、`finance`、`rms`、`bird_financial`、`bird_student_club`） |
+| `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、安全上限、工具提示词；不含任何密钥或业务写死词表） |
+
+---
+
+## 四、快速运行
+
+### 1. 安装依赖
 
 ```sh
 python -m pip install -e ".[dev]"
-```
-
-如需连接真实 MySQL 数据源，按需安装可选驱动（CI 默认不装驱动、不起 MySQL）：
-
-```sh
+# 如需连接 MySQL 数据源，按需安装可选驱动：
 python -m pip install -e ".[mysql]"
 ```
 
-本系统采用**单轨模型路径**（已退役无模型词法兜底；未启用模型时 `DataAgent.run()` 明确返回 `refused: model_required`）。在项目根目录创建 `.env`（不入 Git）或 `config/local.json`（不入 Git）配置 OpenAI 兼容接口三件套（环境变量优先）：
+### 2. 配置模型接口（`.env`，不入 Git）
 
 ```env
 DATA_AGENT_MODEL_ENABLED=true
@@ -27,68 +118,32 @@ OPENAI_API_KEY=your-api-key
 OPENAI_MODEL=your-model-name
 ```
 
-可选开启混合语义检索（Hybrid Search，默认关闭保 CI 离线运行）：
-
-```env
-DATA_AGENT_EMBEDDING_ENABLED=true
-OPENAI_EMBEDDING_MODEL=BAAI/bge-m3
-```
-
-`config/default.json` 仅保存变量名、协议与安全上限，不含任何供应商地址或密钥；`pytest` 不读取 `.env`。
-
-## 运行问数 CLI
-
-单轮问数（`--brief` 输出精简结论、执行 SQL 与确定性溯源卡片 `provenance`）：
+### 3. 启动交互式问数 / 单轮查询
 
 ```sh
+# 单轮问数（--brief 输出结论、执行 SQL 与溯源卡片 provenance）
 PYTHONPATH=src python -m enterprise_data_agent \
   --catalog testdata/fixture/catalog.json \
   --umodel-pack models \
   --brief \
-  --question "SK-0001 的含税合同金额是多少？"
-```
+  --question "按买方城市统计已签合同金额和已签合同份数，按份数降序排"
 
-多轮交互式问数（支持多轮记忆下钻、澄清反问恢复；输入 `reset` 清空会话，`exit` 退出）：
-
-```sh
-PYTHONPATH=src python -m enterprise_data_agent \
-  --catalog testdata/fixture/catalog.json \
-  --umodel-pack models \
-  --interactive --brief
-```
-
-7 系统多引擎共存目录（4 夹具 SQLite + `rms` SQLite + `bird_financial` / `bird_student_club` MySQL，需先设 `BIRD_MYSQL_PASSWORD` 等环境变量）：
-
-```sh
+# 多轮交互式问数（支持多轮记忆下钻与澄清恢复；输入 reset 重置，exit 退出）
 PYTHONPATH=src python -m enterprise_data_agent \
   --catalog testdata/catalog_coexist_bird_mysql.json \
   --umodel-pack models \
   --interactive --brief
 ```
 
-## 运行测试与评测
+### 4. 验证与评测
 
 ```sh
+# 运行离线自动化测试（零 API key、零外网依赖；配置 BIRD_MYSQL_* 后自动连真 MySQL 跑全量）
 pytest
-```
 
-- 离线 CI 默认运行全部离线单测并自动跳过真实 MySQL 冒烟测试（零外网依赖、零 API key 依赖）；本地配置 `BIRD_MYSQL_HOST` / `BIRD_MYSQL_PORT` / `BIRD_MYSQL_USER` / `BIRD_MYSQL_PASSWORD` / `BIRD_MYSQL_DATABASE` 后可连真 MySQL 跑通全量测试（当前基线见 [`progress.md`](progress.md)）。
-- `.github/workflows/test.yml` 在 push / PR 上运行离线 `pytest`；`.github/workflows/model.yml` 手动触发检查模型环境变量存在性（不打印密钥）。
-- `make test` 跑测试，`make validate` 校验 `models/`，`make profile` 将候选模型包写到 `out/profile`。
-
-多库 Golden Eval 评测脚本（56 题多引擎检索与 Live 大盘，支持可选 `--embedding` 对照）：
-
-```sh
-python scripts/run_golden_eval.py --mode retrieval --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_retrieval.json
-python scripts/run_golden_eval.py --mode retrieval --embedding --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_hybrid.json
-python scripts/run_golden_eval.py --mode live --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_live.json
-```
-
-## 维护 UModel Pack
-
-```sh
-PYTHONPATH=src python -m enterprise_data_agent.cli catalog --config config/default.json --out <目录/catalog.json> --system <id>=<sqlite 文件>
+# 校验 7 系统模型包与目录一致性
 PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json
-PYTHONPATH=src python -m enterprise_data_agent.cli profile --catalog testdata/fixture/catalog.json --config config/default.json --out out/profile
-PYTHONPATH=src python -m enterprise_data_agent.cli promote --path <某个.yaml> --reviewer <名字>
+
+# 运行 56 题多引擎 Golden Eval（支持 retrieval / live 与可选 --embedding 对照）
+python scripts/run_golden_eval.py --mode retrieval --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_retrieval.json
 ```

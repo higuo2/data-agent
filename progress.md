@@ -7,7 +7,7 @@
 
 ## 一、大目标与主管验收
 
-做出**通用企业级智能问数 Data Agent**。用户用自然语言问业务数据，不必知道系统、库或表；面对几十个系统、成百上千张表，不能只命中固定问句格式。
+做出**通用智能问数 Data Agent**。用户用自然语言问业务数据，不必知道系统、库或表；面对几十个系统、成百上千张表，不能只命中固定问句格式。
 
 - **UModel**（[alibaba/UnifiedModel](https://github.com/alibaba/UnifiedModel)）：建模各业务系统的数据结构与存储位置，统一成对象图，**并据此生成可执行查询计划**（闭源/Go 缺口用 Python 补齐）。
 - **Data Agent**：纯 Python harness（不用 LangGraph），向模型暴露 9 个只读/语义工具（原生 Function Calling JSON Schema，硬禁 `run_sql`），支持多步规划、观察、澄清、执行、受控派生分析、多轮对话记忆与 0 行有界自检。
