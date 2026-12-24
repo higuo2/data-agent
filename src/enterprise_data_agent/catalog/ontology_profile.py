@@ -1,6 +1,7 @@
 # 离线候选包：扫 SQLite 表结构（相当于 INFORMATION_SCHEMA）和少量样本，写出 status=candidate 的 YAML。
 # 这里只生成候选文件，不向 Agent 注册查询工具。候选边不能进聚合，除非人审 promote 把 status 改成 known。
 from __future__ import annotations
+import csv
 import json
 import re
 from pathlib import Path
@@ -29,14 +30,147 @@ def _compile_regex_list(raw_list: Any, field_name: str) -> tuple[re.Pattern[str]
     return tuple(compiled)
 
 
+def _clean_doc_text(value: Any) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _read_csv_rows(path: Path) -> list[dict[str, str]]:
+    """读取外部数据字典 CSV：优先 utf-8-sig，兼容含 Windows-1252 / latin-1 字符的 BIRD 字典文件。"""
+    last_err: Exception | None = None
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            text = path.read_text(encoding=encoding)
+            reader = csv.DictReader(text.splitlines())
+            rows: list[dict[str, str]] = []
+            for raw in reader:
+                if not raw:
+                    continue
+                cleaned = {
+                    str(k).strip().casefold(): _clean_doc_text(v)
+                    for k, v in raw.items()
+                    if k is not None
+                }
+                if any(cleaned.values()):
+                    rows.append(cleaned)
+            return rows
+        except UnicodeDecodeError as exc:
+            last_err = exc
+            continue
+    if last_err is not None:
+        raise ValueError(f"failed to decode descriptions CSV {path}: {last_err}") from last_err
+    return []
+
+
+def _format_dict_column_desc(row: dict[str, str], orig_col: str) -> str:
+    """将 BIRD 格式或通用列注释格式的语义名、列描述与值说明拼为紧凑单行描述（自动去重）。"""
+    parts: list[str] = []
+    semantic_name = row.get("column_name") or row.get("display_name") or ""
+    if semantic_name and semantic_name.casefold() != orig_col.casefold():
+        parts.append(semantic_name)
+    desc = row.get("column_description") or row.get("description") or row.get("comment") or ""
+    if desc and desc.casefold() not in {p.casefold() for p in parts}:
+        parts.append(desc)
+    val_desc = row.get("value_description") or row.get("values") or ""
+    if val_desc and val_desc.casefold() not in {p.casefold() for p in parts}:
+        parts.append(f"Values: {val_desc}")
+    return "; ".join(parts)
+
+
+def load_column_descriptions(path: Path) -> dict[str, dict[str, Any]]:
+    """加载外部数据字典 CSV（单个汇总 CSV 或目录，兼容 BIRD database_description/*.csv 与通用列注释表）。
+
+    返回按表名（casefold）索引的字典：
+      {table_key: {"description": str, "grain": str, "columns": {col_key: str}}}
+    """
+    src = Path(path)
+    if not src.exists():
+        raise ValueError(f"descriptions path not found: {path}")
+    csv_files = [src] if src.is_file() else sorted(p for p in src.glob("*.csv") if p.is_file())
+    if not csv_files:
+        raise ValueError(f"no CSV files found under descriptions path: {path}")
+
+    out: dict[str, dict[str, Any]] = {}
+
+    def _bucket(tname: str) -> dict[str, Any]:
+        key = tname.strip().casefold()
+        return out.setdefault(key, {"description": "", "grain": "", "columns": {}})
+
+    for csv_path in csv_files:
+        rows = _read_csv_rows(csv_path)
+        if not rows:
+            continue
+        headers = set(rows[0].keys())
+        has_table_col = bool(headers & {"table_name", "table"})
+        is_tables_meta = csv_path.stem.casefold() in {"tables", "_tables", "table_descriptions"}
+        if has_table_col and (is_tables_meta or not (headers & {"original_column_name", "column_name", "column"})):
+            for row in rows:
+                tname = row.get("table_name") or row.get("table") or ""
+                if not tname:
+                    continue
+                bucket = _bucket(tname)
+                tdesc = row.get("table_description") or row.get("description") or row.get("comment") or ""
+                if tdesc:
+                    bucket["description"] = tdesc
+                grain = row.get("grain") or ""
+                if grain:
+                    bucket["grain"] = grain
+            continue
+        for row in rows:
+            tname = (row.get("table_name") or row.get("table") or "") if has_table_col else csv_path.stem
+            if not tname:
+                continue
+            bucket = _bucket(tname)
+            tdesc = row.get("table_description") or ""
+            if tdesc and not bucket["description"]:
+                bucket["description"] = tdesc
+            grain = row.get("grain") or ""
+            if grain and not bucket["grain"]:
+                bucket["grain"] = grain
+            orig_col = row.get("original_column_name") or row.get("column") or row.get("column_name") or ""
+            if not orig_col:
+                continue
+            col_desc = _format_dict_column_desc(row, orig_col)
+            if col_desc:
+                bucket["columns"][orig_col.casefold()] = col_desc
+    return out
+
+
+def _resolve_system_descriptions(
+    system_id: str,
+    src_desc: Any,
+    global_descriptions: Path | dict[str, Path] | None,
+) -> dict[str, dict[str, Any]]:
+    if src_desc:
+        return load_column_descriptions(Path(src_desc))
+    if isinstance(global_descriptions, dict):
+        chosen = global_descriptions.get(system_id) or global_descriptions.get("*")
+        if not chosen:
+            return {}
+        base = Path(chosen)
+        if not base.exists():
+            raise ValueError(f"descriptions path not found: {base}")
+        sub = base / system_id
+        return load_column_descriptions(sub if sub.is_dir() else base)
+    if global_descriptions is not None:
+        base = Path(global_descriptions)
+        if not base.exists():
+            raise ValueError(f"descriptions path not found: {base}")
+        sub = base / system_id
+        if sub.is_dir():
+            return load_column_descriptions(sub)
+        return load_column_descriptions(base)
+    return {}
+
+
 def catalog_from_sources(
     sources: list[dict[str, Any]],
     catalog_out: Path,
     config: dict[str, Any],
     *,
     connector_for: Callable[[Any], Any] | None = None,
+    descriptions_dir: Path | dict[str, Path] | None = None,
 ) -> dict[str, Any]:
-    """引擎无关只读扫库生成目录：支持 SQLite 与 MySQL，经 ReadOnlyConnector 统一自省并 Fail-Closed 校验列覆盖。"""
+    """引擎无关只读扫库生成目录：支持 SQLite 与 MySQL，经 ReadOnlyConnector 统一自省并合并原生注释与外部数据字典 CSV。"""
     if not sources:
         raise ValueError("at least one source is required")
     exclude_tables = _compile_regex_list(
@@ -87,12 +221,24 @@ def catalog_from_sources(
             })
         else:
             raise ValueError(f"unsupported engine: {engine!r}")
+        sys_dict = _resolve_system_descriptions(system_id, src.get("descriptions_dir"), descriptions_dir)
         names = connector.list_tables()
+        comments_fn = getattr(connector, "table_comments", None)
+        db_table_comments: dict[str, str] = comments_fn() if callable(comments_fn) else {}
         tables = []
         for name in names:
             if not _IDENT.fullmatch(name) or any(pat.search(name) for pat in exclude_tables):
                 continue
-            tables.append(_table_dict(connector, name))
+            tmeta = sys_dict.get(name.casefold()) or {}
+            tdesc = str(tmeta.get("description") or "").strip() or str(db_table_comments.get(name) or "").strip()
+            tgrain = str(tmeta.get("grain") or "").strip()
+            col_descs = tmeta.get("columns") if isinstance(tmeta.get("columns"), dict) else None
+            tables.append(_table_dict(
+                connector, name,
+                table_description=tdesc,
+                table_grain=tgrain,
+                column_descriptions=col_descs,
+            ))
         entry["tables"] = tables
         systems.append(entry)
     return {"dataset": "catalog-from-sources", "systems": systems}
@@ -102,22 +248,145 @@ def catalog_from_sqlite(
     databases: list[tuple[str, Path]],
     catalog_out: Path,
     config: dict[str, Any],
+    *,
+    descriptions_dir: Path | dict[str, Path] | None = None,
 ) -> dict[str, Any]:
-    """从 sqlite_master 和 PRAGMA 写出目录。支持按配置排除技术/备份表，不写指标。"""
+    """从 sqlite_master 和 PRAGMA 写出目录。支持按配置排除技术/备份表与合并外部数据字典，不写指标。"""
     if not databases:
         raise ValueError("at least one database is required")
     sources = [{"system_id": sid, "engine": "sqlite", "database_file": db} for sid, db in databases]
-    result = catalog_from_sources(sources, catalog_out, config)
+    result = catalog_from_sources(sources, catalog_out, config, descriptions_dir=descriptions_dir)
     result["dataset"] = "catalog-from-sqlite"
     return result
 
 
-def _table_dict(connector: Any, name: str) -> dict[str, Any]:
-    columns = connector.describe_table(name)
-    if not columns or any(not str(c.get("name") or "").strip() for c in columns):
+def _synthesize_table_description(
+    name: str,
+    columns: list[dict[str, Any]],
+    foreign_keys: list[dict[str, str]],
+) -> str:
+    """当源库无 TABLE_COMMENT 且外部字典无 tables.csv 时，从列描述与外键确定性归纳兜底表描述（零 LLM 依赖）。"""
+    col_bits: list[str] = []
+    for col in columns:
+        raw = _clean_doc_text(col.get("description"))
+        if not raw:
+            continue
+        # 只取列描述的主语义短语（去掉过长的 Values 枚举列表），避免表描述冗余。
+        head = raw.split("; Values:", 1)[0].split("Values:", 1)[0].strip(" ;")
+        if head and head.casefold() not in {b.casefold() for b in col_bits}:
+            col_bits.append(head)
+        if len(col_bits) >= 6:
+            break
+    if not col_bits:
+        return ""
+    pks = [str(c["name"]) for c in columns if c.get("primary_key")]
+    fk_tables = list(dict.fromkeys(str(fk.get("references_table") or "") for fk in foreign_keys if fk.get("references_table")))
+    meta: list[str] = []
+    if pks:
+        meta.append(f"key: {', '.join(pks)}")
+    if fk_tables:
+        meta.append(f"links: {', '.join(fk_tables)}")
+    prefix = f"Table {name} ({'; '.join(meta)})" if meta else f"Table {name}"
+    return f"{prefix}: {', '.join(col_bits)}"
+
+
+def enrich_catalog_descriptions(
+    document: dict[str, Any],
+    complete_fn: Any,
+) -> dict[str, Any]:
+    """离线按系统批量调用 LLM 为缺失原生注释的表起草简洁中英双语表级 description 与 grain（仅填缺失项，绝不改列名/主键/外键）。"""
+    system_prompt = (
+        "Return ONLY a valid JSON object mapping each table 'name' to "
+        '{"description": "concise bilingual (English + Simplified Chinese) business noun description of the table", '
+        '"grain": "short row grain like \'one row per <entity>\'"}. '
+        "Ground strictly in the provided columns, column descriptions, and foreign keys. "
+        "Include standard domain noun synonyms (e.g. client/customer, loan contract) when justified by columns. "
+        "Never invent columns, SQL, or question sentences."
+    )
+    for system in document.get("systems") or []:
+        tables = [t for t in (system.get("tables") or []) if isinstance(t, dict)]
+        targets = [
+            t for t in tables
+            if not str(t.get("description") or "").strip()
+            or str(t.get("description") or "").startswith(f"Table {t.get('name')} ")
+        ]
+        if not targets:
+            continue
+        payload_in = {
+            "system_id": system.get("system_id"),
+            "system_description": system.get("description") or "",
+            "tables": [
+                {
+                    "name": t.get("name"),
+                    "columns": [
+                        {"name": c.get("name"), "type": c.get("type"), "pk": bool(c.get("primary_key")), "description": c.get("description") or ""}
+                        for c in (t.get("columns") or [])
+                    ],
+                    "foreign_keys": t.get("foreign_keys") or [],
+                }
+                for t in targets
+            ],
+        }
+        try:
+            resp = complete_fn([
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(payload_in, ensure_ascii=False)},
+            ])
+        except ValueError:
+            continue
+        if not isinstance(resp, dict):
+            continue
+        for t in targets:
+            suggestion = resp.get(str(t.get("name") or ""))
+            if not isinstance(suggestion, dict):
+                continue
+            desc = _clean_doc_text(suggestion.get("description"))
+            if desc:
+                t["description"] = desc
+            grain = _clean_doc_text(suggestion.get("grain"))
+            if grain and (not t.get("grain") or str(t.get("grain")).startswith("one row per ")):
+                t["grain"] = grain
+    return document
+
+
+def _table_dict(
+    connector: Any,
+    name: str,
+    *,
+    table_description: str = "",
+    table_grain: str = "",
+    column_descriptions: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    raw_columns = connector.describe_table(name)
+    if not raw_columns or any(not str(c.get("name") or "").strip() for c in raw_columns):
         raise ValueError(f"table {name} has no valid columns")
+    columns: list[dict[str, Any]] = []
+    for col in raw_columns:
+        entry = dict(col)
+        existing = _clean_doc_text(entry.get("description"))
+        ext = ""
+        if column_descriptions:
+            col_name = str(entry.get("name") or "")
+            ext = _clean_doc_text(column_descriptions.get(col_name.casefold()) or column_descriptions.get(col_name))
+        if ext and not existing:
+            entry["description"] = ext
+        elif ext and existing and ext.casefold() != existing.casefold():
+            entry["description"] = f"{existing}; {ext}"
+        else:
+            entry["description"] = existing
+        columns.append(entry)
     foreign_keys = connector.list_foreign_keys(name)
-    return {"name": name, "description": "", "grain": "", "columns": columns, "foreign_keys": foreign_keys}
+    desc = _clean_doc_text(table_description)
+    if not desc:
+        desc = _synthesize_table_description(name, columns, foreign_keys)
+    grain = _clean_doc_text(table_grain)
+    return {
+        "name": name,
+        "description": desc,
+        "grain": grain,
+        "columns": columns,
+        "foreign_keys": foreign_keys,
+    }
 
 
 _TIME_TYPES = {"date", "datetime", "timestamp"}
@@ -145,7 +414,8 @@ def profile_catalog(
     open_fn = connector_for or (lambda target: open_connector(target, config))
     docs: list[dict[str, Any]] = []
     value_roles: dict[str, list[str]] = {}
-    pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]]]] = []
+    value_domains: dict[str, list[str]] = {}
+    pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]], set[str]]] = []
     schemas: list[tuple[Any, list[tuple[str, str, bool]], list[dict[str, str]]]] = []
     pk_by_table: dict[str, str] = {}
     for table in catalog.tables:
@@ -179,12 +449,13 @@ def profile_catalog(
             emitted_dims.add(name)
             for value in values:
                 value_roles.setdefault(value, []).append(str(doc["metadata"]["name"]))
+                value_domains.setdefault(value, []).append(table.system_id)
         for col_name, col_type, is_pk in columns:
             if is_pk or col_name in emitted_dims or not _is_time_column(col_name, col_type):
                 continue
             docs.append(_time_dimension(table, col_name))
-        pending.append((table, columns, labels))
         fk_cols = {str(fk.get("column") or "") for fk in all_fks}
+        pending.append((table, columns, labels, fk_cols))
         for name, values in identifiers.items():
             if name in fk_cols:
                 continue
@@ -195,17 +466,19 @@ def profile_catalog(
         value for value, roles in value_roles.items()
         if len(dict.fromkeys(roles)) > 1
     }
-    for table, columns, labels in pending:
+    for table, columns, labels, fk_cols in pending:
         # 同一个值出现在两列里是角色歧义，不当成指标口径。
         private = {
             name: values for name, values in labels.items()
             if not any(value in shared for value in values)
         }
-        docs.extend(_metric_drafts(table, columns, private, settings["metric_question"]))
+        docs.extend(_metric_drafts(table, columns, private, settings["metric_question"], fk_cols=fk_cols))
     for value, roles in value_roles.items():
         unique = list(dict.fromkeys(roles))
         if len(unique) > 1:
-            docs.append(_value_ambiguity(value, unique, settings["value_question"]))
+            domains = list(dict.fromkeys(value_domains.get(value) or []))
+            domain = domains[0] if len(domains) == 1 else "shared"
+            docs.append(_value_ambiguity(value, unique, settings["value_question"], domain=domain))
     return docs
 
 
@@ -632,14 +905,25 @@ def _infer_implicit_fks(
     return inferred
 
 
+def _is_id_column(name: str, fk_cols: set[str]) -> bool:
+    folded = name.casefold()
+    return name in fk_cols or folded == "id" or folded.endswith("_id")
+
+
 def _metric_drafts(
     table: Table,
     columns: list[tuple[str, str, bool]],
     labels: dict[str, list[str]],
     metric_question: str,
+    *,
+    fk_cols: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """每个数值列配每个少取值文本列的每个值，各写一份候选指标。不挑哪个值才算数。"""
-    numeric = [name for name, typ, is_pk in columns if not is_pk and typ.casefold() in _NUMERIC]
+    """每个非主键/非外键/非 ID 的数值列配每个少取值文本列的每个值，各写一份候选指标。不挑哪个值才算数。"""
+    excluded = fk_cols or set()
+    numeric = [
+        name for name, typ, is_pk in columns
+        if not is_pk and not _is_id_column(name, excluded) and typ.casefold() in _NUMERIC
+    ]
     drafts: list[dict[str, Any]] = []
     for measure in numeric:
         grouped: list[tuple[str, str]] = []
@@ -681,11 +965,14 @@ def _metric_drafts(
     return drafts
 
 
-def _value_ambiguity(value: str, roles: list[str], value_question: str) -> dict[str, Any]:
+def _value_ambiguity(
+    value: str, roles: list[str], value_question: str, *, domain: str | None = None,
+) -> dict[str, Any]:
+    resolved_domain = str(domain or "").strip() or roles[0].split("_", 1)[0]
     return _doc(
         "ambiguity_case",
         _stem(f"value_{value}"),
-        roles[0].split("_", 1)[0],
+        resolved_domain,
         {
             "value": value,
             "candidate_roles": roles,
@@ -736,37 +1023,75 @@ def _schema_context(catalog: Catalog | None) -> tuple[dict[str, str], dict[str, 
     return sys_desc, tbl_desc, col_desc
 
 
+def _apply_enrichment(doc: dict[str, Any], suggestion: dict[str, Any]) -> bool:
+    """将单条 LLM 建议写入 candidate 文档，返回是否实际写入了任何增强字段。"""
+    spec = doc["spec"]
+    changed = False
+    if doc["kind"] == "entity_set":
+        display = str(suggestion.get("display_name") or "").strip()
+        if display and not spec.get("display_name"):
+            spec["display_name"] = display
+            doc["metadata"]["display_name"] = display
+            changed = True
+    else:
+        existing = [str(a) for a in spec.get("aliases") or [] if str(a).strip()]
+        extra = [str(a).strip() for a in suggestion.get("aliases") or [] if str(a).strip()]
+        if extra:
+            merged = list(dict.fromkeys([*existing, *extra]))
+            if merged != existing:
+                spec["aliases"] = merged
+                changed = True
+        if doc["kind"] == "dimension" and isinstance(suggestion.get("value_labels"), dict):
+            cleaned_vl = {
+                str(k).strip(): [str(v).strip() for v in vals if str(v).strip()]
+                for k, vals in suggestion["value_labels"].items()
+                if str(k).strip() and isinstance(vals, list) and any(str(v).strip() for v in vals)
+            }
+            if cleaned_vl:
+                spec["value_labels"] = cleaned_vl
+                changed = True
+    desc = str(suggestion.get("description") or "").strip()
+    if desc and not spec.get("description"):
+        spec["description"] = desc
+        changed = True
+    spec["status"] = "candidate"
+    return changed
+
+
 def enrich_proposals(
     docs: list[dict[str, Any]],
     complete_fn: Any,
     *,
-    batch_size: int = 12,
+    batch_size: int = 6,
     catalog: Catalog | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """离线分批调用 LLM 为 candidate 指标/维度/实体/关联起草中文业务名词 aliases、display_name 与 description。
-    绝不修改 status（保持 candidate）、物理列或过滤口径；单批解析失败不影响其余批次。"""
+    """离线分批调用 LLM 为 candidate 指标/维度/实体/关联起草双语业务名词 aliases、display_name、value_labels 与 description。
+    绝不修改 status（保持 candidate）、物理列或过滤口径；单批解析/截断失败时自动二分重试，避免静默丢批。"""
     targets = [
         doc for doc in docs
         if doc.get("kind") in {"metric_set", "dimension", "entity_set", "entity_set_link"}
         and str((doc.get("spec") or {}).get("status") or "").casefold() == "candidate"
     ]
+    if stats is not None:
+        stats.update({"targets": len(targets), "enriched": 0, "failed_batches": 0})
     if not targets:
         return docs
     sys_desc, tbl_desc, col_desc = _schema_context(catalog)
     step = max(1, int(batch_size))
     system_prompt = (
         "Return ONLY a valid JSON object mapping each candidate 'name' to "
-        '{"aliases": ["3-5 concise Simplified Chinese business noun aliases"], '
+        '{"aliases": ["3-6 concise bilingual business noun aliases: Simplified Chinese + standard English domain nouns from table/column descriptions"], '
         '"display_name": "short Chinese entity noun (for entity_set only)", '
-        '"value_labels": {"RAW_ENUM_CODE": ["Chinese label synonyms"] (for dimension with English/code values only)}, '
-        '"description": "concise Simplified Chinese meaning"}. '
+        '"value_labels": {"RAW_ENUM_CODE": ["concise Chinese and English domain labels from column_description"] (for dimension with code/enum values only)}, '
+        '"description": "concise bilingual meaning grounded in table_description/column_description"}. '
         "Use the provided table_description/column_description context. "
-        "For entity_set_link, aliases MUST be short Chinese nouns naming the target table/detail "
+        "For entity_set_link, aliases MUST be short nouns naming the target table/detail "
         "(e.g. target entity/document noun), NEVER technical suffixes like '链接', '关系', '关联', or 'ID'. "
         "Output short noun-level aliases only; never invent SQL, markdown prose, or question sentences."
     )
-    for start in range(0, len(targets), step):
-        batch = targets[start : start + step]
+
+    def _build_summary(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
         summary = []
         for doc in batch:
             spec = doc.get("spec") or {}
@@ -792,44 +1117,36 @@ def enrich_proposals(
                 item["to"] = to_ref
                 item["target_table_description"] = tbl_desc.get(to_ref.rpartition(".")[0], "")
             summary.append(item)
+        return summary
+
+    def _run_batch(batch: list[dict[str, Any]]) -> None:
         messages = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(summary, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(_build_summary(batch), ensure_ascii=False)},
         ]
         try:
             payload = complete_fn(messages)
         except ValueError:
-            continue
+            payload = None
         if not isinstance(payload, dict):
-            continue
+            if len(batch) > 1:
+                mid = len(batch) // 2
+                _run_batch(batch[:mid])
+                _run_batch(batch[mid:])
+                return
+            if stats is not None:
+                stats["failed_batches"] += 1
+            return
         for doc in batch:
             name = str(doc["metadata"]["name"])
             suggestion = payload.get(name)
             if not isinstance(suggestion, dict):
                 continue
-            spec = doc["spec"]
-            if doc["kind"] == "entity_set":
-                display = str(suggestion.get("display_name") or "").strip()
-                if display and not spec.get("display_name"):
-                    spec["display_name"] = display
-                    doc["metadata"]["display_name"] = display
-            else:
-                existing = [str(a) for a in spec.get("aliases") or [] if str(a).strip()]
-                extra = [str(a).strip() for a in suggestion.get("aliases") or [] if str(a).strip()]
-                if extra:
-                    spec["aliases"] = list(dict.fromkeys([*existing, *extra]))
-                if doc["kind"] == "dimension" and isinstance(suggestion.get("value_labels"), dict):
-                    cleaned_vl = {
-                        str(k).strip(): [str(v).strip() for v in vals if str(v).strip()]
-                        for k, vals in suggestion["value_labels"].items()
-                        if str(k).strip() and isinstance(vals, list) and any(str(v).strip() for v in vals)
-                    }
-                    if cleaned_vl:
-                        spec["value_labels"] = cleaned_vl
-            desc = str(suggestion.get("description") or "").strip()
-            if desc and not spec.get("description"):
-                spec["description"] = desc
-            spec["status"] = "candidate"
+            if _apply_enrichment(doc, suggestion) and stats is not None:
+                stats["enriched"] += 1
+
+    for start in range(0, len(targets), step):
+        _run_batch(targets[start : start + step])
     return docs
 
 

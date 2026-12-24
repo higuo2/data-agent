@@ -1,0 +1,17 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_card
+  domain: bird_financial
+  display_name: 银行卡
+spec:
+  description: 银行卡信息表，记录每张银行卡的详细信息，包括银行卡ID、分配ID、银行卡类型和发行日期。 (Credit card information table, recording detailed information for each credit card, including card ID, disposition ID, card type, and issue date.)
+  canonical_key: bird_financial.card.card_id
+  status: known
+  attributes:
+  - disp_id
+  - type
+  - issued
+  display_name: 银行卡

@@ -1,0 +1,20 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_loan
+  domain: bird_financial
+  display_name: 贷款
+spec:
+  description: 贷款信息表，记录每笔贷款的详细信息，包括贷款ID、账户ID、贷款批准日期、贷款金额、贷款期限、每月还款额和还款状态。 (Loan information table, recording detailed information for each loan, including loan ID, account ID, loan approval date, loan amount, loan duration, monthly payment, and repayment status.)
+  canonical_key: bird_financial.loan.loan_id
+  status: known
+  attributes:
+  - account_id
+  - date
+  - amount
+  - duration
+  - payments
+  - status
+  display_name: 贷款

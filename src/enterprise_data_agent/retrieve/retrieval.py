@@ -61,6 +61,7 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
         return {"enabled": False, "weight": 0.0, "min_cosine": 0.35}
     weight = float(raw.get("weight", 0.55))
     min_cos = float(raw.get("min_cosine", 0.35))
+    metric_min_cos = float(raw.get("metric_evidence_min_cosine", 0.78))
     timeout = float(raw.get("timeout_seconds", 15))
     batch_size = int(raw.get("batch_size", 32))
     max_chars = int(raw.get("max_chars", 1500))
@@ -68,6 +69,8 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("retrieval.embedding.weight must be between 0.0 and 2.0")
     if not -1.0 <= min_cos <= 1.0:
         raise ValueError("retrieval.embedding.min_cosine must be between -1.0 and 1.0")
+    if not -1.0 <= metric_min_cos <= 1.0:
+        raise ValueError("retrieval.embedding.metric_evidence_min_cosine must be between -1.0 and 1.0")
     if not 1.0 <= timeout <= 120.0:
         raise ValueError("retrieval.embedding.timeout_seconds must be between 1 and 120")
     if not 1 <= batch_size <= 256:
@@ -90,6 +93,7 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "cache_path": str(raw.get("cache_path") or ""),
         "weight": weight,
         "min_cosine": min_cos,
+        "metric_evidence_min_cosine": metric_min_cos,
         "batch_size": batch_size,
         "max_chars": max_chars,
     }
@@ -266,6 +270,52 @@ class _EmbeddingIndex:
                     out[doc_id] = min(1.0, rel)
         return out
 
+    def max_similarity(self, query: str, texts: list[str]) -> float:
+        """返回 query 与一组短标签之间的最大余弦相似度（复用向量缓存），未启用或失败返回 0.0。"""
+        if not self._embedder or not query or not texts:
+            return 0.0
+        self._load_cache()
+        qclip = self._clip(query)
+        qkey = self._key(qclip)
+        unique_texts = list(dict.fromkeys(self._clip(t) for t in texts if self._clip(t)))
+        if not unique_texts:
+            return 0.0
+        missing: dict[str, str] = {}
+        if qkey not in self._vectors:
+            missing[qkey] = qclip
+        for text in unique_texts:
+            tkey = self._key(text)
+            if tkey not in self._vectors and tkey not in missing:
+                missing[tkey] = text
+        if missing:
+            keys_list = list(missing.keys())
+            texts_list = [missing[k] for k in keys_list]
+            updated = False
+            for start in range(0, len(texts_list), self._batch_size):
+                b_keys = keys_list[start:start + self._batch_size]
+                b_texts = texts_list[start:start + self._batch_size]
+                try:
+                    vecs = self._embedder(b_texts)
+                    for ckey, vec in zip(b_keys, vecs):
+                        if vec:
+                            self._vectors[ckey] = vec
+                            updated = True
+                except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
+                    return 0.0
+            if updated:
+                self._save_cache()
+        qvec = self._vectors.get(qkey)
+        if not qvec:
+            return 0.0
+        best = 0.0
+        for text in unique_texts:
+            tvec = self._vectors.get(self._key(text))
+            if tvec:
+                cos = _cosine(qvec, tvec)
+                if cos > best:
+                    best = cos
+        return best
+
 
 class SemanticRetriever:
     def __init__(
@@ -331,6 +381,21 @@ class SemanticRetriever:
         if default is not None:
             return default
         raise KeyError(name)
+
+    def metric_semantic_evidence(self, question: str, metric: dict[str, Any]) -> float:
+        """向量语义兜底证据：仅在开启 Embedding 且纯词法 0 命中时用于跨语言/繁简/同义表达放行，仍受高阈值约束。"""
+        if not self._emb.active():
+            return 0.0
+        labels = [
+            str(x).strip()
+            for x in [metric.get("display_name"), *(metric.get("aliases") or []), metric.get("description")]
+            if str(x or "").strip()
+        ]
+        if not labels:
+            return 0.0
+        cos = self._emb.max_similarity(question, labels)
+        threshold = float(self._emb_cfg.get("metric_evidence_min_cosine", 0.78))
+        return cos if cos >= threshold else 0.0
 
     def _ngram_sizes(self) -> tuple[int, ...]:
         values = self.settings["character_ngram_sizes"]

@@ -175,48 +175,7 @@ def _system_of(model_id: str) -> str:
     return model_id.split(".")[0] if "." in model_id else ""
 
 
-def _grain_phrases(declared: str, catalog_grain: str) -> tuple[list[str], list[str]]:
-    """Split grain phrases into meaningful word sequences (stop words removed).
-
-    `one row per contract` -> [contract]; `one row per contract item` -> [contract, item].
-    """
-    stop = {"one", "row", "per", "the", "a", "an", "of", "for"}
-
-    def phrases(text: str) -> list[str]:
-        norm = " ".join(str(text).casefold().split())
-        if not norm:
-            return []
-        return [w for w in norm.replace(",", " ").split() if w and w not in stop]
-
-    return phrases(declared), phrases(catalog_grain)
-
-
-def _is_field_grain(declared) -> bool:
-    """A fact grain given as grain-key fields (e.g. `contract_id` or a list of
-    field names) carries keys, not a descriptive noun, so descriptive containment
-    is skipped; row granularity is enforced elsewhere by the grain-key list."""
-    if isinstance(declared, list):
-        return True
-    s = str(declared or "")
-    return "_id" in s or s.endswith("_id") or "." in s
-
-
-def _grain_compatible(declared, catalog_grain: str) -> bool:
-    """Grain compatibility via word-boundary equivalence, never substring containment.
-
-    `contract` must NOT match `one row per contract item` (they have different
-    word sequences). Shorthand `contract` is accepted only when the catalog
-    phrase reduces to exactly the same [contract] sequence. A declared
-    grain-key list (field-name grain) is compatible.
-    """
-    if declared is None or str(declared or "") == "":
-        return True  # nothing claimed
-    if _is_field_grain(declared):
-        return True  # key-list grain; checked against the fact grain keys, not the phrase
-    a, b = _grain_phrases(str(declared), str(catalog_grain))
-    if not a or not b:
-        return True
-    return a == b
+from ..catalog.umodel import grain_compatible as _grain_compatible
 
 
 def format_expired_caveat(config: dict[str, Any], expired: dict[str, Any] | None) -> tuple[str, str]:

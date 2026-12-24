@@ -231,6 +231,7 @@ class MySQLConnector:
         self.read_timeout = read_timeout
         self.charset = charset
         self._driver = driver
+        self._table_comments: dict[str, str] | None = None
 
     def _connect(self) -> Any:
         password = os.environ.get(self.password_env)
@@ -282,11 +283,25 @@ class MySQLConnector:
 
     def list_tables(self) -> list[str]:
         _, rows = self.execute(
-            "SELECT TABLE_NAME FROM information_schema.TABLES "
+            "SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES "
             "WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
             [self.database],
         )
-        return [str(row[0]) for row in rows if row and row[0]]
+        comments: dict[str, str] = {}
+        names: list[str] = []
+        for row in rows:
+            if not row or not row[0]:
+                continue
+            name = str(row[0])
+            names.append(name)
+            comments[name] = str(row[1] or "").strip() if len(row) > 1 else ""
+        self._table_comments = comments
+        return names
+
+    def table_comments(self) -> dict[str, str]:
+        if self._table_comments is None:
+            self.list_tables()
+        return dict(self._table_comments or {})
 
     def describe_table(self, table_name: str) -> list[dict[str, Any]]:
         if not _IDENT_RE.fullmatch(str(table_name or "")):

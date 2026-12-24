@@ -10,9 +10,14 @@ spec:
   aliases:
   - 银行客户性别
   - client gender
+  description: 客户的性别。 (The gender of the client.)
   value_labels:
     M:
     - 男性
+    - 男
+    - male
     F:
     - 女性
+    - 女
+    - female
   status: known

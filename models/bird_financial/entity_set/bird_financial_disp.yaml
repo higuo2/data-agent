@@ -1,0 +1,17 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_disp
+  domain: bird_financial
+  display_name: 分配
+spec:
+  description: 账户分配信息表，记录账户与客户之间的关系，包括分配ID、客户ID、账户ID和分配类型。 (Disposition information table, recording the relationship between accounts and clients, including disposition ID, client ID, account ID, and disposition type.)
+  canonical_key: bird_financial.disp.disp_id
+  status: known
+  attributes:
+  - client_id
+  - account_id
+  - type
+  display_name: 分配

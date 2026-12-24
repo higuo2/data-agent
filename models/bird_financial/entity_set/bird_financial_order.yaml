@@ -1,0 +1,19 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_order
+  domain: bird_financial
+  display_name: 订单
+spec:
+  description: 订单信息表，记录每个订单的详细信息，包括订单ID、账户ID、收款银行、收款账户、转账金额和支付目的。 (Order information table, recording detailed information for each order, including order ID, account ID, recipient bank, recipient account, debited amount, and payment purpose.)
+  canonical_key: bird_financial.order.order_id
+  status: known
+  attributes:
+  - account_id
+  - bank_to
+  - account_to
+  - amount
+  - k_symbol
+  display_name: 订单

@@ -551,6 +551,8 @@ class QueryPlanner:
             self.config,
             strip_generic=True,
         )
+        if score <= 0.0:
+            score = self.preflight.retriever.metric_semantic_evidence(question, metric)
         if 0.0 < score < 0.7 and str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"} and question_has_phrase(question, self.config, "count_phrases"):
             return 0.7
         return score

@@ -10,13 +10,22 @@ spec:
   aliases:
   - 贷款状态
   - loan status
+  description: 贷款的还款状态 (The repayment status of a loan.)
   value_labels:
     A:
     - 已结清无违约
+    - 合同结束，无问题
+    - Contract finished, no problems
     B:
     - 已结束有违约
+    - 合同结束，贷款未还
+    - Contract finished, loan not paid
     C:
     - 正常还款中
+    - 合同进行中，正常
+    - Running contract, OK so far
     D:
     - 违约欠款中
+    - 合同进行中，客户欠债
+    - Running contract, client in debt
   status: known

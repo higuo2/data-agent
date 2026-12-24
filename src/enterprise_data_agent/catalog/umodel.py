@@ -199,7 +199,8 @@ _GRAIN_GUARD = ("current_filter", "role_filter", "role_filter_required")
 def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
     """只读 YAML 和 catalog.json。返回 `路径: 原因`，空列表表示通过。"""
     root = Path(pack)
-    tables = _catalog_tables(catalog_path)
+    table_grains = _catalog_table_grains(catalog_path)
+    tables = set(table_grains)
     files = sorted(root.rglob("*.yaml")) + sorted(root.rglob("*.yml"))
     problems: list[str] = []
     metric_ids: set[str] = set()
@@ -233,6 +234,13 @@ def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
             if _pack_table_ref(ref) not in tables:
                 problems.append(f"{path}: {label} {ref!r} is not a catalog table")
         if kind == "metric_set":
+            model_ref = _pack_table_ref(str(spec.get("model") or ""))
+            mgrain = spec.get("grain")
+            if model_ref in table_grains and mgrain and table_grains[model_ref]:
+                if not grain_compatible(mgrain, table_grains[model_ref]):
+                    problems.append(
+                        f"{path}: metric grain {mgrain!r} conflicts with catalog table grain {table_grains[model_ref]!r}"
+                    )
             composition = spec.get("composition")
             if isinstance(composition, dict):
                 for key in ("numerator", "denominator", "minuend", "subtrahend"):
@@ -278,13 +286,36 @@ def _pack_table_ref(value: str) -> str:
     return ""
 
 
-def _catalog_tables(catalog_path: Path) -> set[str]:
+def _catalog_table_grains(catalog_path: Path) -> dict[str, str]:
     raw = json.loads(Path(catalog_path).read_text(encoding="utf-8"))
-    tables: set[str] = set()
+    grains: dict[str, str] = {}
     for system in raw.get("systems") or []:
         sid = str(system.get("system_id") or "")
         for table in system.get("tables") or []:
             name = str(table.get("name") or "")
             if sid and name:
-                tables.add(f"{sid}.{name}")
-    return tables
+                grains[f"{sid}.{name}"] = str(table.get("grain") or "")
+    return grains
+
+
+def _catalog_tables(catalog_path: Path) -> set[str]:
+    return set(_catalog_table_grains(catalog_path))
+
+
+_GRAIN_STOP_WORDS = frozenset({"one", "row", "per", "the", "a", "an", "of", "for"})
+
+
+def grain_compatible(declared: Any, catalog_grain: str) -> bool:
+    """粒度词序列等价检查（供 catalog 静态校验与 plan 运行时校验共用，保持依赖严格向下）。"""
+    if declared is None or str(declared or "") == "":
+        return True
+    if isinstance(declared, list):
+        return True
+    s = str(declared)
+    if "_id" in s or s.endswith("_id") or "." in s:
+        return True
+    a = [w for w in " ".join(s.casefold().split()).replace(",", " ").split() if w and w not in _GRAIN_STOP_WORDS]
+    b = [w for w in " ".join(str(catalog_grain).casefold().split()).replace(",", " ").split() if w and w not in _GRAIN_STOP_WORDS]
+    if not a or not b:
+        return True
+    return a == b

@@ -1,0 +1,17 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_account
+  domain: bird_financial
+  display_name: 账户
+spec:
+  description: 账户信息表，记录每个账户的详细信息，包括账户ID、所在分行地区ID、账户频率和创建日期。 (Account information table, recording detailed information for each account, including account ID, branch location ID, account frequency, and creation date.)
+  canonical_key: bird_financial.account.account_id
+  status: known
+  attributes:
+  - district_id
+  - frequency
+  - date
+  display_name: 账户

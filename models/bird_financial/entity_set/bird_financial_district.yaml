@@ -1,0 +1,29 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_district
+  domain: bird_financial
+  display_name: 地区
+spec:
+  description: 分行地区信息表，记录每个分行地区的详细信息，包括地区ID、地区名称、所属区域、人口数、城镇人口比例、平均工资、失业率等。 (Branch district information table, recording detailed information for each branch district, including district ID, district name, region, population, ratio of urban inhabitants, average salary, unemployment rates, etc.)
+  canonical_key: bird_financial.district.district_id
+  status: known
+  attributes:
+  - A2
+  - A3
+  - A4
+  - A5
+  - A6
+  - A7
+  - A8
+  - A9
+  - A10
+  - A11
+  - A12
+  - A13
+  - A14
+  - A15
+  - A16
+  display_name: 地区

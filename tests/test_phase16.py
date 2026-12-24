@@ -971,3 +971,476 @@ def test_cut1_redline_guards_and_cut2_iso_time_sort_order(config, tmp_path, monk
 
     with pytest.raises(ValueError, match="sort_order"):
         SemanticRequest.from_json({"question": "q", "sort_order": "random"})
+
+
+def test_catalog_ingestion_table_comment_bird_and_generic_csv_and_cli_mysql(config, tmp_path, monkeypatch):
+    from enterprise_data_agent.catalog import load_column_descriptions
+    from enterprise_data_agent.cli import main as cli_main
+
+    # 1) MySQLConnector.list_tables reads TABLE_COMMENT and exposes table_comments()
+    monkeypatch.setenv("FAKE_MYSQL_PW", "pw")
+
+    class _CommentCursor:
+        def __init__(self):
+            self.description = None
+            self._rows = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return None
+
+        def execute(self, sql: str, params=()):
+            if "information_schema.TABLES" in sql:
+                self.description = [("TABLE_NAME",), ("TABLE_COMMENT",)]
+                self._rows = [
+                    ("account", "Bank accounts table"),
+                    ("district", ""),
+                ]
+            elif "information_schema.COLUMNS" in sql:
+                tname = str(params[1])
+                self.description = [("COLUMN_NAME",), ("DATA_TYPE",), ("IS_NULLABLE",), ("COLUMN_KEY",), ("COLUMN_COMMENT",)]
+                if tname == "account":
+                    self._rows = [
+                        ("account_id", "int", "NO", "PRI", ""),
+                        ("district_id", "int", "NO", "", "native branch fk"),
+                    ]
+                else:
+                    self._rows = [
+                        ("district_id", "int", "NO", "PRI", ""),
+                        ("A3", "varchar", "YES", "", ""),
+                        ("A11", "int", "YES", "", ""),
+                    ]
+            elif "information_schema.KEY_COLUMN_USAGE" in sql:
+                self.description = [("COLUMN_NAME",), ("REFERENCED_TABLE_NAME",), ("REFERENCED_COLUMN_NAME",)]
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _CommentConn:
+        def cursor(self):
+            return _CommentCursor()
+
+        def close(self):
+            return None
+
+    class _CommentDriver:
+        def connect(self, **_kw):
+            return _CommentConn()
+
+    spec = {
+        "engine": "mysql",
+        "system_id": "bank_demo",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "database": "bank_demo",
+        "user": "ro_user",
+        "password_env": "FAKE_MYSQL_PW",
+    }
+    conn = open_mysql(spec, config, driver=_CommentDriver())
+    assert conn.list_tables() == ["account", "district"]
+    assert conn.table_comments() == {"account": "Bank accounts table", "district": ""}
+
+    # 2) BIRD database_description/*.csv + tables.csv merged into catalog_from_sources
+    desc_dir = tmp_path / "database_description"
+    desc_dir.mkdir()
+    (desc_dir / "district.csv").write_text(
+        "original_column_name,column_name,column_description,data_format,value_description\n"
+        "district_id,district_id,location of branch,integer,\n"
+        "A3,region,region,text,e.g. north Bohemia\n"
+        "A11,average salary,average salary,integer,\n",
+        encoding="utf-8-sig",
+    )
+    (desc_dir / "account.csv").write_text(
+        "original_column_name,column_name,column_description,data_format,value_description\n"
+        "district_id,location of branch,branch district id,integer,\n",
+        encoding="utf-8-sig",
+    )
+    (desc_dir / "tables.csv").write_text(
+        "table_name,table_description,grain\n"
+        "district,Czech demographic districts,one row per district\n",
+        encoding="utf-8",
+    )
+    loaded = load_column_descriptions(desc_dir)
+    assert loaded["district"]["description"] == "Czech demographic districts"
+    assert "average salary" in loaded["district"]["columns"]["a11"]
+
+    cat_doc = catalog_from_sources(
+        [spec],
+        tmp_path / "cat.json",
+        config,
+        connector_for=lambda t: open_mysql(t, config, driver=_CommentDriver()),
+        descriptions_dir=desc_dir,
+    )
+    by_table = {t["name"]: t for t in cat_doc["systems"][0]["tables"]}
+    # account keeps MySQL TABLE_COMMENT and merges native COLUMN_COMMENT + CSV dict
+    assert by_table["account"]["description"] == "Bank accounts table"
+    acc_dist_col = next(c for c in by_table["account"]["columns"] if c["name"] == "district_id")
+    assert "native branch fk" in acc_dist_col["description"]
+    assert "location of branch" in acc_dist_col["description"]
+    # district gets tables.csv description/grain + BIRD A3/A11 column descriptions
+    assert by_table["district"]["description"] == "Czech demographic districts"
+    assert by_table["district"]["grain"] == "one row per district"
+    a11_col = next(c for c in by_table["district"]["columns"] if c["name"] == "A11")
+    assert "average salary" in a11_col["description"]
+
+    # 3) Generic single CSV format (table_name, column_name, description) on SQLite via cli catalog --descriptions
+    generic_csv = tmp_path / "generic_dict.csv"
+    generic_csv.write_text(
+        "table_name,column_name,description,table_description\n"
+        "contract_header,signed_amount_tax_included,Signed tax-included amount,Contract headers\n",
+        encoding="utf-8",
+    )
+    db_copy = tmp_path / "contracts.sqlite"
+    db_copy.write_bytes((ROOT / "testdata" / "fixture" / "data" / "contracts.sqlite").read_bytes())
+    out_cat = tmp_path / "cli_out.json"
+    rc = cli_main([
+        "catalog",
+        "--config", str(ROOT / "config" / "default.json"),
+        "--out", str(out_cat),
+        "--system", f"contracts={db_copy}",
+        "--description", "contracts=Contracts domain",
+        "--descriptions", str(generic_csv),
+    ])
+    assert rc == 0
+    written = json.loads(out_cat.read_text(encoding="utf-8"))
+    assert written["systems"][0]["description"] == "Contracts domain"
+    ch = next(t for t in written["systems"][0]["tables"] if t["name"] == "contract_header")
+    assert ch["description"] == "Contract headers"
+    amt_col = next(c for c in ch["columns"] if c["name"] == "signed_amount_tax_included")
+    assert amt_col["description"] == "Signed tax-included amount"
+
+    # 4) cli catalog --mysql rejects plaintext password (both URI user:pw@ and ?password=)
+    rc_bad1 = cli_main([
+        "catalog",
+        "--config", str(ROOT / "config" / "default.json"),
+        "--out", str(tmp_path / "bad1.json"),
+        "--mysql", "bf=ro:secret@127.0.0.1:3306/bird_financial?password_env=BIRD_MYSQL_PASSWORD",
+    ])
+    assert rc_bad1 == 1
+    rc_bad2 = cli_main([
+        "catalog",
+        "--config", str(ROOT / "config" / "default.json"),
+        "--out", str(tmp_path / "bad2.json"),
+        "--mysql", "bf=ro@127.0.0.1:3306/bird_financial?password=secret",
+    ])
+    assert rc_bad2 == 1
+
+    # 5) cli catalog --mysql works end-to-end with injected connector_for (monkeypatched open_connector)
+    monkeypatch.setattr(
+        "enterprise_data_agent.catalog.ontology_profile.open_connector",
+        lambda t, cfg: open_mysql(t, cfg, driver=_CommentDriver()),
+    )
+    mysql_out = tmp_path / "mysql_cli.json"
+    rc_mysql = cli_main([
+        "catalog",
+        "--config", str(ROOT / "config" / "default.json"),
+        "--out", str(mysql_out),
+        "--mysql", "bank_demo=ro_user@127.0.0.1:3306/bank_demo?password_env=FAKE_MYSQL_PW",
+        "--description", "bank_demo=Demo bank MySQL",
+        "--descriptions", f"bank_demo={desc_dir}",
+    ])
+    assert rc_mysql == 0
+    mysql_doc = json.loads(mysql_out.read_text(encoding="utf-8"))
+    assert mysql_doc["systems"][0]["engine"] == "mysql"
+    assert mysql_doc["systems"][0]["password_env"] == "FAKE_MYSQL_PW"
+    assert "password" not in mysql_doc["systems"][0]
+    m_by_t = {t["name"]: t for t in mysql_doc["systems"][0]["tables"]}
+    assert m_by_t["account"]["description"] == "Bank accounts table"
+    assert m_by_t["district"]["description"] == "Czech demographic districts"
+
+    # 6) Without tables.csv or TABLE_COMMENT, _table_dict auto-synthesizes description & grain from column descriptions,
+    # and enrich_catalog_descriptions upgrades auto-synthesized descriptions while preserving native TABLE_COMMENT.
+    from enterprise_data_agent.catalog import enrich_catalog_descriptions
+
+    no_tables_dir = tmp_path / "desc_cols_only"
+    no_tables_dir.mkdir()
+    (no_tables_dir / "district.csv").write_text(
+        (desc_dir / "district.csv").read_text(encoding="utf-8-sig"),
+        encoding="utf-8-sig",
+    )
+    auto_doc = catalog_from_sources(
+        [spec],
+        tmp_path / "auto_cat.json",
+        config,
+        connector_for=lambda t: open_mysql(t, config, driver=_CommentDriver()),
+        descriptions_dir=no_tables_dir,
+    )
+    auto_by_t = {t["name"]: t for t in auto_doc["systems"][0]["tables"]}
+    assert auto_by_t["account"]["description"] == "Bank accounts table"
+    assert auto_by_t["district"]["description"].startswith("Table district ")
+    assert "average salary" in auto_by_t["district"]["description"]
+    assert auto_by_t["district"]["grain"] == ""
+
+    seen_targets: list[str] = []
+
+    def _fake_complete(messages):
+        payload = json.loads(messages[1]["content"])
+        seen_targets.extend(t["name"] for t in payload["tables"])
+        return {
+            "district": {
+                "description": "Czech demographic districts and branch regions (分行地区与人口统计表)",
+                "grain": "one row per demographic district",
+            }
+        }
+
+    enriched = enrich_catalog_descriptions(auto_doc, _fake_complete)
+    enr_by_t = {t["name"]: t for t in enriched["systems"][0]["tables"]}
+    assert seen_targets == ["district"]  # native TABLE_COMMENT on 'account' is preserved untouched
+    assert enr_by_t["account"]["description"] == "Bank accounts table"
+    assert "分行地区" in enr_by_t["district"]["description"]
+    assert enr_by_t["district"]["grain"] == "one row per demographic district"
+
+
+def test_profile_excludes_fk_id_measures_preserves_underscore_domain_and_bisects_enrich(tmp_path):
+    """通用采集回归：1) 禁止把外键/ID列当可加总指标；2) 下划线 system_id 歧义域不被截断；3) enrich 超长截断自动二分重试。"""
+    import sqlite3
+    from enterprise_data_agent.catalog import Catalog, enrich_proposals, profile_catalog
+
+    config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
+    db = tmp_path / "fin.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE account (account_id INTEGER PRIMARY KEY, status TEXT)")
+        conn.execute(
+            "CREATE TABLE loan ("
+            "loan_id INTEGER PRIMARY KEY, account_id INTEGER REFERENCES account(account_id), "
+            "branch_id INTEGER, amount INTEGER, status TEXT, kind TEXT)"
+        )
+        conn.executemany("INSERT INTO account VALUES (?, ?)", [(1, "OPEN"), (2, "CLOSED")])
+        conn.executemany(
+            "INSERT INTO loan VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (10, 1, 100, 5000, "OPEN", "A"),
+                (11, 2, 101, 8000, "CLOSED", "B"),
+            ],
+        )
+    cat_path = tmp_path / "cat.json"
+    cat_path.write_text(
+        json.dumps({
+            "dataset": "test",
+            "systems": [{
+                "system_id": "bird_financial",
+                "engine": "sqlite",
+                "database_file": str(db),
+                "tables": [
+                    {
+                        "name": "account",
+                        "columns": [
+                            {"name": "account_id", "type": "INTEGER", "primary_key": True},
+                            {"name": "status", "type": "TEXT"},
+                        ],
+                    },
+                    {
+                        "name": "loan",
+                        "columns": [
+                            {"name": "loan_id", "type": "INTEGER", "primary_key": True},
+                            {"name": "account_id", "type": "INTEGER"},
+                            {"name": "branch_id", "type": "INTEGER"},
+                            {"name": "amount", "type": "INTEGER"},
+                            {"name": "status", "type": "TEXT"},
+                            {"name": "kind", "type": "TEXT"},
+                        ],
+                        "foreign_keys": [
+                            {"column": "account_id", "references_table": "account", "references_column": "account_id"},
+                        ],
+                    },
+                ],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    catalog = Catalog.load(cat_path, require_ontology=False)
+    docs = profile_catalog(catalog, config)
+
+    # 1) SUM metrics must NEVER target FK (account_id) or *_id (branch_id), only real measure 'amount'.
+    sum_measures = {
+        d["spec"]["measure"]
+        for d in docs
+        if d["kind"] == "metric_set" and d["spec"].get("aggregation") == "sum"
+    }
+    assert sum_measures == {"amount"}
+
+    # 2) Shared value 'OPEN'/'CLOSED' across two dimensions keeps full domain 'bird_financial' (not 'bird').
+    val_ambs = [d for d in docs if d["kind"] == "ambiguity_case" and "value" in d["spec"]]
+    assert val_ambs
+    assert all(d["metadata"]["domain"] == "bird_financial" for d in val_ambs)
+
+    # 3) enrich_proposals automatically bisects batches when complete_fn raises ValueError (e.g. JSON truncation)
+    calls: list[int] = []
+
+    def _flaky_on_large_batch(messages):
+        items = json.loads(messages[1]["content"])
+        calls.append(len(items))
+        if len(items) > 2:
+            raise ValueError("truncated_json")
+        return {
+            item["name"]: {
+                "aliases": [f"alias_{item['name']}"],
+                "display_name": f"实体_{item['name']}",
+                "description": f"desc_{item['name']}",
+            }
+            for item in items
+        }
+
+    stats: dict[str, int] = {}
+    enrich_proposals(docs, _flaky_on_large_batch, batch_size=6, catalog=catalog, stats=stats)
+    assert any(n > 2 for n in calls) and any(n <= 2 for n in calls)
+    assert stats["targets"] > 0
+    assert stats["enriched"] == stats["targets"]
+    assert stats["failed_batches"] == 0
+
+
+def test_validate_pack_catches_metric_grain_conflict_and_embedding_rescues_zero_evidence_gate(tmp_path):
+    """回归：1) cli validate 静态拦截 metric.grain 与 catalog table.grain 冲突；2) Embedding 兜底零证据闸仅放行高余弦语义等价且守住 headcount 红线。"""
+    import yaml
+    from enterprise_data_agent.catalog import Catalog, validate_pack
+    from enterprise_data_agent.plan.planner import QueryPlanner
+    from enterprise_data_agent.plan.semantic import SemanticRequest
+    from enterprise_data_agent.retrieve.preflight import Preflight
+
+    # 1) validate_pack catches grain conflict statically
+    bad_cat = tmp_path / "cat.json"
+    bad_cat.write_text(
+        json.dumps({
+            "dataset": "t",
+            "systems": [{
+                "system_id": "bf",
+                "tables": [{"name": "card", "grain": "one row per credit card", "columns": [{"name": "card_id", "type": "int", "primary_key": True}]}],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    pack_dir = tmp_path / "pack" / "bf" / "metric"
+    pack_dir.mkdir(parents=True)
+    (pack_dir / "card_count.yaml").write_text(
+        yaml.safe_dump({
+            "kind": "metric_set",
+            "schema": {"url": "umodel.aliyun.com", "version": "v0.1.0"},
+            "metadata": {"name": "bf_card_count", "domain": "bf"},
+            "spec": {"model": "bf.card", "measure": "card_id", "aggregation": "count_distinct", "grain": "card", "status": "known"},
+        }),
+        encoding="utf-8",
+    )
+    problems = validate_pack(tmp_path / "pack", bad_cat)
+    assert any("conflicts with catalog table grain" in p for p in problems)
+
+    # Matching grain passes cleanly
+    good_cat = tmp_path / "good_cat.json"
+    good_cat.write_text(bad_cat.read_text(encoding="utf-8").replace("one row per credit card", "one row per card"), encoding="utf-8")
+    assert validate_pack(tmp_path / "pack", good_cat) == []
+
+    # 2) Zero-evidence gate embedding fallback (Traditional Chinese passes, unrelated headcount stays blocked)
+    config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
+    catalog = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+
+    # Offline (no embedder): Traditional Chinese without char_fold has 0 lexical evidence
+    planner_lex = QueryPlanner(catalog, config)
+    rms_metric = planner_lex.metrics_by_id["rms_candidates_count"]
+    assert planner_lex._metric_evidence_score("目前一共有多少候選人？", rms_metric) == 0.0
+
+    # With embedder: high cosine (1.0 >= 0.78) rescues Traditional Chinese; low cosine (0.60 < 0.78) blocks headcount
+    def _fake_embed(texts: list[str]) -> list[list[float]]:
+        out = []
+        for t in texts:
+            if "候選人" in t or "候选人" in t or "应聘人数" in t:
+                out.append([1.0, 0.0, 0.0])
+            elif "headcount" in t.casefold():
+                out.append([0.6, 0.8, 0.0])  # cosine 0.60 with [1,0,0], 0.0 with [0,0,1]
+            else:
+                out.append([0.0, 0.0, 1.0])
+        return out
+
+    preflight_emb = Preflight(catalog, config, embedder=_fake_embed)
+    planner_emb = QueryPlanner(catalog, config, preflight=preflight_emb)
+    assert planner_emb._metric_evidence_score("目前一共有多少候選人？", rms_metric) >= 0.78
+    assert planner_emb._metric_evidence_score("我们目前的 headcount 是多少？", rms_metric) == 0.0
+    res_ok = planner_emb.plan(
+        "目前一共有多少候選人？",
+        execute=False,
+        request=SemanticRequest(question="目前一共有多少候選人？", metric_ids=("rms_candidates_count",), source="model"),
+    )
+    assert res_ok.decision == "execute"
+    res_block = planner_emb.plan(
+        "我们目前的 headcount 是多少？",
+        execute=False,
+        request=SemanticRequest(question="我们目前的 headcount 是多少？", metric_ids=("rms_candidates_count",), source="model"),
+    )
+    assert res_block.decision == "refused"
+
+
+def test_golden_eval_v2_expected_values_multi_turn_and_buckets(config):
+    """验证 Golden Eval v2：结果值断言（expected_values）、多轮会话（turns）、5 维度分桶统计与 --bucket 过滤。"""
+    from scripts.run_golden_eval import main as eval_main
+
+    catalog = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    enabled = json.loads(json.dumps(config))
+    enabled["model"]["enabled"] = True
+
+    v2_cases = [
+        {
+            "id": "T1",
+            "bucket": "answer_accuracy",
+            "domain": "rms",
+            "question": "目前有多少候选人？",
+            "expected_system_id": "rms",
+            "expected_tables": ["rms.candidates"],
+            "expected_decisions": ["execute"],
+            "expected_values": [6],
+            "choices": [
+                ToolChoice("discover_schema", {"question": "目前有多少候选人？", "system_id": "rms"}),
+                ToolChoice("submit_semantic_query", {"question": "目前有多少候选人？", "metric_id": "rms_candidates_count"}),
+                ToolChoice("execute_plan", {}),
+                ToolChoice("final_answer", {"summary": "目前共有 6 位候选人。"}),
+            ],
+        },
+        {
+            "id": "T2",
+            "bucket": "answer_accuracy",
+            "domain": "rms",
+            "question": "目前有多少候选人？",
+            "expected_system_id": "rms",
+            "expected_decisions": ["execute"],
+            "expected_values": [999],
+            "choices": [
+                ToolChoice("discover_schema", {"question": "目前有多少候选人？", "system_id": "rms"}),
+                ToolChoice("submit_semantic_query", {"question": "目前有多少候选人？", "metric_id": "rms_candidates_count"}),
+                ToolChoice("execute_plan", {}),
+                ToolChoice("final_answer", {"summary": "目前共有 6 位候选人。"}),
+            ],
+        },
+        {
+            "id": "T3",
+            "bucket": "multi_turn",
+            "domain": "contracts",
+            "turns": [
+                {"question": "按城市看，已签署的合同金额分别是多少？", "expected_decisions": ["clarify"], "is_redline": True},
+                {"question": "随便", "expected_decisions": ["clarify"], "is_redline": True},
+            ],
+            "choices": [
+                ToolChoice("submit_semantic_query", {"question": "按城市看，已签署的合同金额分别是多少？", "metric_id": "signed_contract_amount"}),
+                ToolChoice("submit_semantic_query", {"question": "随便", "metric_id": "signed_contract_amount", "dimension_ids": ["buyer_city"]}),
+            ],
+        },
+    ]
+
+    summary = evaluate_golden_cases(
+        catalog,
+        enabled,
+        v2_cases,
+        model_factory=lambda c: FakeModel(c["choices"]),
+    )
+    assert summary["total_cases"] == 3
+    assert summary["passed_cases"] == 2
+    assert summary["value_total"] == 2 and summary["value_hits"] == 1
+    assert summary["by_bucket"]["answer_accuracy"]["passed"] == 1
+    assert summary["by_bucket"]["multi_turn"]["passed"] == 1
+    assert summary["redline_breaches"] == 0
+    rec_t2 = next(r for r in summary["records"] if r["id"] == "T2")
+    assert rec_t2["value_ok"] is False
+    assert "missing_num:999" in rec_t2["value_issues"]
+    rec_t1 = next(r for r in summary["records"] if r["id"] == "T1")
+    assert "final_answer" in rec_t1["tool_names"] and "6" in rec_t1["answer"]
+
+    assert eval_main(["--mode", "retrieval", "--bucket", "retrieval"]) == 0

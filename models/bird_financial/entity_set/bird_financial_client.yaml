@@ -1,0 +1,17 @@
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+kind: entity_set
+metadata:
+  name: bird_financial_client
+  domain: bird_financial
+  display_name: 客户
+spec:
+  description: 客户信息表，记录每个客户的详细信息，包括客户ID、性别、出生日期和所在分行地区ID。 (Client information table, recording detailed information for each client, including client ID, gender, birth date, and branch location ID.)
+  canonical_key: bird_financial.client.client_id
+  status: known
+  attributes:
+  - gender
+  - birth_date
+  - district_id
+  display_name: 客户

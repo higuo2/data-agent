@@ -1569,7 +1569,7 @@
     },
     {
       "system_id": "bird_financial",
-      "description": "BIRD Czech bank financial system: accounts, loans, districts, clients, cards, dispositions, orders, transactions",
+      "description": "BIRD 银行金融系统，管理分行地区(district)、客户(client)、账户(account)、贷款(loan)与银行卡(card)",
       "engine": "mysql",
       "host": "127.0.0.1",
       "port": 3306,
@@ -1579,36 +1579,36 @@
       "tables": [
         {
           "name": "account",
-          "description": "",
-          "grain": "",
+          "description": "账户信息表，记录每个账户的详细信息，包括账户ID、所在分行地区ID、账户频率和创建日期。 (Account information table, recording detailed information for each account, including account ID, branch location ID, account frequency, and creation date.)",
+          "grain": "one row per account",
           "columns": [
             {
               "name": "account_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "account id; the id of the account"
             },
             {
               "name": "district_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "location of branch"
             },
             {
               "name": "frequency",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "frequency of the acount"
             },
             {
               "name": "date",
               "type": "date",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "the creation date of the account; Values: in the form YYMMDD"
             }
           ],
           "foreign_keys": [
@@ -1621,36 +1621,36 @@
         },
         {
           "name": "card",
-          "description": "",
-          "grain": "",
+          "description": "银行卡信息表，记录每张银行卡的详细信息，包括银行卡ID、分配ID、银行卡类型和发行日期。 (Credit card information table, recording detailed information for each credit card, including card ID, disposition ID, card type, and issue date.)",
+          "grain": "one row per card",
           "columns": [
             {
               "name": "card_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "credit card id; id number of credit card"
             },
             {
               "name": "disp_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "disposition id"
             },
             {
               "name": "type",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "type of credit card; Values: \"junior\": junior class of credit card; \"classic\": standard class of credit card; \"gold\": high-level credit card"
             },
             {
               "name": "issued",
               "type": "date",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "the date when the credit card issued; Values: in the form YYMMDD"
             }
           ],
           "foreign_keys": [
@@ -1663,36 +1663,36 @@
         },
         {
           "name": "client",
-          "description": "",
-          "grain": "",
+          "description": "客户信息表，记录每个客户的详细信息，包括客户ID、性别、出生日期和所在分行地区ID。 (Client information table, recording detailed information for each client, including client ID, gender, birth date, and branch location ID.)",
+          "grain": "one row per client",
           "columns": [
             {
               "name": "client_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "the unique number"
             },
             {
               "name": "gender",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "Values: F：female M：male"
             },
             {
               "name": "birth_date",
               "type": "date",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "birth date"
             },
             {
               "name": "district_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "location of branch"
             }
           ],
           "foreign_keys": [
@@ -1705,36 +1705,36 @@
         },
         {
           "name": "disp",
-          "description": "",
-          "grain": "",
+          "description": "账户分配信息表，记录账户与客户之间的关系，包括分配ID、客户ID、账户ID和分配类型。 (Disposition information table, recording the relationship between accounts and clients, including disposition ID, client ID, account ID, and disposition type.)",
+          "grain": "one row per account-client relationship",
           "columns": [
             {
               "name": "disp_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "disposition id; unique number of identifying this row of record"
             },
             {
               "name": "client_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "id number of client"
             },
             {
               "name": "account_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "id number of account"
             },
             {
               "name": "type",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "type of disposition; Values: \"OWNER\" : \"USER\" : \"DISPONENT\"commonsense evidence:the account can only have the right to issue permanent orders or apply for loans"
             }
           ],
           "foreign_keys": [
@@ -1752,177 +1752,177 @@
         },
         {
           "name": "district",
-          "description": "",
-          "grain": "",
+          "description": "分行地区信息表，记录每个分行地区的详细信息，包括地区ID、地区名称、所属区域、人口数、城镇人口比例、平均工资、失业率等。 (Branch district information table, recording detailed information for each branch district, including district ID, district name, region, population, ratio of urban inhabitants, average salary, unemployment rates, etc.)",
+          "grain": "one row per district",
           "columns": [
             {
               "name": "district_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "location of branch"
             },
             {
               "name": "A2",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "district_name"
             },
             {
               "name": "A3",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "region"
             },
             {
               "name": "A4",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "number of inhabitants"
             },
             {
               "name": "A5",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "no. of municipalities with inhabitants < 499; municipality < district < region"
             },
             {
               "name": "A6",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "no. of municipalities with inhabitants 500-1999; municipality < district < region"
             },
             {
               "name": "A7",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "no. of municipalities with inhabitants 2000-9999; municipality < district < region"
             },
             {
               "name": "A8",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "no. of municipalities with inhabitants > 10000; municipality < district < region"
             },
             {
               "name": "A9",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "Values: not useful"
             },
             {
               "name": "A10",
               "type": "double",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "ratio of urban inhabitants"
             },
             {
               "name": "A11",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "average salary"
             },
             {
               "name": "A12",
               "type": "double",
               "nullable": true,
               "primary_key": false,
-              "description": ""
+              "description": "unemployment rate 1995"
             },
             {
               "name": "A13",
               "type": "double",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "unemployment rate 1996"
             },
             {
               "name": "A14",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "no. of entrepreneurs per 1000 inhabitants"
             },
             {
               "name": "A15",
               "type": "int",
               "nullable": true,
               "primary_key": false,
-              "description": ""
+              "description": "no. of committed crimes 1995"
             },
             {
               "name": "A16",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "no. of committed crimes 1996"
             }
           ],
           "foreign_keys": []
         },
         {
           "name": "loan",
-          "description": "",
-          "grain": "",
+          "description": "贷款信息表，记录每笔贷款的详细信息，包括贷款ID、账户ID、贷款批准日期、贷款金额、贷款期限、每月还款额和还款状态。 (Loan information table, recording detailed information for each loan, including loan ID, account ID, loan approval date, loan amount, loan duration, monthly payment, and repayment status.)",
+          "grain": "one row per loan",
           "columns": [
             {
               "name": "loan_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "the id number identifying the loan data"
             },
             {
               "name": "account_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "the id number identifying the account"
             },
             {
               "name": "date",
               "type": "date",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "the date when the loan is approved"
             },
             {
               "name": "amount",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "approved amount; Values: unit：US dollar"
             },
             {
               "name": "duration",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "loan duration; Values: unit：month"
             },
             {
               "name": "payments",
               "type": "double",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "monthly payments; Values: unit：month"
             },
             {
               "name": "status",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "repayment status; Values: 'A' stands for contract finished, no problems;'B' stands for contract finished, loan not paid;'C' stands for running contract, OK so far;'D' stands for running contract, client in debt"
             }
           ],
           "foreign_keys": [
@@ -1935,50 +1935,50 @@
         },
         {
           "name": "order",
-          "description": "",
-          "grain": "",
+          "description": "订单信息表，记录每个订单的详细信息，包括订单ID、账户ID、收款银行、收款账户、转账金额和支付目的。 (Order information table, recording detailed information for each order, including order ID, account ID, recipient bank, recipient account, debited amount, and payment purpose.)",
+          "grain": "one row per order",
           "columns": [
             {
               "name": "order_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "identifying the unique order"
             },
             {
               "name": "account_id",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "id number of account"
             },
             {
               "name": "bank_to",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "bank of the recipient"
             },
             {
               "name": "account_to",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "account of the recipient; Values: each bank has unique two-letter code"
             },
             {
               "name": "amount",
               "type": "double",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "debited amount"
             },
             {
               "name": "k_symbol",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "characterization of the payment; purpose of the payment; Values: \"POJISTNE\" stands for insurance payment\"SIPO\" stands for household payment\"LEASING\" stands for leasing\"UVER\" stands for loan payment"
             }
           ],
           "foreign_keys": [
@@ -1991,15 +1991,15 @@
         },
         {
           "name": "trans",
-          "description": "",
-          "grain": "",
+          "description": "交易信息表，记录每笔交易的详细信息，包括交易ID、账户ID、交易日期、交易类型、交易方式、交易金额、交易后余额、交易目的、合作银行和合作账户。 (Transaction information table, recording detailed information for each transaction, including transaction ID, account ID, transaction date, transaction type, transaction mode, transaction amount, balance after transaction, transaction purpose, partner bank, and partner account.)",
+          "grain": "one row per transaction",
           "columns": [
             {
               "name": "trans_id",
               "type": "int",
               "nullable": false,
               "primary_key": true,
-              "description": ""
+              "description": "transaction id"
             },
             {
               "name": "account_id",
@@ -2013,56 +2013,56 @@
               "type": "date",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "date of transaction"
             },
             {
               "name": "type",
               "type": "text",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "+/- transaction; Values: \"PRIJEM\" stands for credit\"VYDAJ\" stands for withdrawal"
             },
             {
               "name": "operation",
               "type": "text",
               "nullable": true,
               "primary_key": false,
-              "description": ""
+              "description": "mode of transaction; Values: \"VYBER KARTOU\": credit card withdrawal\"VKLAD\": credit in cash\"PREVOD Z UCTU\" :collection from another bank\"VYBER\": withdrawal in cash\"PREVOD NA UCET\": remittance to another bank"
             },
             {
               "name": "amount",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "amount of money; Values: Unit：USD"
             },
             {
               "name": "balance",
               "type": "int",
               "nullable": false,
               "primary_key": false,
-              "description": ""
+              "description": "balance after transaction; Values: Unit：USD"
             },
             {
               "name": "k_symbol",
               "type": "text",
               "nullable": true,
               "primary_key": false,
-              "description": ""
+              "description": "characterization of the transaction; Values: \"POJISTNE\": stands for insurrance payment\"SLUZBY\": stands for payment for statement\"UROK\": stands for interest credited\"SANKC. UROK\": sanction interest if negative balance\"SIPO\": stands for household\"DUCHOD\": stands for old-age pension\"UVER\": stands for loan payment"
             },
             {
               "name": "bank",
               "type": "text",
               "nullable": true,
               "primary_key": false,
-              "description": ""
+              "description": "bank of the partner; Values: each bank has unique two-letter code"
             },
             {
               "name": "account",
               "type": "int",
               "nullable": true,
               "primary_key": false,
-              "description": ""
+              "description": "account of the partner"
             }
           ],
           "foreign_keys": [

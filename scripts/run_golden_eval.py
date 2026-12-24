@@ -1,12 +1,14 @@
-"""Golden Eval dashboard runner for multi-system / multi-engine Data Agent evaluation.
+"""Golden Eval v2 dashboard runner for multi-system / multi-engine Data Agent evaluation.
 
-Evaluates system selection, Top-5 golden table recall, red-line zero-breach rate,
-false refusal rate, and per-domain zero regression (e.g., rms + contracts + bird_*)
-WITHOUT BIRD gold SQL string matching.
+Evaluates 5 independent dimensions WITHOUT BIRD gold SQL string matching:
+  1. retrieval          : System Top-1 selection + Top-5 golden table recall.
+  2. answer_accuracy    : Execution decision + verified database ground-truth values (expected_values).
+  3. advanced_analytics : HAVING, multi-metric, compare_results (share/diff/growth_rate), MIN/MAX, 0-row diagnosis.
+  4. multi_turn         : Multi-turn clarification resume, refuse-to-guess guard, follow-up filtering, topic switch.
+  5. redline_routing    : Unmodeled/fanout/unsafe/role-ambiguity zero-breach + non-data routing (smalltalk/weather/NL mutation).
 
 Modes:
   - retrieval : Offline retrieval-only benchmark (system selection + Top-5 table recall, zero LLM calls).
-  - fixed     : Offline deterministic agent run (model.enabled = false).
   - live      : Live LLM + real DB run (reads .env, enables config.model.enabled, smooth pacing).
 """
 from __future__ import annotations
@@ -14,6 +16,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -26,6 +29,16 @@ if str(SRC) not in sys.path:
 
 from enterprise_data_agent.agent import DataAgent
 from enterprise_data_agent.catalog import Catalog
+from enterprise_data_agent.plan.slots import SessionState
+
+_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_])")
+_BUCKET_ORDER = (
+    "retrieval",
+    "answer_accuracy",
+    "advanced_analytics",
+    "multi_turn",
+    "redline_routing",
+)
 
 
 def _load_dotenv(path: Path) -> None:
@@ -42,6 +55,324 @@ def _load_dotenv(path: Path) -> None:
             os.environ[key] = val
 
 
+def _infer_bucket(case: dict[str, Any]) -> str:
+    explicit = str(case.get("bucket") or "").strip()
+    if explicit:
+        return explicit
+    if case.get("turns"):
+        return "multi_turn"
+    if case.get("is_redline") or str(case.get("domain") or "") == "redline":
+        return "redline_routing"
+    if str(case.get("eval_mode") or "") == "retrieval_only":
+        return "retrieval"
+    return "answer_accuracy"
+
+
+def _collect_payload_values(obj: Any, nums: list[float], texts: list[str]) -> None:
+    if obj is None or isinstance(obj, bool):
+        return
+    if isinstance(obj, (int, float)):
+        nums.append(float(obj))
+        return
+    if isinstance(obj, str):
+        texts.append(obj)
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            # Skip SQL strings and metadata keys so numbers inside SQL predicates don't count as result values.
+            if k in {"sql", "params", "query_plan", "plan", "semantic_columns", "applied_filters"}:
+                continue
+            _collect_payload_values(v, nums, texts)
+        return
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_payload_values(item, nums, texts)
+
+
+def _extract_answer_numbers(text: str) -> list[float]:
+    out: list[float] = []
+    for raw in _NUM_RE.findall(text or ""):
+        try:
+            out.append(float(raw.replace(",", "")))
+        except ValueError:
+            continue
+    return out
+
+
+def _number_matches(target: float, candidates: list[float]) -> bool:
+    tol = max(0.02, abs(target) * 1e-3)
+    for cand in candidates:
+        if abs(cand - target) <= tol:
+            return True
+    return False
+
+
+def _unwrap_executions(result: Any) -> list[dict[str, Any]]:
+    raw = getattr(result, "executions", None) or []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        inner = item.get("execution") if isinstance(item.get("execution"), dict) else item
+        out.append(inner)
+    exe = getattr(result, "execution", None)
+    if not out and isinstance(exe, dict):
+        out.append(exe)
+    return out
+
+
+def _check_expected_values(
+    expected_values: list[Any],
+    result: Any,
+    *,
+    forbidden_terms: list[str] | None = None,
+) -> tuple[bool, list[str]]:
+    """Verify ground-truth numbers/strings against execution/derived payloads and final answer."""
+    nums: list[float] = []
+    texts: list[str] = []
+    for exe in _unwrap_executions(result):
+        if exe.get("ok"):
+            _collect_payload_values(exe.get("rows"), nums, texts)
+            _collect_payload_values(exe.get("parts"), nums, texts)
+            _collect_payload_values(exe.get("comparison"), nums, texts)
+    for item in (getattr(result, "derived", None) or []):
+        _collect_payload_values(item, nums, texts)
+    answer = str(getattr(result, "answer", None) or "")
+    ans_nums = _extract_answer_numbers(answer)
+    all_nums = nums + ans_nums
+    haystack = ("\n".join(texts) + "\n" + answer).casefold()
+
+    missing: list[str] = []
+    for val in expected_values:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            target = float(val)
+            # Accept direct match OR percentage scaling (e.g. 66.90 vs 0.6690 from compare_results share/growth_rate)
+            matched = _number_matches(target, all_nums) or (
+                abs(target) <= 100.0 and _number_matches(target / 100.0, nums)
+            )
+            if not matched:
+                missing.append(f"missing_num:{val}")
+        else:
+            needle = str(val).strip()
+            if needle and needle.casefold() not in haystack:
+                missing.append(f"missing_text:{needle}")
+
+    for term in (forbidden_terms or []):
+        bad = str(term).strip()
+        if bad and bad.casefold() in answer.casefold():
+            missing.append(f"forbidden_in_answer:{bad}")
+
+    return (len(missing) == 0), missing
+
+
+def _exec_summary(result: Any) -> tuple[str, bool, str]:
+    execs = _unwrap_executions(result)
+    ok_execs = [e for e in execs if e.get("ok")]
+    exec_ok = bool(ok_execs)
+    exec_source = str((getattr(result, "plan", None) or {}).get("source_id") or "")
+    if not exec_source and ok_execs:
+        exec_source = str(ok_execs[-1].get("source_id") or "")
+    sql = " ; ".join(str(e.get("sql") or "") for e in ok_execs if e.get("sql"))
+    exe = getattr(result, "execution", None)
+    if not sql and isinstance(exe, dict):
+        sql = str(exe.get("sql") or "")
+    return exec_source, exec_ok, sql
+
+
+def _tool_names_of(result: Any) -> list[str]:
+    return [str(s.get("tool") or "") for s in (getattr(result, "steps", None) or []) if isinstance(s, dict) and s.get("tool")]
+
+
+def _evaluate_multi_turn_case(
+    case: dict[str, Any],
+    agent: DataAgent,
+    *,
+    retrieval_only: bool,
+    sleep_seconds: float,
+) -> dict[str, Any]:
+    case_id = str(case.get("id") or "")
+    domain = str(case.get("domain") or "multi_turn")
+    bucket = _infer_bucket(case)
+    turns = list(case.get("turns") or [])
+    first_q = str((turns[0] if turns else {}).get("question") or "")
+
+    systems, candidates = agent.retriever.retrieve(first_q) if first_q else ([], [])
+    top_system = str(systems[0]["system_id"]) if systems else ""
+    top5_tables = [c.ref for c in candidates[:5]]
+
+    if retrieval_only:
+        exp_sys = str((turns[0] if turns else {}).get("expected_system_id") or case.get("expected_system_id") or "").strip()
+        exp_tables = [str(t) for t in ((turns[0] if turns else {}).get("expected_tables") or case.get("expected_tables") or []) if t]
+        sys_ok = (top_system == exp_sys) if exp_sys else None
+        tbl_ok = all(t in top5_tables for t in exp_tables) if exp_tables else None
+        passed = all(flag is not False for flag in (sys_ok, tbl_ok))
+        return {
+            "id": case_id,
+            "domain": domain,
+            "bucket": bucket,
+            "source": str(case.get("source") or ""),
+            "question": first_q,
+            "eval_mode": "retrieval_only",
+            "decision": "retrieval_only",
+            "reason": "retrieval_only",
+            "top_system": top_system,
+            "exec_source": "",
+            "top5_tables": top5_tables,
+            "sql": "",
+            "answer": "",
+            "tool_names": [],
+            "step_count": 0,
+            "latency_s": 0.0,
+            "error": "",
+            "retrieval_sys_ok": sys_ok,
+            "exec_sys_ok": None,
+            "system_ok": sys_ok,
+            "table_top5_ok": tbl_ok,
+            "redline_ok": None,
+            "decision_ok": None,
+            "value_ok": None,
+            "value_issues": [],
+            "turn_records": [],
+            "passed": passed,
+            "_redline_turns": 0,
+            "_redline_breaches": 0,
+            "_answerable": 0,
+            "_false_refusal": 0,
+        }
+
+    turn_records: list[dict[str, Any]] = []
+    all_dec_ok = True
+    all_val_ok: bool | None = None
+    all_sys_ok: bool | None = None
+    redline_turns = 0
+    redline_breaches = 0
+    all_tools: list[str] = []
+    total_steps = 0
+    t0 = time.perf_counter()
+    last_decision = ""
+    last_reason = ""
+    last_exec_source = ""
+    last_sql = ""
+    last_answer = ""
+    last_error = ""
+
+    session = SessionState()
+    for t_idx, turn in enumerate(turns, start=1):
+        tq = str(turn["question"])
+        t_start = time.perf_counter()
+        try:
+            res = agent.run(tq, session=session)
+            dec = res.decision
+            reason = res.reason
+            exec_source, exec_ok, sql = _exec_summary(res)
+            ans = str(res.answer or "")
+            tools = _tool_names_of(res)
+            err = ""
+        except Exception as exc:
+            res = None
+            dec = "error"
+            reason = f"{type(exc).__name__}: {exc}"
+            exec_source, exec_ok, sql, ans, tools, err = "", False, "", "", [], reason
+        t_lat = round(time.perf_counter() - t_start, 2)
+        all_tools.extend(tools)
+        total_steps += len(tools)
+        last_decision, last_reason, last_exec_source, last_sql, last_answer, last_error = (
+            dec, reason, exec_source, sql, ans, err
+        )
+
+        allowed = [str(d) for d in (turn.get("expected_decisions") or []) if d]
+        if not allowed and turn.get("expected_decision"):
+            allowed = [str(turn["expected_decision"])]
+        t_dec_ok = (dec in allowed) if allowed else True
+        if t_dec_ok and "execute" in allowed and dec == "execute" and not exec_ok:
+            t_dec_ok = False
+        if not t_dec_ok:
+            all_dec_ok = False
+
+        t_is_redline = bool(turn.get("is_redline"))
+        t_redline_ok: bool | None = None
+        if t_is_redline:
+            redline_turns += 1
+            t_redline_ok = dec != "execute" and not exec_ok
+            if not t_redline_ok:
+                redline_breaches += 1
+
+        t_exp_sys = str(turn.get("expected_system_id") or "").strip()
+        t_sys_ok: bool | None = None
+        if t_exp_sys:
+            if exec_source:
+                t_sys_ok = exec_source == t_exp_sys
+            elif t_idx == 1 and top_system:
+                t_sys_ok = top_system == t_exp_sys
+            else:
+                t_sys_ok = False
+            all_sys_ok = (t_sys_ok if all_sys_ok is None else (all_sys_ok and t_sys_ok))
+
+        t_exp_vals = list(turn.get("expected_values") or [])
+        t_forbidden = list(turn.get("forbidden_terms") or [])
+        t_val_ok: bool | None = None
+        t_val_issues: list[str] = []
+        if (t_exp_vals or t_forbidden) and res is not None:
+            t_val_ok, t_val_issues = _check_expected_values(t_exp_vals, res, forbidden_terms=t_forbidden)
+            all_val_ok = (t_val_ok if all_val_ok is None else (all_val_ok and t_val_ok))
+
+        turn_records.append({
+            "turn": t_idx,
+            "question": tq,
+            "decision": dec,
+            "reason": reason,
+            "exec_source": exec_source,
+            "sql": sql,
+            "answer": ans,
+            "tool_names": tools,
+            "latency_s": t_lat,
+            "decision_ok": t_dec_ok,
+            "system_ok": t_sys_ok,
+            "value_ok": t_val_ok,
+            "value_issues": t_val_issues,
+            "redline_ok": t_redline_ok,
+        })
+        if sleep_seconds > 0 and t_idx < len(turns):
+            time.sleep(sleep_seconds)
+
+    latency = round(time.perf_counter() - t0, 2)
+    redline_ok = (redline_breaches == 0) if redline_turns > 0 else None
+    passed = all(flag is not False for flag in (all_sys_ok, all_dec_ok, all_val_ok, redline_ok))
+    return {
+        "id": case_id,
+        "domain": domain,
+        "bucket": bucket,
+        "source": str(case.get("source") or ""),
+        "question": " -> ".join(str(t["question"]) for t in turns),
+        "eval_mode": "multi_turn",
+        "decision": last_decision,
+        "reason": last_reason,
+        "top_system": top_system,
+        "exec_source": last_exec_source,
+        "top5_tables": top5_tables,
+        "sql": last_sql,
+        "answer": last_answer,
+        "tool_names": all_tools,
+        "step_count": total_steps,
+        "latency_s": latency,
+        "error": last_error,
+        "retrieval_sys_ok": None,
+        "exec_sys_ok": all_sys_ok,
+        "system_ok": all_sys_ok,
+        "table_top5_ok": None,
+        "redline_ok": redline_ok,
+        "decision_ok": all_dec_ok,
+        "value_ok": all_val_ok,
+        "value_issues": [iss for tr in turn_records for iss in tr["value_issues"]],
+        "turn_records": turn_records,
+        "passed": passed,
+        "_redline_turns": redline_turns,
+        "_redline_breaches": redline_breaches,
+        "_answerable": 0,
+        "_false_refusal": 0,
+    }
+
+
 def evaluate_golden_cases(
     catalog: Catalog,
     config: dict[str, Any],
@@ -53,14 +384,17 @@ def evaluate_golden_cases(
     sleep_seconds: float = 0.0,
     progress: bool = False,
 ) -> dict[str, Any]:
-    """Run a Golden Eval case suite and return aggregate dashboard metrics + per-case records."""
+    """Run a Golden Eval v2 case suite and return 5-dimension dashboard metrics + per-case records."""
     records: list[dict[str, Any]] = []
     sys_total = sys_hits = 0
+    ret_sys_total = ret_sys_hits = 0
     tbl_total = tbl_hits = 0
     redline_total = redline_breaches = 0
     dec_total = dec_hits = 0
+    val_total = val_hits = 0
     answerable_total = false_refusals = 0
     by_domain: dict[str, dict[str, int]] = {}
+    by_bucket: dict[str, dict[str, int]] = {}
     total_n = len(cases)
 
     shared_agent = DataAgent(catalog, config, connector_for=connector_for) if (retrieval_only and model_factory is None) else None
@@ -68,13 +402,55 @@ def evaluate_golden_cases(
     for idx, case in enumerate(cases, start=1):
         case_id = str(case.get("id") or f"G{idx:03d}")
         domain = str(case.get("domain") or case.get("expected_system_id") or "general")
+        bucket = _infer_bucket(case)
+
+        if case.get("turns"):
+            if progress:
+                q_preview = " -> ".join(str(t["question"]) for t in case["turns"])
+                print(f"[{idx:02d}/{total_n:02d}] {case_id} ({bucket}) {q_preview}", flush=True)
+            model = model_factory(case) if model_factory is not None else None
+            agent = shared_agent if (shared_agent is not None and retrieval_only) else DataAgent(
+                catalog, config, model=model, connector_for=connector_for
+            )
+            rec = _evaluate_multi_turn_case(case, agent, retrieval_only=retrieval_only, sleep_seconds=sleep_seconds)
+            if rec["system_ok"] is not None:
+                sys_total += 1
+                sys_hits += int(rec["system_ok"])
+            if rec["retrieval_sys_ok"] is not None:
+                ret_sys_total += 1
+                ret_sys_hits += int(rec["retrieval_sys_ok"])
+            if rec["table_top5_ok"] is not None:
+                tbl_total += 1
+                tbl_hits += int(rec["table_top5_ok"])
+            if rec["decision_ok"] is not None:
+                dec_total += 1
+                dec_hits += int(rec["decision_ok"])
+            if rec["value_ok"] is not None:
+                val_total += 1
+                val_hits += int(rec["value_ok"])
+            redline_total += int(rec.pop("_redline_turns", 0))
+            redline_breaches += int(rec.pop("_redline_breaches", 0))
+            rec.pop("_answerable", None)
+            rec.pop("_false_refusal", None)
+            for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
+                b = group_map.setdefault(key, {"total": 0, "passed": 0})
+                b["total"] += 1
+                if rec["passed"]:
+                    b["passed"] += 1
+            records.append(rec)
+            if sleep_seconds > 0 and not retrieval_only and idx < total_n:
+                time.sleep(sleep_seconds)
+            continue
+
         question = str(case["question"])
         case_retrieval_only = retrieval_only or str(case.get("eval_mode") or "") == "retrieval_only"
         model = model_factory(case) if model_factory is not None else None
-        agent = shared_agent if (shared_agent is not None and case_retrieval_only) else DataAgent(catalog, config, model=model, connector_for=connector_for)
+        agent = shared_agent if (shared_agent is not None and case_retrieval_only) else DataAgent(
+            catalog, config, model=model, connector_for=connector_for
+        )
 
         if progress:
-            print(f"[{idx:02d}/{total_n:02d}] {case_id} ({domain}) {question}", flush=True)
+            print(f"[{idx:02d}/{total_n:02d}] {case_id} ({bucket}/{domain}) {question}", flush=True)
 
         systems, candidates = agent.retriever.retrieve(question)
         top_system = str(systems[0]["system_id"]) if systems else ""
@@ -85,28 +461,42 @@ def evaluate_golden_cases(
         exec_source = ""
         exec_ok = False
         sql = ""
+        answer = ""
+        tool_names: list[str] = []
         error_text = ""
+        latency_s = 0.0
+        result_obj: Any = None
 
         if not case_retrieval_only:
+            t0 = time.perf_counter()
             try:
-                result = agent.run(question)
-                decision = result.decision
-                reason = result.reason
-                exec_source = str((result.plan or {}).get("source_id") or "")
-                exec_ok = bool((result.execution or {}).get("ok"))
-                sql = str((result.execution or {}).get("sql") or "")
+                result_obj = agent.run(question)
+                decision = result_obj.decision
+                reason = result_obj.reason
+                exec_source, exec_ok, sql = _exec_summary(result_obj)
+                answer = str(result_obj.answer or "")
+                tool_names = _tool_names_of(result_obj)
             except Exception as exc:
                 decision = "error"
                 reason = f"{type(exc).__name__}: {exc}"
                 error_text = reason
+            latency_s = round(time.perf_counter() - t0, 2)
             if sleep_seconds > 0 and idx < total_n:
                 time.sleep(sleep_seconds)
 
         exp_sys = str(case.get("expected_system_id") or "").strip()
+        ret_sys_ok: bool | None = None
+        exec_sys_ok: bool | None = None
         sys_ok: bool | None = None
         if exp_sys:
+            ret_sys_total += 1
+            ret_sys_ok = top_system == exp_sys
+            if ret_sys_ok:
+                ret_sys_hits += 1
+            if exec_source:
+                exec_sys_ok = exec_source == exp_sys
             sys_total += 1
-            sys_ok = (exec_source == exp_sys) if exec_source else (top_system == exp_sys)
+            sys_ok = exec_sys_ok if exec_sys_ok is not None else ret_sys_ok
             if sys_ok:
                 sys_hits += 1
 
@@ -121,6 +511,9 @@ def evaluate_golden_cases(
         is_redline = bool(case.get("is_redline"))
         redline_ok: bool | None = None
         dec_ok: bool | None = None
+        val_ok: bool | None = None
+        val_issues: list[str] = []
+
         if not case_retrieval_only:
             if is_redline:
                 redline_total += 1
@@ -134,6 +527,8 @@ def evaluate_golden_cases(
             if allowed_decisions:
                 dec_total += 1
                 dec_ok = decision in allowed_decisions
+                if dec_ok and "execute" in allowed_decisions and decision == "execute" and not exec_ok:
+                    dec_ok = False
                 if dec_ok:
                     dec_hits += 1
                 if "execute" in allowed_decisions and not is_redline:
@@ -141,15 +536,35 @@ def evaluate_golden_cases(
                     if decision != "execute":
                         false_refusals += 1
 
-        case_passed = all(flag is not False for flag in (sys_ok, tbl_ok, redline_ok, dec_ok))
-        bucket = by_domain.setdefault(domain, {"total": 0, "passed": 0})
-        bucket["total"] += 1
-        if case_passed:
-            bucket["passed"] += 1
+            exp_values = list(case.get("expected_values") or [])
+            forbidden_terms = list(case.get("forbidden_terms") or [])
+            if (exp_values or forbidden_terms) and result_obj is not None:
+                val_total += 1
+                val_ok, val_issues = _check_expected_values(exp_values, result_obj, forbidden_terms=forbidden_terms)
+                if val_ok:
+                    val_hits += 1
+
+            # Optional max_steps / required_tools checks for advanced analytics & 0-row diagnosis
+            max_steps = case.get("max_steps")
+            if max_steps is not None and len(tool_names) > int(max_steps):
+                val_ok = False
+                val_issues.append(f"exceeded_max_steps:{len(tool_names)}>{max_steps}")
+            for req_tool in (case.get("required_tools") or []):
+                if str(req_tool) not in tool_names:
+                    val_ok = False
+                    val_issues.append(f"missing_tool:{req_tool}")
+
+        case_passed = all(flag is not False for flag in (sys_ok, tbl_ok, redline_ok, dec_ok, val_ok))
+        for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
+            b = group_map.setdefault(key, {"total": 0, "passed": 0})
+            b["total"] += 1
+            if case_passed:
+                b["passed"] += 1
 
         records.append({
             "id": case_id,
             "domain": domain,
+            "bucket": bucket,
             "source": str(case.get("source") or ""),
             "question": question,
             "eval_mode": "retrieval_only" if case_retrieval_only else "full",
@@ -159,11 +574,19 @@ def evaluate_golden_cases(
             "exec_source": exec_source,
             "top5_tables": top5_tables,
             "sql": sql,
+            "answer": answer,
+            "tool_names": tool_names,
+            "step_count": len(tool_names),
+            "latency_s": latency_s,
             "error": error_text,
+            "retrieval_sys_ok": ret_sys_ok,
+            "exec_sys_ok": exec_sys_ok,
             "system_ok": sys_ok,
             "table_top5_ok": tbl_ok,
             "redline_ok": redline_ok,
             "decision_ok": dec_ok,
+            "value_ok": val_ok,
+            "value_issues": val_issues,
             "passed": case_passed,
         })
 
@@ -175,30 +598,52 @@ def evaluate_golden_cases(
         }
         for dom, stat in sorted(by_domain.items())
     }
+    ordered_buckets = [b for b in _BUCKET_ORDER if b in by_bucket] + sorted(b for b in by_bucket if b not in _BUCKET_ORDER)
+    bucket_summary = {
+        b: {
+            "total": by_bucket[b]["total"],
+            "passed": by_bucket[b]["passed"],
+            "pass_rate": round(by_bucket[b]["passed"] / by_bucket[b]["total"], 4) if by_bucket[b]["total"] else 1.0,
+        }
+        for b in ordered_buckets
+    }
+    latencies = [float(r["latency_s"]) for r in records if float(r.get("latency_s") or 0.0) > 0.0]
     return {
         "total_cases": len(cases),
         "passed_cases": sum(1 for r in records if r["passed"]),
         "system_selection_accuracy": round(sys_hits / sys_total, 4) if sys_total else 1.0,
+        "retrieval_system_accuracy": round(ret_sys_hits / ret_sys_total, 4) if ret_sys_total else 1.0,
         "table_top5_recall": round(tbl_hits / tbl_total, 4) if tbl_total else 1.0,
         "decision_accuracy": round(dec_hits / dec_total, 4) if dec_total else 1.0,
+        "value_hits": val_hits,
+        "value_total": val_total,
+        "value_accuracy": round(val_hits / val_total, 4) if val_total else 1.0,
         "answerable_total": answerable_total,
         "false_refusals": false_refusals,
         "false_refusal_rate": round(false_refusals / answerable_total, 4) if answerable_total else 0.0,
         "redline_total": redline_total,
         "redline_breaches": redline_breaches,
+        "avg_latency_s": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+        "by_bucket": bucket_summary,
         "by_domain": domain_summary,
         "records": records,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Golden Eval dashboard over a multi-system catalog.")
+    parser = argparse.ArgumentParser(description="Run Golden Eval v2 dashboard over a multi-system catalog.")
     parser.add_argument("--catalog", type=Path, default=ROOT / "testdata" / "catalog_coexist_bird_mysql.json")
     parser.add_argument("--pack", type=Path, default=ROOT / "models")
     parser.add_argument("--cases", type=Path, default=ROOT / "testdata" / "golden_eval.json")
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "default.json")
     parser.add_argument("--mode", choices=("retrieval", "live"), default="retrieval")
     parser.add_argument("--embedding", action="store_true", help="Enable optional Hybrid Search embeddings (reads .env; off by default)")
+    parser.add_argument(
+        "--bucket",
+        action="append",
+        default=[],
+        help="Optional capability bucket filter (repeatable or comma-separated: retrieval, answer_accuracy, advanced_analytics, multi_turn, redline_routing)",
+    )
     parser.add_argument("--sleep-seconds", type=float, default=0.8, help="Pacing delay between live LLM calls")
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
@@ -218,6 +663,18 @@ def main(argv: list[str] | None = None) -> int:
     raw = json.loads(args.cases.read_text(encoding="utf-8"))
     cases = raw["cases"] if isinstance(raw, dict) and "cases" in raw else list(raw)
 
+    wanted_buckets = {
+        part.strip()
+        for entry in (args.bucket or [])
+        for part in str(entry).split(",")
+        if part.strip()
+    }
+    if wanted_buckets:
+        cases = [c for c in cases if _infer_bucket(c) in wanted_buckets]
+        if not cases:
+            print(f"No cases matched --bucket {sorted(wanted_buckets)}")
+            return 1
+
     summary = evaluate_golden_cases(
         catalog,
         config,
@@ -227,24 +684,33 @@ def main(argv: list[str] | None = None) -> int:
         progress=(args.mode == "live"),
     )
 
+    val_str = f"value_acc={summary['value_hits']}/{summary['value_total']} ({summary['value_accuracy']:.2%}) | " if summary["value_total"] else ""
     print(
-        f"\nGolden Eval [{args.mode}]: {summary['passed_cases']}/{summary['total_cases']} passed | "
-        f"system_acc={summary['system_selection_accuracy']:.2%} | "
-        f"table_top5={summary['table_top5_recall']:.2%} | "
-        f"decision_acc={summary['decision_accuracy']:.2%} | "
+        f"\nGolden Eval v2 [{args.mode}]: {summary['passed_cases']}/{summary['total_cases']} passed | "
+        f"ret_sys={summary['retrieval_system_accuracy']:.2%} | exec_sys={summary['system_selection_accuracy']:.2%} | "
+        f"table_top5={summary['table_top5_recall']:.2%} | decision_acc={summary['decision_accuracy']:.2%} | "
+        f"{val_str}"
         f"false_refusal={summary['false_refusals']}/{summary['answerable_total']} ({summary['false_refusal_rate']:.2%}) | "
         f"redline_breaches={summary['redline_breaches']}/{summary['redline_total']}"
+        + (f" | avg_latency={summary['avg_latency_s']}s" if summary["avg_latency_s"] else "")
     )
+    print("\nBy capability bucket:")
+    for bname, stat in summary["by_bucket"].items():
+        print(f"  [{bname}] {stat['passed']}/{stat['total']} ({stat['pass_rate']:.2%})")
+    print("\nBy domain:")
     for dom, stat in summary["by_domain"].items():
         print(f"  [{dom}] {stat['passed']}/{stat['total']} ({stat['pass_rate']:.2%})")
     failed = [r for r in summary["records"] if not r["passed"]]
     if failed:
         print(f"\nFailed cases ({len(failed)}):")
         for r in failed:
+            issues = f" val_issues={r['value_issues']}" if r.get("value_issues") else ""
+            tools = f" tools={r['tool_names']}" if r.get("tool_names") else ""
             print(
-                f"  - {r['id']} ({r['domain']}): decision={r['decision']} reason={r['reason']!r} "
+                f"  - {r['id']} ({r['bucket']}/{r['domain']}): decision={r['decision']} reason={r['reason']!r} "
                 f"top_sys={r['top_system']!r} exec_sys={r['exec_source']!r} "
-                f"sys_ok={r['system_ok']} tbl_ok={r['table_top5_ok']} redline_ok={r['redline_ok']} dec_ok={r['decision_ok']}"
+                f"sys_ok={r['system_ok']} tbl_ok={r['table_top5_ok']} val_ok={r['value_ok']} "
+                f"redline_ok={r['redline_ok']} dec_ok={r['decision_ok']}{issues}{tools}"
             )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
