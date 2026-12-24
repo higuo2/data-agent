@@ -24,8 +24,6 @@ from .discovery import (
     AgentResult,
     _agent_config,
     _all_reasons,
-    _entity_tables,
-    _metric_models,
     annotate_execution_semantics,
     build_actionable_feedback,
     build_schema_payload,

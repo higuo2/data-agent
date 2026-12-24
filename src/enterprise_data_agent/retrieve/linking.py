@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
-from ..catalog import Catalog, Table, resolve_identifier_table
+from ..catalog import Catalog, resolve_identifier_table
 from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector, quote_identifier
 
 _SQL_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

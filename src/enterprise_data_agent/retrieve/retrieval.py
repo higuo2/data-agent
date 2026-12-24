@@ -626,12 +626,6 @@ class SemanticRetriever:
                     targets.add(target)
         return targets
 
-    def ranked_systems(self, candidates: list[Candidate], limit: int = 3) -> list[dict[str, float | str]]:
-        totals: dict[str, float] = {}
-        for c in candidates:
-            totals[c.system_id] = max(totals.get(c.system_id, 0.0), c.score)
-        return [{"system_id": sid, "score": round(score, 4)} for sid, score in sorted(totals.items(), key=lambda p: (-p[1], p[0]))[:limit]]
-
 
 def _dim_value_labels(dim: dict[str, Any]) -> list[str]:
     vmap = dim.get("value_labels")

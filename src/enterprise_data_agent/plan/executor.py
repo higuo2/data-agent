@@ -17,7 +17,7 @@ from ..catalog import Catalog, Table, sample_distinct_values
 from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector
 from .plan_types import QueryPlan, composition_sides
 from .queryplan import QueryPlanValidator
-from .sql_renderer import SqlRenderer, _IDENT_RE, _agg_alias, _dim_alias, _quote, _split_field
+from .sql_renderer import SqlRenderer, _IDENT_RE, _quote
 
 
 def _combine_metric_rows(left: dict[str, Any], right: dict[str, Any], op: str) -> list[tuple]:
@@ -70,10 +70,6 @@ def _combine_metric_rows(left: dict[str, Any], right: dict[str, Any], op: str) -
                 new_row.append(None)
         out.append(tuple(new_row))
     return out
-
-
-def _subtract_metric_rows(left: dict[str, Any], right: dict[str, Any]) -> list[tuple]:
-    return _combine_metric_rows(left, right, "subtract")
 
 
 def _float_round_digits(qcfg: dict[str, Any]) -> int:

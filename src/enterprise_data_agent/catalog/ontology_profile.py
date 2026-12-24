@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 import yaml
 from .catalog import Catalog, Table
-from ..connector import ConnectorError, open_connector, open_sqlite, quote_identifier
+from ..connector import ConnectorError, open_connector, quote_identifier
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PACK_SCHEMA = {"url": "umodel.aliyun.com", "version": "v0.1.0"}

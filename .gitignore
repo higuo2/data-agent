@@ -15,3 +15,6 @@ config/local.json
 
 # Read-only upstream clones; not a runtime dependency.
 refs/
+
+# Local editor settings
+.vscode/

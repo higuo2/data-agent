@@ -15,7 +15,7 @@ from .lookup_compiler import (
     _without_nested_aliases, build_comparison, format_expired_caveat, question_has_phrase,
 )
 from .plan_gen import PlanGenerator
-from .plan_types import QueryPlan, QueryPlanValidation
+from .plan_types import QueryPlan
 from .queryplan import QueryPlanValidator
 from .semantic import SemanticRequest
 from .slots import (

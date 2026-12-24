@@ -17,7 +17,6 @@ from __future__ import annotations
 from typing import Any
 from ..catalog import Catalog, resolve_identifier_table
 from .plan_types import (
-    COMPOSITION_SIDES,
     ISSUE_CROSS_SOURCE_PLAN,
     ISSUE_CURRENCY_POLICY_REQUIRED,
     ISSUE_EMPTY_METRIC_SET,
@@ -37,10 +36,7 @@ from .plan_types import (
     QueryPlan,
     QueryPlanValidation,
     _grain_compatible,
-    _grain_phrases,
-    _is_field_grain,
     _system_of,
-    _table_of,
     composition_sides,
     parse_declared_filter,
 )

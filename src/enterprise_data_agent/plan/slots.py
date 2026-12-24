@@ -618,27 +618,6 @@ def _term_evidence_score(
     return best
 
 
-def is_explicit_group_by(
-    question: str,
-    dimension_ids: tuple[str, ...],
-    in_values: tuple[str, ...],
-    ontology: dict[str, Any],
-    dimensions_by_id: dict[str, dict[str, Any]],
-) -> bool:
-    """用户显式「按<维>」分组、未传过滤值且问句不含歧义值时，跳过词法连接词取值见证。"""
-    if in_values or len(dimension_ids) != 1:
-        return False
-    qfold = (question or "").casefold()
-    if any(
-        str(case.get("value") or "").strip().casefold() in qfold
-        for case in ontology.get("ambiguity_cases", [])
-        if str(case.get("value") or "").strip()
-    ):
-        return False
-    aliases = (dimensions_by_id.get(dimension_ids[0]) or {}).get("aliases") or []
-    return any(f"按{str(a).casefold()}" in qfold for a in aliases if a)
-
-
 def dimension_evidence_score(
     question: str,
     dim: dict[str, Any],

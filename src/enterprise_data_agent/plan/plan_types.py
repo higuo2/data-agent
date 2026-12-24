@@ -167,10 +167,6 @@ class QueryPlan:
         return payload
 
 
-def _table_of(model_id: str) -> str:
-    return model_id.rpartition(".")[2]
-
-
 def _system_of(model_id: str) -> str:
     return model_id.split(".")[0] if "." in model_id else ""
 
