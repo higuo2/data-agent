@@ -10,7 +10,7 @@
 做出**通用企业级智能问数 Data Agent**。用户用自然语言问业务数据，不必知道系统、库或表；面对几十个系统、成百上千张表，不能只命中固定问句格式。
 
 - **UModel**（[alibaba/UnifiedModel](https://github.com/alibaba/UnifiedModel)）：建模各业务系统的数据结构与存储位置，统一成对象图，**并据此生成可执行查询计划**（闭源/Go 缺口用 Python 补齐）。
-- **Data Agent**：纯 Python harness（不用 LangGraph），持 7 个只读工具多步规划、观察、澄清、执行与分析。
+- **Data Agent**：纯 Python harness（不用 LangGraph），向模型暴露 9 个只读/语义工具（原生 Function Calling JSON Schema，硬禁 `run_sql`），支持多步规划、观察、澄清、执行、受控派生分析、多轮对话记忆与 0 行有界自检。
 - **零模型写 SQL**：模型只提交含认证对象/指标/维/过滤的 `SemanticRequest`；JOIN、口径过滤、方言 SQL 由计划生成器与 Connector 生成。新库通过模型包 + 连接配置接入，不改推理代码。
 - **Auto Ontology**（[NVIDIA/auto-ontology](https://github.com/NVIDIA/auto-ontology)）：离线扫表与抽样起草 `status: candidate` 候选对象，经人工 `promote` 后升为 `known`；严禁采用其 `run_sql`/`ask_question`。
 - **共存评测目标**：[BIRD](https://github.com/AlibabaResearch/DAMO-ConvAI/tree/main/bird) `bird-mini-dev`（MySQL）转 `bird_*` 包与招聘库 `rms`（旧对照基线 `Hoiikk/umodel-agent-platform`，不在当前仓库）放入同一 `models/` 目录，测选库、选表、歧义反问与 `rms` 零退化（不以金 SQL 字符串匹配为通过条件）。
@@ -30,7 +30,7 @@
 
 ## 二、当前状态（2026-12-24）
 
-- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **一步到位彻底单轨化（退役 `lexical_legacy.json`、手写 `char_fold` 与无模型词法猜槽路径）**。
+- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B）**。
 - **自动化验证基线**：
   - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **335 passed, 0 skipped**
   - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **334 passed, 1 skipped**（不读 API key、不访问外网）
@@ -46,8 +46,7 @@
   - **单轨模型路径**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json` 及手写繁简 `char_fold`（统一走简体中文 + 大模型结构化 `SemanticRequest` 契约）；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（需在 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true` 或显式传模型实例后驱动工具循环；缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`）。
-  - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
-  - 2026-12-10 完整 `out/run_live.py` + 专项补测验证 **40/40 行为对齐**：`Q014`（`master_detail`，主表 1 行 + 明细 3 行）、`Q016`（`composite`，按币种汇总 2 行 `CNY`/`HKD`）、`Q021`（`ar_balance_as_of` 快照单日 `4748592.16`）、`Q022`（跨系统 AR）、`Q036`（`answer_with_caveat`）、`Q039`/`Q040`（`clarify`）全绿；完整跑中 `Q038` 遇上游 429、`Q023` 首跳 `dimension_not_reachable`（补入配置 `refusal_feedback_reasons` 后），随后真模型补测 `Q023`（`execute`，30 行）与 `Q038`（`execute`，`parts=2` + `comparison`）均通过。
+  - 多库 Golden Eval 评测命令：`python scripts/run_golden_eval.py --mode retrieval|live [--embedding]`；历史 40 题单库夹具真模型基线（2026-12-10）已验证 **40/40 行为对齐**（`Q014` `master_detail`、`Q016` `composite`、`Q021` `ar_balance_as_of`、`Q022` 跨系统 AR、`Q023`、`Q036`、`Q038`、`Q039`/`Q040` 全绿）。
 - **尚未接入**：HTTP 服务（Phase 17）、生产级审计/预算/权限/取消/模式漂移（Phase 18）。（`rms` SQLite、`bird_financial` MySQL 与 `bird_student_club` MySQL 已全部通过 `cli validate` 零报错入库共存于 `models/`；BIRD 原始 dump 与便携 MySQL 均留在 `.gitignore` 的 `refs/` 中，不入 Git。）
 - **本地只读参考**（已 `.gitignore`，非运行时依赖）：`refs/UnifiedModel`、`refs/auto-ontology`。
 
@@ -71,20 +70,20 @@ src/enterprise_data_agent/
     preflight.py                 # 预检编排
   plan/
     plan_types.py                # 纯 stdlib 叶子：QueryPlan 协议、ISSUE_* 常量、过滤/粒度解析
-    semantic.py                  # SemanticRequest（禁止 joins/sql/field_id 等物理键）
+    semantic.py                  # SemanticRequest（metric_ids/dimension_filters/having/sort_by；禁物理键）
     slots.py                     # SessionState、澄清合并、值域/兄弟维校验与未建模约束抽取
     plan_gen.py                  # ObjectGraph（沿 status:known 边有界 BFS 生成 JOIN）
-    queryplan.py                 # QueryPlanValidator（独立重算校验与防扇出不变式）
-    sql_renderer.py              # 无状态 SqlRenderer（标识符白名单与参数绑定）
+    queryplan.py                 # QueryPlanValidator（独立重算校验、HAVING 与防扇出不变式）
+    sql_renderer.py              # 无状态 SqlRenderer（SQLite/MySQL 双引擎方言、完整表达式 HAVING 与参数绑定）
     executor.py                  # QueryExecutor（只读执行、组合运算、跨源映射与主从拼装）
-    aggregate_compiler.py        # 无状态聚合/组合计划编译器（图路径、时间、币种、规范映射）
+    aggregate_compiler.py        # 无状态聚合/组合计划编译器（图路径、同表多指标、HAVING、时间、币种、规范映射）
     lookup_compiler.py           # 无状态点查/抽样/主从/未决编译器、值域澄清与结果格式化
     planner.py                   # QueryPlanner 会话状态机、模型请求准入与双指标编排
   agent/
-    tools.py                     # 工具注册表（硬禁 run_sql）
-    model.py                     # 标准库 OpenAI 兼容 HttpModel 与 FakeModel
-    discovery.py                 # discover_schema 视图投影、配置校验与 AgentResult DTO
-    agent.py                     # DataAgent 主循环、_TurnState 与有界恢复策略
+    tools.py                     # 工具注册表与 OpenAI JSON Schema 导出（硬禁 run_sql）
+    model.py                     # 标准库 OpenAI 兼容 HttpModel（native FC + JSON 降级）与 FakeModel
+    discovery.py                 # discover_schema 视图、受控派生、溯源卡片、数值落地校验、洞察与 AgentResult DTO
+    agent.py                     # DataAgent 主循环、_TurnState、多轮记忆与有界自愈/0 行自检
 ```
 
 ---
@@ -116,7 +115,7 @@ src/enterprise_data_agent/
   - 新增 5 个无状态/叶子模块（`plan/plan_types.py`、`plan/sql_renderer.py`、`plan/aggregate_compiler.py`、`plan/lookup_compiler.py`、`agent/discovery.py`），原文件保留完整 `re-export` 兼容；`planner.py` 从 2,154 行拆分瘦身，全库保持按职责分模块、单向依赖、0 循环依赖。
 - **Agent 核心升级（组合 B）：语义层算子扩展（B1）+ 答案溯源卡片与数值防幻觉落地校验（B2）+ 0 行有界自检与集中度洞察（B3，2026-12-24）**：
   - **B1（语义层算子扩展）**：① `query_plan.aggregate_allowlist`、`QueryPlanValidator`、`AggregatePlanCompiler`、`SqlRenderer` 原生支持 `MIN`/`MAX`（数值型 `MIN`/`MAX` 在多币种事实表仍受币种策略保护，非数值日期型免币种分组）；② `SemanticRequest`、`QueryPlan` 与 `submit_semantic_query` JSON Schema 开放同事实表、同认证过滤条件的多指标单 SQL 合并查询（`metric_ids` 2–4 个）及 `sort_by` 排序指定；同表但认证过滤口径不同（如 `signed_contract_amount` vs `contract_count`）直接以 `metric_filter_mismatch` 拒合并并提示分步查询，绝不静默丢口径；③ 新增结构化聚合后过滤 `having`（禁物理列 `field_id`），`SqlRenderer` 统一渲染完整聚合表达式（如 SQLite `HAVING SUM(f."signed_amount_tax_included") > ?` / MySQL ``HAVING SUM(f.`cost`) > ?``，不依赖 SELECT 别名、全参数绑定），`QueryPlanValidator` 校验指标归属与数值类型。
-  - **B2（溯源卡片 + 数值防幻觉落地校验）**：① `discovery.build_provenance` 从已执行认证 `QueryPlan` 与 `compare_results` 确定性组装 `AgentResult.provenance`（含系统/事实表/指标口徑/已套用过滤/HAVING/时间窗/币种策略/截断标志与派生算子），同步透出至 `--brief`；② `discovery.check_answer_grounding` 在 `final_answer` 前做确定性数值落地校验（排除年份/日期/时间/编号/序号排名与用户问句/过滤/HAVING 自带阈值，同时拦截截断总数误报；受 `config.agent.grounding_check_enabled` 控制，命中幻觉数字有界打回重试 1 次）。
+  - **B2（溯源卡片 + 数值防幻觉落地校验）**：① `discovery.build_provenance` 从已执行认证 `QueryPlan` 与 `compare_results` 确定性组装 `AgentResult.provenance`（含系统/事实表/指标口径/已套用过滤/HAVING/时间窗/币种策略/截断标志与派生算子），同步透出至 `--brief`；② `discovery.check_answer_grounding` 在 `final_answer` 前做确定性数值落地校验（排除年份/日期/时间/编号/序号排名与用户问句/过滤/HAVING 自带阈值，同时拦截截断总数误报；受 `config.agent.grounding_check_enabled` 控制，命中幻觉数字有界打回重试 1 次）。
   - **B3（0 行有界自检 + 高集中度洞察）**：① `agent._annotate_empty_diagnosis` 对带时间/过滤条件查得 0 行的查询附带 `empty_result_hint`，并在代码层硬限制最多补查 1 次（`config.agent.max_empty_diagnoses=1`），补查去掉 `time_phrases` 时通过 `ignore_question_time` 真实解除原问句时间锁定，超限立即拦截 `empty_diagnosis_budget_exhausted` 强制收口；② `discovery.annotate_execution_insights` 对非截断分组结果（`>=3` 行，按币种分桶绝不跨币种相加）在 Top-1 占比达 `config.agent.concentration_threshold=0.6` 时附加 `high_concentration` 事实洞察。
   - **验证证据**：新增 `tests/test_combo_b.py`（9 组正反/红线/方言/配置单测全绿）；真 MySQL 8.0.29 全量 **335 passed, 0 skipped**，离线 CI **334 passed, 1 skipped**，`cli validate` **0 errors**；真库 + 真大模型实测 4 条新问句全部一次通过：① MySQL `bird_student_club` `HAVING SUM(f.\`cost\`) > ?`（params `[400]` → Advertisement、Food）；② SQLite 同表多指标 + `sort_by`（单 SQL `SUM` + `COUNT(*)` + `ORDER BY metric_1 DESC`）；③ MySQL `bird_financial` `MAX(f.\`amount\`)`（`590820`，无编造币种）；④ SQLite 2029 年 0 行自检（1 次按年补查返回 6 行，结论准确交代「2029 年为 0，实际有数据的年份为 2024 年和 2025 年」）。
 - **一步到位彻底单轨化（退役 `lexical_legacy.json`、`char_fold` 与无模型词法猜槽路径，2026-12-24）**：按用户确认彻底删除 `config/lexical_legacy.json`（-143 行）、`catalog.merge_lexical_legacy()`、102 行手写 `char_fold`（全链路统一简体）、`slots.extract_slots` 及 7 个词法猜槽函数（-278 行）、`planner._early_phrase_decision`/`_proposal`/`_metric_from_candidates`/`_count_substitute`（保留 6 行 `fx_phrases` 金融红线直进 `_plan_question`）、`lookup_compiler` 无模型短语分支与旧 `_identity_lookup_plan`（并入 `_point_lookup_plan` 且保留多编号映射列投影）、`agent._run_new`/`_after_plan`（未启模型明确拒答 `model_required`，硬拦截路由 `denied`/`unsafe`/`smalltalk`/`unsupported` 前置零 LLM 消耗）及 `scripts/run_golden_eval.py --mode fixed`；`config/default.json` 仅留 4 行 `planner.compare_phrases` 供双指标并排对比。`src/`+`config/`+`scripts/` 净删 **711 行**（+181 / -892）；全部安全红线/编译器/扇出/JOIN/快照/澄清旧测试平滑迁移为显式 `SemanticRequest` / `FakeModel`，仅删纯测词法短语与 `char_fold` 的废测试，验证全绿（真 MySQL 8.0.29 **326 passed, 0 skipped**；离线 CI **325 passed, 1 skipped**；`cli validate` **0 errors**）。
@@ -143,11 +142,11 @@ src/enterprise_data_agent/
 
 ## 五、未完成项与已知限制
 
-- **引擎与多库共存**：SQLite + 真实 MySQL 8.0.29（`bird_financial` + `bird_student_club` + `rms` + 原 4 夹具共 7 系统）已完成全链路联调与 Golden Eval（11/11）；BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
+- **引擎与多库共存**：SQLite + 真实 MySQL 8.0.29（`bird_financial` + `bird_student_club` + `rms` + 原 4 夹具共 7 系统）已完成全链路联调与 56 题正式 Golden Eval（离线纯词法 52/56、Hybrid 54/56、真模型 Live v2 52/56 且红线 0/13 突破）；BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
 - **离线建模进阶项**（参考 NVIDIA `auto-ontology`）：尚未实现 `--existing-pack` 增量 Schema Diff 重扫（已并入 Phase 18 模式漂移）与历史 BI SQL 挖矿。
-- **计划算子缺口**：纯 SQL 窗口函数（如累计滚动和）仍返回 `unmatched_constraint:window`；跨期同比/环比/差值/比值/占比已于第四刀通过「多步认证取数 + 确定性 `compare_results` 工具」闭环（单跳未拆期仍拒）。
+- **计划算子缺口**：纯 SQL 窗口函数（如累计滚动和）仍返回 `unmatched_constraint:window`；跨期同比/环比/差值/比值/占比已于第四刀通过「多步认证取数 + 确定性 `compare_results` 工具」闭环（单跳未拆期仍拒）；同表多指标、`HAVING` 与 `MIN`/`MAX` 已于组合 B 闭环。
 - **检索机制**：已支持可插拔 Hybrid Search（词法 + 内存/本地磁盘缓存 `/embeddings` 余弦相似度混合召回，通过 `DATA_AGENT_EMBEDDING_ENABLED=true` 与 `OPENAI_EMBEDDING_MODEL` 开启，默认关闭保 CI 离线运行）。
-- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 332 个假模型/规划器单测锁定。
+- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 335 项自动化单测（离线 CI 334 passed, 1 skipped）锁定。
 - **生产控制**：尚无 HTTP 服务（Phase 17）及审计、预算、取消、模式漂移、行/列权限（Phase 18）。
 - **夹具已知边界**：`Q009`「今年每月」在 2026 年夹具数据可为 0 行；`Q037` 认证 `net_sales` 含 `PAID/SHIPPED` 口径过滤，对 `CANCELLED` 订单 `O0007` 返回 `-2318.13 CNY`（按规则不删认证过滤凑 gold）；`Q008` 合同头表无「审批中」状态，按配置信号拒绝。
 
@@ -156,20 +155,6 @@ src/enterprise_data_agent/
 ## 六、下一步路线图（未点名不提前开工）
 
 每阶段完成后须跑通测试、更新受影响的 `README.md` 命令与本文件证据/限制，然后等待用户确认再进入下一阶段。
-
-### Phase 16 — MySQL Connector，以及 `rms` / `bird_*` 共存
-
-**目的**：证明第二套引擎仅需新增 Connector，同引擎第二个库仅需新增 pack 与连接配置；验证选库、选表、澄清与 `rms` 零退化（不以 BIRD 金 SQL 为断言）。
-
-- **MySQL Connector 与统一 `ReadOnlyConnector` 抽象**：
-  - 将 `list_tables` / `describe_table` / `list_foreign_keys` 抽成统一只读 Connector 契约（并加入 Fail-Closed 列覆盖完整性校验），让 `cli catalog` 与 `cli profile` 完全引擎无关。
-  - `pyproject.toml` 增加可选依赖（如 `PyMySQL`），默认安装与 CI 不装驱动、不起 MySQL。
-  - 目录系统项增加 `engine`（`sqlite` | `mysql`）。`mysql` 要求 `host`/`port`/`database`/`user`/`password_env`，密码仅读环境变量，catalog/pack 含明文密码则拒绝加载。
-  - 工厂按 `engine` 选择实现；缺驱动明确报错，禁止退回 SQLite。会话强制 `SET SESSION TRANSACTION READ ONLY`，仅接受 `SELECT`（拒绝 `PRAGMA`）。
-  - `SqlRenderer` 按引擎切换标识符引号（SQLite 双引号 / MySQL 反引号）与 `config.query_plan.time_bucket_sql` 模板（SQLite 输出与现有完全一致）。
-  - 编号定位走同一工厂；禁止跨引擎单 SQL JOIN（跨源对齐继续走多请求内存归并）。
-- **目录与 pack**：MySQL Connector 支持只读 `information_schema` 扫表/列/主外键后，复用 `cli catalog` 与 `cli profile` 生成 `candidate` 并经人审进入 `models/bird_<库名>/`；`models/rms/` 用 SQLite Connector。整份 BIRD 数据不入 Git；无只读账号或库文件时不虚构数据。
-- **验收断言**：`rms` 与 `bird_*` 同目录共存不串库、黄金表入 Top-5、歧义反问、现有夹具 Q001/Q018/香港决策零退化；单测用假 MySQL Connector 证明接入第二个 MySQL 库不新增 Python 模块；真库测试无环境变量自动跳过。
 
 ### 当前优先级：聚焦 Agent 核心质量（Phase 17 HTTP 服务按用户决定暂缓）
 
