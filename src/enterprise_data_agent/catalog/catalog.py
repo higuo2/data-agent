@@ -9,6 +9,50 @@ from ..connector import ConnectorError, _validate_mysql_spec, quote_identifier
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPPORTED_ENGINES = frozenset({"sqlite", "mysql"})
+_CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
+_LEGACY_CACHE: dict[Path, dict[str, Any]] = {}
+
+
+def merge_lexical_legacy(config: dict[str, Any] | None) -> dict[str, Any]:
+    """若配置声明了 lexical_legacy_file（如 lexical_legacy.json），按「不覆盖调用方显式键」原则补齐已冻结的词法/繁简表。"""
+    if not isinstance(config, dict):
+        return {}
+    rel = str(config.get("lexical_legacy_file") or "").strip()
+    if not rel:
+        return config
+    legacy_path = Path(rel)
+    if not legacy_path.is_absolute():
+        legacy_path = (_CONFIG_DIR / legacy_path).resolve()
+    if legacy_path not in _LEGACY_CACHE:
+        if not legacy_path.is_file():
+            raise ValueError(f"lexical_legacy_file not found: {legacy_path}")
+        raw = json.loads(legacy_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"lexical_legacy_file must be a JSON object: {legacy_path}")
+        _LEGACY_CACHE[legacy_path] = raw
+    legacy = _LEGACY_CACHE[legacy_path]
+    merged = dict(config)
+    for section, values in legacy.items():
+        if section.startswith("_") or not isinstance(values, dict):
+            continue
+        existing = merged.get(section)
+        if not isinstance(existing, dict):
+            merged[section] = dict(values)
+            continue
+        updated = dict(existing)
+        for key, val in values.items():
+            if key not in updated:
+                updated[key] = val
+        merged[section] = updated
+    return merged
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    """加载 JSON 配置并自动合并可选的 lexical_legacy_file 默认项。"""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"config must be a JSON object: {path}")
+    return merge_lexical_legacy(raw)
 
 
 @dataclass(frozen=True)

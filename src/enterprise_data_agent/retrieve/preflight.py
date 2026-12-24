@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 from .ambiguity import AmbiguityDetector
-from ..catalog import Catalog, sample_distinct_values
+from ..catalog import Catalog, merge_lexical_legacy, sample_distinct_values
 from ..connector import open_connector, open_sqlite, quote_identifier
 from .linking import EntityMatch, ExactEntityLinker
 from .retrieval import Candidate, SemanticRetriever
@@ -24,7 +24,7 @@ class Preflight:
         connector_for: Callable[[Any], Any] | None = None,
     ):
         self.catalog = catalog
-        cfg = config or {}
+        cfg = merge_lexical_legacy(config)
         retrieval = cfg.get("retrieval", {})
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})

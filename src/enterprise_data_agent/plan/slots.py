@@ -4,6 +4,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from ..catalog import merge_lexical_legacy
 from ..retrieve.ambiguity import term_in_question
 from ..retrieve.retrieval import _char_ngrams
 from .semantic import SemanticRequest
@@ -135,6 +136,7 @@ def apply_session_slots(slots: SemanticRequest, session: SessionState) -> Semant
 
 
 def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any]) -> SemanticRequest:
+    config = merge_lexical_legacy(config)
     cfg = _slot_config(config)
     folded_q = fold_text(question or "", config)
     q = folded_q.casefold()
@@ -258,6 +260,7 @@ def clarification_kind_key(clarification: dict[str, Any]) -> str:
 
 
 def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
+    config = merge_lexical_legacy(config)
     raw = dict(config.get("slot_filling") or {})
     mode = str(raw.get("alias_match") or "subsequence").casefold()
     if mode not in _ALIAS_MODES:

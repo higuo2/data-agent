@@ -3,7 +3,7 @@
 from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable
-from ..catalog import Catalog
+from ..catalog import Catalog, merge_lexical_legacy
 from ..retrieve.ambiguity import metric_option_labels, term_in_question
 from ..retrieve.linking import EntityMatch
 from ..retrieve.preflight import Preflight
@@ -40,7 +40,7 @@ class QueryPlanner:
         connector_for: Callable[[Any], Any] | None = None,
     ):
         self.catalog = catalog
-        self.config = config or {}
+        self.config = merge_lexical_legacy(config)
         self.pcfg = self.config.get("planner", {})
         self.preflight = preflight or Preflight(catalog, self.config, connector_for=connector_for)
         self.validator = QueryPlanValidator(catalog, self.config)

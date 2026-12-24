@@ -6,7 +6,7 @@ import inspect
 import json
 from dataclasses import dataclass, field, replace
 from typing import Any
-from ..catalog import Catalog
+from ..catalog import Catalog, merge_lexical_legacy
 from ..plan.planner import (
     PlanningResult,
     QueryPlanner,
@@ -80,7 +80,7 @@ class DataAgent:
         connector_for: Any = None,
     ):
         self.catalog = catalog
-        self.config = config or {}
+        self.config = merge_lexical_legacy(config)
         self.acfg = _agent_config(self.config)
         self.mcfg = model_config(self.config)
         self.model_enabled = bool(self.mcfg["enabled"])
