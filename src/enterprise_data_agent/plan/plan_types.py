@@ -98,6 +98,7 @@ class QueryPlan:
     resolved_slots: dict[str, Any]
     ambiguity_status: str
     limit: int
+    having: tuple[dict[str, Any], ...] = ()
     time_bucket: dict[str, Any] | None = None
     order_by: tuple[dict[str, Any], ...] = ()
     composition: dict[str, Any] | None = None
@@ -124,6 +125,7 @@ class QueryPlan:
             resolved_slots=dict(raw.get("resolved_slots") or {}),
             ambiguity_status=str(raw.get("ambiguity_status") or "not_checked"),
             limit=int(raw["limit"]),
+            having=tuple(raw.get("having") or []),
             time_bucket=dict(raw["time_bucket"]) if raw.get("time_bucket") else None,
             order_by=tuple(raw.get("order_by") or []),
             composition=dict(raw["composition"]) if raw.get("composition") else None,
@@ -156,6 +158,8 @@ class QueryPlan:
             "entity_mapping": dict(self.entity_mapping) if self.entity_mapping else None,
             "unique_key": self.unique_key,
         }
+        if self.having:
+            payload["having"] = [dict(h) for h in self.having]
         if self.projection:
             payload["projection"] = list(self.projection)
         if self.validity:

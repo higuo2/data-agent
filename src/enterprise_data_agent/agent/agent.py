@@ -23,9 +23,12 @@ from .discovery import (
     AgentResult,
     _agent_config,
     _all_reasons,
+    annotate_execution_insights,
     annotate_execution_semantics,
     build_actionable_feedback,
+    build_provenance,
     build_schema_payload,
+    check_answer_grounding,
     compact_steps_for_model,
     compute_derived_comparison,
     should_reuse_discovery,
@@ -63,6 +66,8 @@ class _TurnState:
     answer: str | None = None
     last_call_sig: tuple[str, str] | None = None
     consecutive_repeats: int = 0
+    grounding_retried: bool = False
+    empty_diagnoses: int = 0
 
 
 class DataAgent:
@@ -208,6 +213,13 @@ class DataAgent:
                     "properties": {
                         "question": {"type": "string", "description": "Original verbatim user question."},
                         "metric_id": {"type": "string", "description": "Exact certified English metric_id from discover_schema (omit for entity lookup, row_sample, distinct_values, or vague multi-metric clarification)."},
+                        "metric_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "description": "Multiple certified English metric_ids from the SAME fact table with identical certified filters for a single combined query.",
+                        },
                         "dimension_ids": {"type": "array", "items": {"type": "string"}, "description": "Exact English dimension_ids to group by or list distinct values."},
                         "dimension_filters": {
                             "type": "array",
@@ -228,7 +240,7 @@ class DataAgent:
                         "currency_codes": {"type": "array", "items": {"type": "string"}, "description": "Leave empty to auto-group multi-currency metrics by currency, or pass 1 code (e.g. 'USD') to filter."},
                         "comparisons": {
                             "type": "array",
-                            "description": "Numeric threshold comparisons on the fact metric.",
+                            "description": "Row-level numeric threshold comparisons on the fact metric column (WHERE).",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -239,8 +251,23 @@ class DataAgent:
                                 "additionalProperties": False,
                             },
                         },
+                        "having": {
+                            "type": "array",
+                            "description": "Post-aggregation HAVING filters on certified metric_ids included in this query (e.g. total amount > 500).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "metric_id": {"type": "string"},
+                                    "op": {"type": "string", "enum": ["gt", "gte", "lt", "lte", "eq", "ne"]},
+                                    "value": {"type": "number"},
+                                },
+                                "required": ["metric_id", "op", "value"],
+                                "additionalProperties": False,
+                            },
+                        },
                         "top_n": {"type": "integer", "minimum": 1, "description": "Positive integer limit for Top-N ranking or bounded unfiltered row_sample."},
-                        "sort_order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction by metric when ranking with top_n."},
+                        "sort_order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction by metric when ranking with top_n or sort_by."},
+                        "sort_by": {"type": "string", "description": "Optional certified metric_id to sort by when querying multiple metrics."},
                         "entity_values": {"type": "array", "items": {"type": "string"}, "description": "Exact real entity identifier values from the question (never modifiers)."},
                         "include_mapping": {"type": "boolean", "description": "Set true when querying cross-system ID mappings for a canonical entity."},
                         "system_id": {"type": "string", "description": "Optional exact system_id; omit for cross-system queries or after system_mismatch."},
@@ -364,6 +391,8 @@ class DataAgent:
                     return self._after_execute(question, observed, {"plan": observed})
                 plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
                 observed["execution_index"] = len(self._turn.executions)
+                annotate_execution_insights(observed, plan_snap, float(self.acfg["concentration_threshold"]))
+                self._annotate_empty_diagnosis(observed, plan_snap)
                 self._turn.executions.append({"plan": plan_snap, "execution": observed})
                 if plan_snap is not None:
                     self._turn.last_plan = plan_snap
@@ -373,7 +402,27 @@ class DataAgent:
                     continue
                 return self._after_execute(question, observed, {"plan": observed})
             elif choice.name == "final_answer":
-                self._turn.answer = str(observed.get("summary") or "").strip() or None
+                summary = str(observed.get("summary") or "").strip()
+                if (
+                    summary
+                    and self.acfg["grounding_check_enabled"]
+                    and not self._turn.grounding_retried
+                    and self._model is not None
+                    and self._model.pending()
+                ):
+                    check = check_answer_grounding(
+                        summary, self._turn.executions, self.steps,
+                        self._session.working_question() or question,
+                    )
+                    if not check.get("ok"):
+                        self._turn.grounding_retried = True
+                        self.steps[-1]["observation"] = {
+                            "accepted": False,
+                            "reason": "ungrounded_answer",
+                            **check,
+                        }
+                        continue
+                self._turn.answer = summary or None
                 if self._turn.caveat_reason:
                     return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
                 return self._finish(question, "execute", "ready")
@@ -388,6 +437,30 @@ class DataAgent:
                 return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
             return self._finish(question, "execute", "ready")
         return self._budget(question)
+
+    def _annotate_empty_diagnosis(self, observed: dict[str, Any], plan_snap: dict[str, Any] | None) -> None:
+        """B3 0 行自检：有时间/过滤条件查得 0 行时，最多允许 1 次只读补查确认数据覆盖范围，超限即收口。"""
+        if not observed.get("ok") or int(observed.get("row_count") or 0) != 0 or not isinstance(plan_snap, dict):
+            return
+        has_constraint = bool(plan_snap.get("time") or plan_snap.get("having") or plan_snap.get("filters"))
+        if not has_constraint:
+            return
+        budget = int(self.acfg["max_empty_diagnoses"])
+        if budget <= 0:
+            return
+        if self._turn.empty_diagnoses < budget:
+            self._turn.empty_diagnoses += 1
+            observed["empty_result_hint"] = (
+                "Query returned 0 rows under the active time/filter constraints. "
+                "You may run AT MOST ONE follow-up read-only diagnostic query: OMIT time_phrases completely (do not repeat the empty year/range) "
+                "and optionally set time_bucket_grain='year' to see which years actually have data (or call list_dimension_values), "
+                "then call final_answer stating both the 0-row result and verified coverage."
+            )
+        else:
+            observed["empty_result_hint"] = (
+                "Empty-result diagnostic budget exhausted (max 1 follow-up already used). "
+                "Do NOT run another query; call final_answer now reporting 0 matching rows and the verified coverage."
+            )
 
     def _reset_subquery_state(self) -> None:
         """一次 execute_plan 落袋后清空子查询暂存，让同轮下一跳独立提交新语义请求。"""
@@ -485,6 +558,18 @@ class DataAgent:
         if choice.name not in {"execute_plan", "final_answer", "list_dimension_values", "compare_results"} and not str(arguments.get("question") or "").strip():
             arguments["question"] = question
         if choice.name == "submit_semantic_query":
+            max_diag = int(self.acfg["max_empty_diagnoses"])
+            if (
+                max_diag > 0
+                and self._turn.empty_diagnoses >= max_diag
+                and len(self._turn.executions) >= max_diag + 1
+                and all(int((e.get("execution") or {}).get("row_count") or 0) == 0 for e in self._turn.executions)
+            ):
+                self._record_not_accepted(
+                    "submit_semantic_query", {},
+                    "empty_diagnosis_budget_exhausted: max 1 follow-up diagnostic query already completed; call final_answer now.",
+                )
+                return None
             if isinstance(arguments.get("request"), dict):
                 nested = dict(arguments["request"])
                 nested.setdefault("question", arguments.get("question") or question)
@@ -741,11 +826,17 @@ class DataAgent:
             entry = summarize_turn_for_history(hist_question, decision, self._turn.answer, self._turn.executions)
             if entry.get("queries"):
                 self._turn.session.record_turn(entry, max_turns=int(self.acfg["max_history_turns"]))
+        provenance = (
+            build_provenance(self._turn.executions, self.steps, self.catalog)
+            if decision in {"execute", "answer_with_caveat"} and self._turn.executions
+            else None
+        )
         return AgentResult(
             question, decision, reason, list(self.steps),
             self._turn.session.snapshot(), plan, execution, self.retries,
             answer=self._turn.answer,
             executions=list(self._turn.executions),
+            provenance=provenance,
         )
 
     # --- 工具实现：每项对应 registry 里的一个名字 ---
@@ -865,6 +956,11 @@ class DataAgent:
             request, bool(self._turn.executions), self.planner.metrics_by_id, self.planner.dimensions_by_id,
         )
         use_located = self._turn.discovered_question == question and self._turn.located_question == question
+        drop_q_time = (
+            self._turn.empty_diagnoses > 0
+            and request is not None
+            and not request.time_phrases
+        )
         result: PlanningResult = self.planner.plan(
             question,
             execute=False,
@@ -873,6 +969,7 @@ class DataAgent:
             cached_systems=self._turn.discovered_systems if use_discovered else None,
             cached_candidates=self._turn.discovered_candidates if use_discovered else None,
             cached_matches=self._turn.located_matches if use_located else None,
+            ignore_question_time=drop_q_time,
         )
         self._session = result.session or self._session
         if request is not None and self._session.semantic_request is None:

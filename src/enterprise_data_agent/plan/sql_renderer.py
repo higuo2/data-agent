@@ -112,19 +112,24 @@ class SqlRenderer:
 
     # -- aggregate ---------------------------------------------------------
 
+    def _agg_expr(self, m: dict[str, Any], plan: QueryPlan, catalog: Catalog, engine: str) -> str:
+        alias, _, column, _ = self._qualified(m["field_id"], plan, catalog, engine)
+        agg = str(m.get("aggregate") or "").casefold()
+        if agg == "count":
+            return "COUNT(*)"
+        if agg == "count_distinct":
+            return f"COUNT(DISTINCT {alias}.{_quote(column, engine)})"
+        if agg in {"sum", "avg", "min", "max"}:
+            return f"{agg.upper()}({alias}.{_quote(column, engine)})"
+        raise ValueError(f"unsupported aggregate: {m.get('aggregate')!r}")
+
     def _render_aggregate(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         params: list[Any] = []
         selects: list[str] = []
         group_cols: list[str] = []
         for i, m in enumerate(plan.metrics):
-            alias, _, column, _ = self._qualified(m["field_id"], plan, catalog, engine)
-            agg = str(m.get("aggregate") or "").casefold()
-            if agg == "count":
-                selects.append(f"COUNT(*) AS {_quote(_agg_alias(i), engine)}")
-            elif agg == "count_distinct":
-                selects.append(f"COUNT(DISTINCT {alias}.{_quote(column, engine)}) AS {_quote(_agg_alias(i), engine)}")
-            else:
-                selects.append(f"{agg.upper()}({alias}.{_quote(column, engine)}) AS {_quote(_agg_alias(i), engine)}")
+            expr = self._agg_expr(m, plan, catalog, engine)
+            selects.append(f"{expr} AS {_quote(_agg_alias(i), engine)}")
         for i, d in enumerate(plan.dimensions):
             alias, _, column, _ = self._qualified(d["field_id"], plan, catalog, engine)
             selects.append(f"{alias}.{_quote(column, engine)} AS {_quote(_dim_alias(i), engine)}")
@@ -142,6 +147,26 @@ class SqlRenderer:
         sql = f"SELECT {', '.join(selects)} {from_sql}"
         if group_cols:
             sql += " GROUP BY " + ", ".join(group_cols)
+        if plan.having:
+            # 统一渲染完整聚合表达式（不依赖 SELECT 别名），保证 SQLite 与 MySQL 双引擎完全兼容。
+            metrics_by_id = {str(m.get("metric_id") or ""): m for m in plan.metrics}
+            having_clauses: list[str] = []
+            for h in plan.having:
+                mid = str(h.get("metric_id") or "")
+                m = metrics_by_id.get(mid)
+                if m is None:
+                    raise ValueError(f"having metric_id not in plan.metrics: {mid!r}")
+                op = str(h.get("op") or "").casefold()
+                if op not in _OP_SQL:
+                    raise ValueError(f"unsupported having op: {op!r}")
+                val = h.get("value")
+                if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+                    raise ValueError(f"having value must be numeric: {val!r}")
+                expr = self._agg_expr(m, plan, catalog, engine)
+                having_clauses.append(f"{expr} {_OP_SQL[op]} ?")
+                params.append(val)
+            if having_clauses:
+                sql += " HAVING " + " AND ".join(having_clauses)
         if plan.order_by:
             orders = []
             for item in plan.order_by:

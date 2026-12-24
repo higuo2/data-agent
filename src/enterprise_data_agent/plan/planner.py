@@ -85,6 +85,7 @@ class QueryPlanner:
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
+        ignore_question_time: bool = False,
     ) -> PlanningResult:
         # 有未完成澄清则先吃用户回答；否则当新问题，清掉会话选择与上一问的语义请求。
         if session is None:
@@ -108,6 +109,7 @@ class QueryPlanner:
             cached_systems=cached_systems,
             cached_candidates=cached_candidates,
             cached_matches=cached_matches,
+            ignore_question_time=ignore_question_time,
         )
 
     def _resume(
@@ -156,6 +158,7 @@ class QueryPlanner:
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
+        ignore_question_time: bool = False,
     ) -> PlanningResult:
         # 路由 → 语义请求准入 → 澄清/红线 → 组计划 → 校验（可选执行）。单轨模型路径，无词法猜槽。
         if request is not None:
@@ -233,6 +236,7 @@ class QueryPlanner:
         built, reason = self._build(
             question, inspected, proposal, session,
             active_request=active_request, model_metric_dropped=model_metric_dropped,
+            ignore_question_time=ignore_question_time,
         )
         if built is None and reason == "insufficient_evidence":
             guided = self._postbuild_clarify(
@@ -441,6 +445,25 @@ class QueryPlanner:
             return any(term_in_question(question, item) for item in explicit)
         return True
 
+    def _can_merge_multi_metric(self, metrics: list[dict[str, Any]]) -> bool:
+        """同事实表、同认证过滤且非组合/非候选的 2-4 个指标可合并为单条 SQL 聚合。"""
+        if not (2 <= len(metrics) <= 4):
+            return False
+        models = {str(m.get("model") or "") for m in metrics}
+        if len(models) != 1 or "" in models:
+            return False
+        if any(_is_candidate(m) or m.get("composition") for m in metrics):
+            return False
+        filter_sigs = {
+            tuple(sorted(str(x).strip() for x in (m.get("filters") or []) if str(x).strip()))
+            for m in metrics
+        }
+        if len(filter_sigs) != 1:
+            return False
+        unique_keys = {str(m.get("unique_key") or "") for m in metrics}
+        req_dims = {str(m.get("required_dimension") or "") for m in metrics}
+        return len(unique_keys) == 1 and len(req_dims) == 1
+
     def _build(
         self,
         question: str,
@@ -450,21 +473,26 @@ class QueryPlanner:
         *,
         active_request: SemanticRequest | None = None,
         model_metric_dropped: str | None = None,
+        ignore_question_time: bool = False,
     ) -> tuple[QueryPlan | None, str]:
-        # 一个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
-        # 无指标：抽样 / 点查 / 维度列举。多指标：歧义，拒绝。
-        metric, metric_reason = self._resolve_build_metric(question, inspected, slots)
+        # 单个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
+        # 同表同过滤多指标：合并单条 _aggregate_plan；异表或异过滤则拒绝，绝不静默丢口径。
+        # 无指标：抽样 / 点查 / 维度列举。
+        metrics, metric_reason = self._resolve_build_metrics(question, inspected, slots)
         if metric_reason:
             return None, metric_reason
-        if metric is not None:
-            mismatch = self._lookup._system_mismatch(str(metric.get("model") or ""), active_request)
+        if metrics:
+            primary = metrics[0]
+            mismatch = self._lookup._system_mismatch(str(primary.get("model") or ""), active_request)
             if mismatch:
                 return None, mismatch
-            if metric.get("composition"):
-                return self._agg._composite_plan(question, inspected, metric, slots)
-            if self._lookup._should_route_metric_to_master_detail(question, inspected, metric, slots):
-                return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
-            return self._agg._aggregate_plan(question, inspected, metric, slots)
+            if len(metrics) == 1:
+                if primary.get("composition"):
+                    return self._agg._composite_plan(question, inspected, primary, slots)
+                if self._lookup._should_route_metric_to_master_detail(question, inspected, primary, slots):
+                    return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
+                return self._agg._aggregate_plan(question, inspected, primary, slots, ignore_question_time=ignore_question_time)
+            return self._agg._aggregate_plan(question, inspected, primary, slots, extra_metrics=metrics[1:], ignore_question_time=ignore_question_time)
         if self._lookup._wants_row_sample(question, slots):
             return self._lookup._row_sample_plan(question, inspected, slots, active_request=active_request)
         if model_metric_dropped:
@@ -483,22 +511,28 @@ class QueryPlanner:
             return self._lookup._dimension_listing_plan(question, slots, active_request=active_request)
         return built, reason
 
-    def _resolve_build_metric(
+    def _resolve_build_metrics(
         self,
         question: str,
         inspected: dict[str, Any],
         slots: SemanticRequest,
-    ) -> tuple[dict[str, Any] | None, str | None]:
-        metric = None
-        if len(slots.metric_ids) == 1:
-            metric = self.metrics_by_id.get(slots.metric_ids[0])
-            if metric is None:
-                return None, "metric_not_certified"
-        elif len(slots.metric_ids) > 1:
-            return None, "unresolved_ambiguity"
-        if metric is not None and str(metric.get("status") or "").casefold() == "candidate":
-            return None, "metric_not_certified"
-        return metric, None
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        if not slots.metric_ids:
+            return [], None
+        resolved: list[dict[str, Any]] = []
+        for mid in slots.metric_ids:
+            m = self.metrics_by_id.get(mid)
+            if m is None or str(m.get("status") or "").casefold() == "candidate":
+                return [], "metric_not_certified"
+            resolved.append(m)
+        if len(resolved) == 1:
+            return resolved, None
+        if self._can_merge_multi_metric(resolved):
+            return resolved, None
+        models = {str(m.get("model") or "") for m in resolved}
+        if len(models) == 1 and "" not in models and not any(m.get("composition") for m in resolved):
+            return [], "metric_filter_mismatch"
+        return [], "unresolved_ambiguity"
 
     def _metric_alias_in_question(self, question: str, metric: dict[str, Any]) -> bool:
         aliases = [str(alias) for alias in metric.get("aliases") or [] if alias]
@@ -575,25 +609,21 @@ class QueryPlanner:
 
         metric_ids = request.metric_ids
         dropped: str | None = None
-        if len(metric_ids) == 1:
-            metric = self.metrics_by_id.get(metric_ids[0])
-            if metric is not None and not _is_candidate(metric):
+        if metric_ids:
+            min_score = cfg["min_metric_ngram_overlap"] if has_entity else 0.0
+            recent = session.recent_metric_ids() if (session is not None and not has_entity) else set()
+            for mid in metric_ids:
+                metric = self.metrics_by_id.get(mid)
+                if metric is None or _is_candidate(metric):
+                    continue
                 score = self._metric_evidence_score(question, metric)
-                # B13 零证据闸 + 未建模表影子拦截：实体单号问句要求达到配置 ngram 阈值；
-                # 一般语义改写阻断业务主体零证据（0.0）或同系统未建模表显著更匹配的偷换套用；
-                # 若该指标已在本会话前序轮次执行过（多轮追问下钻/切维/加过滤），会话连续性本身构成合法证据。
-                min_score = cfg["min_metric_ngram_overlap"] if has_entity else 0.0
                 shadowed = (score < 1.0) and self._is_shadowed_by_unmodeled_table(metric, inspected, request=request)
-                inherited = (
-                    session is not None
-                    and not has_entity
-                    and bool(request.metric_id)
-                    and request.metric_id in session.recent_metric_ids()
-                )
+                inherited = mid in recent
                 blocked = (score < min_score) if has_entity else ((score <= 0.0 and not inherited) or shadowed)
                 if blocked:
                     metric_ids = ()
-                    dropped = request.metric_id
+                    dropped = mid
+                    break
 
         dimension_ids = request.dimension_ids
         # 约束信号（审批/纯窗口函数等未建模概念）是安全闸；
@@ -674,10 +704,18 @@ class QueryPlanner:
         """问句里恰好两个认证指标的别名，且没有「加起来」这类定义短语：各做一份计划。"""
         if session.resolved_choices.get("metric"):
             return None
-        # 模型已显式提交过滤条件或分组维时绝不劫持进双指标合单，防止静默丢弃 WHERE/GROUP BY。
-        if active_request is not None and (active_request.dimension_filters or active_request.dimension_ids):
+        # 模型已显式提交过滤条件、分组维或 HAVING 时绝不劫持进双指标合单，防止静默丢弃 WHERE/GROUP BY/HAVING。
+        if active_request is not None and (active_request.dimension_filters or active_request.dimension_ids or active_request.having):
             return None
-        if active_request is not None and len(active_request.metric_ids) == 2:
+        cmp_phrases = [str(item.get("phrase") or "") for item in (self.pcfg.get("compare_phrases") or []) if isinstance(item, dict)]
+        has_compare = any(p and p.casefold() in (question or "").casefold() for p in cmp_phrases)
+        if active_request is not None and len(active_request.metric_ids) >= 2:
+            resolved_req = [self.metrics_by_id[m] for m in active_request.metric_ids if m in self.metrics_by_id]
+            # 同事实表同认证过滤的多指标直接交给 _build 合并为单条 SQL（除非带比较短语要求跨指标比大小）。
+            if len(resolved_req) == len(active_request.metric_ids) and self._can_merge_multi_metric(resolved_req) and not has_compare:
+                return None
+            if len(active_request.metric_ids) != 2:
+                return None
             ids = tuple(
                 mid for mid in active_request.metric_ids
                 if mid in self.metrics_by_id and not _is_candidate(self.metrics_by_id[mid])
@@ -686,8 +724,6 @@ class QueryPlanner:
                 return None
         else:
             # 命中口径歧义 case 且未显式指定双指标/比较短语时，交回 _prebuild_clarify 澄清，不绕过歧义直接并排执行。
-            cmp_phrases = [str(item.get("phrase") or "") for item in (self.pcfg.get("compare_phrases") or []) if isinstance(item, dict)]
-            has_compare = any(p and p.casefold() in (question or "").casefold() for p in cmp_phrases)
             if (inspected.get("clarification") or {}).get("kind") == "metric" and not has_compare:
                 return None
             cfg = _slot_config(self.config)

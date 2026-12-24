@@ -1,0 +1,409 @@
+from __future__ import annotations
+import copy
+import json
+from pathlib import Path
+import pytest
+from enterprise_data_agent.__main__ import format_brief
+from enterprise_data_agent.agent import DataAgent, FakeModel, ToolChoice
+from enterprise_data_agent.agent.discovery import (
+    annotate_execution_insights,
+    check_answer_grounding,
+)
+from enterprise_data_agent.catalog import Catalog
+from enterprise_data_agent.plan import (
+    QueryPlan,
+    QueryPlanValidator,
+    QueryPlanner,
+    SemanticRequest,
+)
+from enterprise_data_agent.plan.sql_renderer import SqlRenderer
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "testdata" / "fixture"
+
+
+@pytest.fixture(scope="module")
+def catalog() -> Catalog:
+    return Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
+
+
+@pytest.fixture(scope="module")
+def config() -> dict:
+    return json.loads((ROOT / "config/default.json").read_text(encoding="utf-8"))
+
+
+def _enabled(config: dict) -> dict:
+    cfg = copy.deepcopy(config)
+    cfg["model"]["enabled"] = True
+    return cfg
+
+
+# -- B1: Semantic operators (MIN/MAX, multi-metric, full-expr HAVING, sort_by) --
+
+
+def test_b1_min_max_aggregates_sqlite_and_mysql(catalog, config):
+    cat = copy.deepcopy(catalog)
+    cat.ontology = copy.deepcopy(catalog.ontology)
+    cat.ontology["metrics"].extend([
+        {
+            "id": "max_signed_contract_amount",
+            "aliases": ["单笔最高签约金额", "最高合同金额"],
+            "model": "contracts.contract_header",
+            "measure": "signed_amount_tax_included",
+            "aggregation": "max",
+            "grain": "one row per contract",
+            "filters": ["contracts.contract_header.status = 'SIGNED'"],
+        },
+        {
+            "id": "earliest_signed_date",
+            "aliases": ["最早签约日期", "最早合同签约时间"],
+            "model": "contracts.contract_header",
+            "measure": "signed_at",
+            "aggregation": "min",
+            "grain": "one row per contract",
+            "filters": ["contracts.contract_header.status = 'SIGNED'"],
+        },
+    ])
+    planner = QueryPlanner(cat, config)
+    # 1) 数值型 MAX 在多币种事实表上必须受币种策略保护（按币种分组），并在 SQLite 真库跑通。
+    max_res = planner.plan(
+        "按币种看单笔最高签约金额是多少？",
+        execute=True,
+        request=SemanticRequest(metric_ids=("max_signed_contract_amount",)),
+    )
+    assert max_res.executable is True
+    assert max_res.plan.currency_policy["mode"] == "group_by_currency"
+    assert "MAX(f.\"signed_amount_tax_included\")" in max_res.execution["sql"]
+    assert max_res.execution["ok"] is True
+    assert max_res.execution["row_count"] == 3
+
+    # 2) 非数值型日期 MIN 不需要币种分组，直接返回全局最早日期。
+    min_res = planner.plan(
+        "最早签约日期是什么时候？",
+        execute=True,
+        request=SemanticRequest(metric_ids=("earliest_signed_date",)),
+    )
+    assert min_res.executable is True
+    assert min_res.plan.currency_policy["mode"] == "none"
+    assert "MIN(f.\"signed_at\")" in min_res.execution["sql"]
+    assert min_res.execution["ok"] is True
+    assert min_res.execution["row_count"] == 1
+    assert str(min_res.execution["rows"][0][0]).startswith("20")
+
+    # 3) 配置驱动：从 aggregate_allowlist 移除 MAX 后立即拒绝 unsupported_aggregate。
+    cfg_no_max = copy.deepcopy(config)
+    cfg_no_max["query_plan"]["aggregate_allowlist"] = ["SUM", "COUNT", "AVG", "COUNT_DISTINCT"]
+    blocked = QueryPlanner(cat, cfg_no_max).plan(
+        "按币种看单笔最高签约金额是多少？",
+        execute=False,
+        request=SemanticRequest(metric_ids=("max_signed_contract_amount",)),
+    )
+    assert blocked.decision == "refused"
+    assert blocked.reason == "unsupported_aggregate"
+
+
+def test_b1_same_fact_multi_metric_single_query_and_sort_by(catalog, config):
+    q = "按买方城市统计已签合同金额和已签合同份数，按份数降序排列"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q,
+            "metric_ids": ["signed_contract_amount", "signed_contract_count"],
+            "dimension_ids": ["buyer_city"],
+            "sort_by": "signed_contract_count",
+            "sort_order": "desc",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
+    assert result.decision == "execute"
+    assert result.execution is not None and result.execution["ok"] is True
+    sql = result.execution["sql"]
+    assert 'SUM(f."signed_amount_tax_included") AS "metric_0"' in sql
+    assert 'COUNT(*) AS "metric_1"' in sql
+    assert 'ORDER BY "metric_1" DESC' in sql
+    assert result.execution["semantic_columns"]["metric_0"] == "signed_contract_amount"
+    assert result.execution["semantic_columns"]["metric_1"] == "signed_contract_count"
+    assert result.execution["row_count"] > 0
+
+
+def test_b1_incompatible_multi_metric_filter_mismatch_rejected(catalog, config):
+    # signed_contract_amount 带 status='SIGNED'，contract_count 无状态过滤：同表但认证口径不同，严禁静默合并！
+    q = "按买方城市看已签合同金额和全部合同份数"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q,
+            "metric_ids": ["signed_contract_amount", "contract_count"],
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": q,
+            "metric_ids": ["signed_contract_amount", "contract_count"],
+            "dimension_ids": ["buyer_city"],
+        }),
+    ])).run(q)
+    assert result.decision == "refused"
+    assert result.reason == "metric_filter_mismatch"
+    assert result.execution is None
+    fb = result.steps[0]["observation"]["feedback"]
+    assert "separate" in fb["hint"]
+
+
+def test_b1_having_full_expression_sqlite_mysql_and_redlines(catalog, config):
+    # 1) SQLite 真库：HAVING 渲染完整聚合表达式（不依赖 SELECT 别名），精确过滤分组结果。
+    q = "按买方城市看已签合同金额超过 600000 的城市有哪些？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q,
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["buyer_city"],
+            "having": [{"metric_id": "signed_contract_amount", "op": "gt", "value": 600000}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
+    assert result.decision == "execute"
+    sql = result.execution["sql"]
+    assert 'HAVING SUM(f."signed_amount_tax_included") > ?' in sql
+    assert 'HAVING "metric_0"' not in sql
+    assert 600000 in result.execution["params"]
+    assert result.execution["row_count"] >= 1
+    assert all(row[0] > 600000 for row in result.execution["rows"])
+
+    # 2) MySQL 方言渲染：反引号 + 完整聚合表达式 HAVING SUM(f.`signed_amount_tax_included`) > ?。
+    mysql_cat = copy.deepcopy(catalog)
+    for sys_item in mysql_cat.systems:
+        if sys_item.get("system_id") == "contracts":
+            sys_item["engine"] = "mysql"
+    mysql_sql, mysql_params = SqlRenderer().render(QueryPlan.from_json(result.plan), mysql_cat)
+    assert "HAVING SUM(f.`signed_amount_tax_included`) > ?" in mysql_sql
+    assert "HAVING `metric_0`" not in mysql_sql
+    assert 600000 in mysql_params
+
+    # 3) 安全红线：having 含物理列 field_id 立即抛错；引用未在查询里的 metric_id 被拒；Validator 拦截非法 having。
+    with pytest.raises(ValueError, match="field_id"):
+        SemanticRequest.from_json({
+            "question": q,
+            "metric_id": "signed_contract_amount",
+            "having": [{"metric_id": "signed_contract_amount", "field_id": "contracts.contract_header.signed_amount_tax_included", "op": "gt", "value": 100}],
+        })
+    bad_mid = QueryPlanner(catalog, config).plan(
+        q,
+        request=SemanticRequest.from_json({
+            "question": q,
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["buyer_city"],
+            "having": [{"metric_id": "quoted_amount", "op": "gt", "value": 100}],
+        }),
+    )
+    assert bad_mid.decision == "refused"
+    assert bad_mid.reason == "unknown_field"
+
+    tampered_dict = copy.deepcopy(result.plan)
+    tampered_dict["having"] = [{"metric_id": "signed_contract_amount", "op": "gt", "value": "not-a-number"}]
+    val = QueryPlanValidator(catalog, config).validate(QueryPlan.from_json(tampered_dict))
+    assert val.valid is False
+
+
+# -- B2: Deterministic Provenance Card + Numeric Grounding Guard --
+
+
+def test_b2_provenance_card_on_aggregate_and_derived(catalog, config):
+    q = "2025 年相比 2024 年已签署合同金额按币种增长了多少？"
+    res = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount", "time_phrases": ["2024-01-01/2024-12-31"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount", "time_phrases": ["2025-01-01/2025-12-31"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("compare_results", {"operation": "growth_rate", "left_index": 1, "right_index": 0}),
+        ToolChoice("final_answer", {"summary": "2025 年已签署合同金额按币种较 2024 年均显著增长。"}),
+    ])).run(q)
+    assert res.decision == "execute"
+    assert res.provenance is not None
+    assert len(res.provenance["queries"]) == 2
+    q0 = res.provenance["queries"][0]
+    assert q0["source_id"] == "contracts"
+    assert q0["fact_table"] == "contracts.contract_header"
+    assert q0["metrics"][0]["metric_id"] == "signed_contract_amount"
+    assert q0["metrics"][0]["label"]
+    assert q0["currency_policy"]["mode"] == "group_by_currency"
+    assert any(f.get("value") == "SIGNED" for f in q0["applied_filters"])
+    assert res.provenance["derived_operations"][0]["operation"] == "growth_rate"
+    brief = format_brief(res)
+    assert brief["provenance"] == res.provenance
+
+
+def test_b2_grounding_guard_catches_hallucination_and_respects_exclusions(catalog, config):
+    # 1) 幻觉数字被拦截一次并迫使模型改写为真实落地数字，绝不放行编造值。
+    q = "我们一共开出了多少张发票？"
+    res = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "finance_invoices_count"}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "我们一共开出了 999 张发票。"}),
+        ToolChoice("final_answer", {"summary": "我们一共开出了 40 张发票。"}),
+    ])).run(q)
+    assert res.decision == "execute"
+    assert res.answer == "我们一共开出了 40 张发票。"
+    rejected_step = next(s for s in res.steps if s["tool"] == "final_answer" and s["observation"].get("accepted") is False)
+    assert rejected_step["observation"]["reason"] == "ungrounded_answer"
+    assert "999" in rejected_step["observation"]["ungrounded_numbers"]
+
+    # 2) 排除项零误杀：年份/日期/编号/序号排名/用户问句阈值/四舍五入百分比/万单位全部正常放行。
+    execs = [{
+        "plan": {
+            "having": [{"metric_id": "signed_contract_amount", "op": "gt", "value": 500}],
+            "filters": [{"field_id": "contracts.contract_header.status", "op": "eq", "value": "SIGNED"}],
+            "limit": 3,
+        },
+        "execution": {
+            "ok": True,
+            "row_count": 3,
+            "truncated": False,
+            "columns": ["metric_0", "dim_0"],
+            "rows": [(1109169.61, "上海"), (590928.24, "香港"), (415885.55, "深圳")],
+        },
+    }]
+    steps = [{
+        "tool": "compare_results",
+        "observation": {"ok": True, "rows": [{"share_pct": 59.19, "growth_pct": 67.77}]},
+    }]
+    good_summary = (
+        "2025年截至2025-12-31，超过 500 元的前 3 名如下（参考编号 SK-0001）：\n"
+        "1. 第1名上海：1,109,169.61 元（约 110.92 万，占比 59.2%，增长 67.77%）；\n"
+        "2. 第2名香港：590,928.24 元；\n"
+        "3. 第3名深圳：415,885.55 元。"
+    )
+    ok_check = check_answer_grounding(good_summary, execs, steps, question="2025 年前 3 名超过 500 元的城市？")
+    assert ok_check["ok"] is True
+
+    # 3) 截断总数误报守卫：truncated=True 时说「一共有 10 个客户」被拦，注明「前 10 个（已截断）」放行。
+    trunc_execs = [{
+        "plan": {"limit": 10},
+        "execution": {"ok": True, "row_count": 10, "truncated": True, "columns": ["dim_0"], "rows": [("C001",)] * 10},
+    }]
+    assert check_answer_grounding("我们一共有 10 个客户。", trunc_execs, [], "有哪些客户？")["ok"] is False
+    assert check_answer_grounding("展示前 10 个客户（结果已截断，并非总数）。", trunc_execs, [], "有哪些客户？")["ok"] is True
+
+    # 4) 配置开关关闭后直接放行。
+    cfg_off = _enabled(config)
+    cfg_off["agent"]["grounding_check_enabled"] = False
+    off_res = DataAgent(catalog, cfg_off, FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "finance_invoices_count"}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "测试关闭开关：999。"}),
+    ])).run(q)
+    assert off_res.decision == "execute"
+    assert "999" in (off_res.answer or "")
+
+
+# -- B3: Bounded 1x 0-Row Auto-Diagnosis + Concentration Insight + Schema --
+
+
+def test_b3_empty_result_bounded_one_followup_diagnosis(catalog, config):
+    # 1) 正常自检闭环：2029 年查得 0 行 -> 触发 empty_result_hint -> 补查 1 次按年分布 -> 交代 0 行与真实年份覆盖范围。
+    q = "2029 年签署的合同金额是多少？"
+    diag = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount", "time_phrases": ["2029 年"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount", "time_bucket_grain": "year",
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "2029 年无已签署合同记录（0 条）；库中实际有数据的年份覆盖 2024 年和 2025 年。"}),
+    ])).run(q)
+    assert diag.decision == "execute"
+    exec_steps = [s for s in diag.steps if s["tool"] == "execute_plan"]
+    assert len(exec_steps) == 2
+    assert exec_steps[0]["observation"]["row_count"] == 0
+    assert "AT MOST ONE" in exec_steps[0]["observation"].get("empty_result_hint", "")
+    assert exec_steps[1]["observation"]["row_count"] > 0
+
+    # 1b) 补查时模型仅去掉 time_phrases（不设 time_bucket_grain）也必须真实放掉原问句里的 2029 年过滤。
+    diag_drop = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount", "time_phrases": ["2029 年"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount",
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "2029 年为 0 条；全量历史有 3 个币种数据。"}),
+    ])).run(q)
+    assert diag_drop.decision == "execute"
+    drop_execs = [s for s in diag_drop.steps if s["tool"] == "execute_plan"]
+    assert drop_execs[0]["observation"]["row_count"] == 0
+    assert drop_execs[1]["observation"]["row_count"] == 3
+    assert "signed_at" not in drop_execs[1]["observation"]["sql"]
+
+    # 2) 硬预算上限：补查 1 次后仍为 0 行，再企图提交第 3 次查询会被代码直接拦截，迫使立刻 final_answer 收口。
+    q2 = "2029 年签署的合同金额是多少？"
+    capped = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q2, "metric_id": "signed_contract_amount", "time_phrases": ["2029 年"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": q2, "metric_id": "signed_contract_amount", "time_phrases": ["2030 年"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {
+            "question": q2, "metric_id": "signed_contract_amount", "time_phrases": ["2031 年"],
+        }),
+        ToolChoice("final_answer", {"summary": "2029 年和 2030 年均无已签署合同数据。"}),
+    ])).run(q2)
+    assert capped.decision == "execute"
+    exec_steps2 = [s for s in capped.steps if s["tool"] == "execute_plan"]
+    assert len(exec_steps2) == 2
+    assert "exhausted" in exec_steps2[1]["observation"].get("empty_result_hint", "")
+    blocked_submits = [
+        s for s in capped.steps
+        if s["tool"] == "submit_semantic_query" and s["observation"].get("accepted") is False
+    ]
+    assert blocked_submits and "empty_diagnosis_budget_exhausted" in blocked_submits[0]["observation"]["reason"]
+
+
+def test_b3_concentration_insight_per_currency_and_config_driven(catalog, config):
+    obs = {
+        "ok": True,
+        "truncated": False,
+        "columns": ["metric_0", "dim_0", "currency"],
+        "rows": [
+            (700.0, "上海", "CNY"),
+            (200.0, "北京", "CNY"),
+            (100.0, "深圳", "CNY"),
+            (400.0, "上海", "USD"),
+            (350.0, "北京", "USD"),
+            (250.0, "深圳", "USD"),
+        ],
+    }
+    plan_json = {"query_mode": "aggregate"}
+    annotate_execution_insights(obs, plan_json, concentration_threshold=0.6)
+    assert "insights" in obs
+    assert len(obs["insights"]) == 1
+    assert obs["insights"][0]["currency"] == "CNY"
+    assert obs["insights"][0]["top_group"] == {"dim_0": "上海"}
+    assert obs["insights"][0]["share_pct"] == 70.0
+
+    # 提高阈值到 0.80 不触发（完全配置驱动）；非法配置报错。
+    obs2 = {k: v for k, v in obs.items() if k != "insights"}
+    annotate_execution_insights(obs2, plan_json, concentration_threshold=0.8)
+    assert "insights" not in obs2
+
+    bad_cfg = copy.deepcopy(config)
+    bad_cfg["agent"]["concentration_threshold"] = 1.5
+    with pytest.raises(ValueError, match="concentration_threshold"):
+        DataAgent(catalog, bad_cfg)
+
+
+def test_b3_native_openai_tool_schema_exposes_combo_b_fields(catalog, config):
+    tools = DataAgent(catalog, _enabled(config), FakeModel([])).registry.openai_tools()
+    by_name = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
+    assert "run_sql" not in by_name
+    submit_props = by_name["submit_semantic_query"]["properties"]
+    assert "metric_ids" in submit_props
+    assert "having" in submit_props
+    assert "sort_by" in submit_props

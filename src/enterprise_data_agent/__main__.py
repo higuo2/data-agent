@@ -76,6 +76,8 @@ def format_brief(result) -> dict:
     }
     if payload.get("answer") is not None:
         brief["answer"] = payload["answer"]
+    if payload.get("provenance") is not None:
+        brief["provenance"] = payload["provenance"]
     pending = (payload.get("session") or {}).get("pending_clarification")
     if pending:
         brief["clarification"] = pending

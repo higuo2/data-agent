@@ -29,12 +29,15 @@ class SemanticRequest:
     time_bucket_grain: str | None = None
     # 比较对象是指标值（多少、大于），不是物理列。op/value 不含 field_id。
     comparisons: tuple[dict[str, Any], ...] = ()
+    # 聚合后过滤（HAVING）：[{"metric_id": "...", "op": "gt"|"gte"|"lt"|"lte"|"eq"|"ne", "value": number}]；禁止物理列。
+    having: tuple[dict[str, Any], ...] = ()
     # 结构化维度过滤：[{"dimension_id": "...", "op": "eq"|"in"|"ne", "values": [...]}]；禁止物理列。
     dimension_filters: tuple[dict[str, Any], ...] = ()
     in_values: tuple[str, ...] = ()
     top_n: int | None = None
-    # 可选排序方向（"asc" | "desc"），缺省由编译器按降序处理。
+    # 可选排序方向（"asc" | "desc"）与排序指标 ID，缺省由编译器按 metric_0 降序处理。
     sort_order: str | None = None
+    sort_by: str | None = None
     # 已解析的实体字面量（如 SK-0001），供规划器做成等值过滤。
     entity_values: tuple[str, ...] = ()
     # 模型或词法提交的时间短语和币种代码。
@@ -71,10 +74,12 @@ class SemanticRequest:
             dimension_ids=_optional_strings(raw.get("dimension_ids")),
             time_bucket_grain=str(grain) if grain else None,
             comparisons=_comparison_tuple(raw.get("comparisons")),
+            having=_having_tuple(raw.get("having")),
             dimension_filters=_dimension_filter_tuple(raw.get("dimension_filters")),
             in_values=_optional_strings(raw.get("in_values")),
             top_n=top_n,
             sort_order=_optional_sort_order(raw.get("sort_order")),
+            sort_by=_optional_sort_by(raw.get("sort_by")),
             entity_values=_optional_strings(raw.get("entity_values")),
             time_phrases=_optional_strings(raw.get("time_phrases")),
             currency_codes=_optional_strings(currency),
@@ -97,10 +102,12 @@ class SemanticRequest:
             dimension_ids=pick(newer.dimension_ids, self.dimension_ids),
             time_bucket_grain=pick(newer.time_bucket_grain, self.time_bucket_grain),
             comparisons=pick(newer.comparisons, self.comparisons),
+            having=pick(newer.having, self.having),
             dimension_filters=pick(newer.dimension_filters, self.dimension_filters),
             in_values=pick(newer.in_values, self.in_values),
             top_n=pick(newer.top_n, self.top_n),
             sort_order=pick(newer.sort_order, self.sort_order),
+            sort_by=pick(newer.sort_by, self.sort_by),
             entity_values=pick(newer.entity_values, self.entity_values),
             time_phrases=pick(newer.time_phrases, self.time_phrases),
             currency_codes=pick(newer.currency_codes, self.currency_codes),
@@ -119,6 +126,7 @@ class SemanticRequest:
             "dimension_ids": list(self.dimension_ids),
             "time_bucket_grain": self.time_bucket_grain,
             "comparisons": [dict(item) for item in self.comparisons],
+            "having": [dict(item) for item in self.having],
             "dimension_filters": [
                 {"dimension_id": item["dimension_id"], "op": item["op"], "values": list(item["values"])}
                 for item in self.dimension_filters
@@ -126,6 +134,7 @@ class SemanticRequest:
             "in_values": list(self.in_values),
             "top_n": self.top_n,
             "sort_order": self.sort_order,
+            "sort_by": self.sort_by,
             "entity_values": list(self.entity_values),
             "time_phrases": list(self.time_phrases),
             "currency_codes": list(self.currency_codes),
@@ -176,6 +185,50 @@ def _optional_sort_order(value: Any) -> str | None:
     if norm not in {"asc", "desc"}:
         raise ValueError("sort_order must be 'asc' or 'desc'")
     return norm
+
+
+def _optional_sort_by(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("sort_by must be a certified metric_id string")
+    text = value.strip()
+    return text or None
+
+
+def _having_tuple(value: Any) -> tuple[dict[str, Any], ...]:
+    """结构化 HAVING 校验：仅允许认证 metric_id + 数值比较运算符 + 数值，严禁物理列键。"""
+    if not value:
+        return ()
+    if isinstance(value, dict):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError("having must be an array of objects")
+    items: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("having entries must be objects")
+        extra = _FORBIDDEN.intersection(item)
+        if extra:
+            raise ValueError(f"semantic request cannot include {sorted(extra)}")
+        mid = str(item.get("metric_id") or "").strip()
+        if not mid:
+            raise ValueError("having entry requires metric_id")
+        op = str(item.get("op") or "").strip().casefold()
+        if op not in {"eq", "ne", "gt", "gte", "lt", "lte"}:
+            raise ValueError(f"unsupported having op {op!r}")
+        raw_val = item.get("value")
+        if raw_val is None or isinstance(raw_val, bool):
+            raise ValueError("having entry requires numeric value")
+        if isinstance(raw_val, (int, float)):
+            num_val: int | float = raw_val
+        else:
+            try:
+                num_val = float(str(raw_val).strip())
+            except (TypeError, ValueError):
+                raise ValueError("having entry requires numeric value")
+        items.append({"metric_id": mid, "op": op, "value": num_val})
+    return tuple(items)
 
 
 def _optional_bool(value: Any) -> bool:

@@ -38,14 +38,25 @@ class AggregatePlanCompiler:
         self.generator = generator
         self._entity_resolver = entity_resolver
 
+    @staticmethod
+    def _normalized_filter_sig(filters: list[dict[str, Any]]) -> tuple[tuple[str, str, str], ...]:
+        return tuple(sorted(
+            (str(f.get("field_id") or ""), str(f.get("op") or "").casefold(), repr(f.get("value")))
+            for f in filters
+        ))
+
     def _aggregate_plan(
         self,
         question: str,
         inspected: dict[str, Any],
         metric: dict[str, Any],
         slots: SemanticRequest,
+        *,
+        extra_metrics: list[dict[str, Any]] | None = None,
+        ignore_question_time: bool = False,
     ) -> tuple[QueryPlan | None, str]:
         # 认证指标 → 事实表；维/实体不在事实表上则 generator 补 JOIN。
+        # 支持同事实表、同认证过滤条件的多指标单 SQL 合并查询，以及 HAVING 聚合过滤与 sort_by。
         fact_ref = str(metric.get("model") or "")
         fact = self.tables.get(fact_ref)
         if fact is None:
@@ -53,7 +64,34 @@ class AggregatePlanCompiler:
         measure, filters, snapshot, prep_reason = self._prepare_aggregate_metric(question, metric, fact, slots)
         if prep_reason:
             return None, prep_reason
+        plan_metrics: list[dict[str, Any]] = [{
+            "metric_id": str(metric.get("id") or ""),
+            "aggregate": str(metric.get("aggregation") or ""),
+            "field_id": f"{fact.ref}.{measure}",
+        }]
+        all_metrics: list[dict[str, Any]] = [metric]
         currency_field = str(metric.get("currency_field") or "")
+        base_sig = self._normalized_filter_sig(filters)
+        for extra in extra_metrics or []:
+            if str(extra.get("model") or "") != fact_ref or extra.get("composition"):
+                return None, "unresolved_ambiguity"
+            ex_measure, ex_filters, _ex_snap, ex_reason = self._prepare_aggregate_metric(question, extra, fact, slots)
+            if ex_reason:
+                return None, ex_reason
+            if self._normalized_filter_sig(ex_filters) != base_sig:
+                return None, "metric_filter_mismatch"
+            if str(extra.get("unique_key") or "") != str(metric.get("unique_key") or ""):
+                return None, "unresolved_ambiguity"
+            ex_ccy = str(extra.get("currency_field") or "")
+            if ex_ccy and currency_field and ex_ccy != currency_field:
+                return None, "currency_policy_required"
+            currency_field = currency_field or ex_ccy
+            plan_metrics.append({
+                "metric_id": str(extra.get("id") or ""),
+                "aggregate": str(extra.get("aggregation") or ""),
+                "field_id": f"{fact.ref}.{ex_measure}",
+            })
+            all_metrics.append(extra)
         dimensions, joins, dim_grain, canonical_filter, join_reason = self._resolve_aggregate_graph(
             inspected, fact, metric, measure, slots, filters, currency_field, snapshot,
         )
@@ -61,24 +99,45 @@ class AggregatePlanCompiler:
             return None, join_reason
         window, bucket, currency, policy_reason = self._resolve_time_and_currency(
             question, fact, metric, slots, dim_grain, snapshot, currency_field, filters,
+            all_metrics=all_metrics,
+            ignore_question_time=ignore_question_time,
         )
         if policy_reason:
             return None, policy_reason
         mapping, map_reason = self._resolve_canonical_mapping(fact_ref, dimensions, canonical_filter)
         if map_reason:
             return None, map_reason
+        plan_metric_ids = [str(m["metric_id"]) for m in plan_metrics]
+        having_clauses: list[dict[str, Any]] = []
+        for h in slots.having:
+            h_mid = str(h.get("metric_id") or "")
+            if h_mid not in plan_metric_ids:
+                return None, "unknown_field"
+            having_clauses.append({"metric_id": h_mid, "op": str(h["op"]), "value": h["value"]})
+        if mapping is not None and (len(plan_metrics) > 1 or having_clauses):
+            # 规范实体跨源合并在 SQL 之后进行，多指标或 HAVING 不能在合并前直接执行。
+            return None, "unsupported_metric_shape"
         resolved = {
             "metric": {"value": str(metric.get("id") or ""), "resolution": "explicit_question", "evidence_id": f"metric:{metric.get('id')}"},
+            **{
+                f"metric_{idx}": {"value": str(m["metric_id"]), "resolution": "explicit_question", "evidence_id": f"metric:{m['metric_id']}"}
+                for idx, m in enumerate(plan_metrics)
+            },
             **{d["dimension_id"]: {"value": d["dimension_id"], "resolution": "explicit_question", "evidence_id": f"dimension:{d['dimension_id']}"} for d in dimensions},
         }
+        sort_target = "metric_0"
+        if slots.sort_by:
+            if slots.sort_by not in plan_metric_ids:
+                return None, "unknown_field"
+            sort_target = f"metric_{plan_metric_ids.index(slots.sort_by)}"
         limit = int(self.pcfg["default_limit"])
         order_by: list[dict[str, Any]] = []
         descending = (slots.sort_order != "asc")
         if slots.top_n and mapping is None:
             limit = int(slots.top_n)
-            order_by = [{"target": "metric_0", "descending": descending}]
-        elif slots.sort_order and mapping is None:
-            order_by = [{"target": "metric_0", "descending": descending}]
+            order_by = [{"target": sort_target, "descending": descending}]
+        elif (slots.sort_order or slots.sort_by) and mapping is None:
+            order_by = [{"target": sort_target, "descending": descending}]
         if mapping is not None and (slots.top_n or slots.sort_order):
             if slots.top_n:
                 mapping["top_n"] = int(slots.top_n)
@@ -89,9 +148,10 @@ class AggregatePlanCompiler:
             "query_mode": "aggregate",
             "fact": {"model_id": fact.ref, "grain": fact.grain},
             "joins": joins,
-            "metrics": [{"metric_id": str(metric.get("id") or ""), "aggregate": str(metric.get("aggregation") or ""), "field_id": f"{fact.ref}.{measure}"}],
+            "metrics": plan_metrics,
             "dimensions": dimensions,
             "filters": filters,
+            "having": having_clauses,
             "time": window,
             "currency_policy": currency,
             "resolved_slots": resolved,
@@ -118,7 +178,7 @@ class AggregatePlanCompiler:
         if not any(c.name == measure for c in fact.columns):
             return "", [], None, "unsupported_metric_shape"
         aggregation = str(metric.get("aggregation") or "").casefold()
-        allowed_aggs = {str(item).casefold() for item in self.config.get("query_plan", {}).get("aggregate_allowlist", ["sum", "count", "avg", "count_distinct"])}
+        allowed_aggs = {str(item).casefold() for item in self.config.get("query_plan", {}).get("aggregate_allowlist", ["sum", "count", "avg", "count_distinct", "min", "max"])}
         if aggregation and allowed_aggs and aggregation not in allowed_aggs:
             return "", [], None, "unsupported_aggregate"
         filters, filter_reason = self._metric_filters(metric, fact)
@@ -205,6 +265,19 @@ class AggregatePlanCompiler:
             filters.append({"field_id": dimensions[0]["field_id"], "op": "eq" if len(values) == 1 else "in", "value": values[0] if len(values) == 1 else values})
         return dimensions, joins, dim_grain, canonical_filter, None
 
+    @staticmethod
+    def _metric_needs_currency(metric: dict[str, Any], fact: Table) -> bool:
+        agg_name = str(metric.get("aggregation") or "").casefold()
+        if agg_name in {"sum", "avg"}:
+            return True
+        if agg_name in {"min", "max"}:
+            measure = str(metric.get("measure") or "")
+            col = next((c for c in fact.columns if c.name == measure), None)
+            if col is not None:
+                dt = col.data_type.upper()
+                return dt in {"INTEGER", "REAL", "NUMERIC", "DECIMAL", "FLOAT", "DOUBLE", "BIGINT", "SMALLINT"} or dt.startswith("INT")
+        return False
+
     def _resolve_time_and_currency(
         self,
         question: str,
@@ -215,21 +288,25 @@ class AggregatePlanCompiler:
         snapshot: dict[str, Any] | None,
         currency_field: str,
         filters: list[dict[str, Any]],
+        *,
+        all_metrics: list[dict[str, Any]] | None = None,
+        ignore_question_time: bool = False,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, str | None]:
+        grain = slots.time_bucket_grain or dim_grain
+        time_question = "" if ((ignore_question_time or grain == "year") and not slots.time_phrases) else question
         window, time_reason = self._time_window(
-            question, fact.ref, slots.time_phrases,
+            time_question, fact.ref, slots.time_phrases,
             snapshot_date=str(snapshot.get("value") or "") if snapshot else None,
         )
         if time_reason:
             return None, None, None, time_reason
-        grain = slots.time_bucket_grain or dim_grain
         bucket = None
         if grain:
             bucket, bucket_reason = self._time_bucket(fact.ref, grain)
             if bucket_reason:
                 return None, None, None, bucket_reason
-        agg_name = str(metric.get("aggregation") or "").casefold()
-        if agg_name in {"count", "count_distinct"}:
+        checked = all_metrics or [metric]
+        if not any(self._metric_needs_currency(m, fact) for m in checked):
             return window, bucket, {"mode": "none"}, None
         currency, currency_filter = self._currency(question, fact, currency_field or None, slots.currency_codes)
         if currency_filter:

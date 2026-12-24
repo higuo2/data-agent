@@ -55,7 +55,7 @@ class QueryPlanValidator:
         self.composition_ops = {str(o).casefold() for o in qcfg.get(
             "composition_ops", ["subtract", "divide"])}
         self.aggregate_allowlist = {str(a).casefold() for a in qcfg.get(
-            "aggregate_allowlist", ["sum", "count", "avg", "count_distinct"])}
+            "aggregate_allowlist", ["sum", "count", "avg", "count_distinct", "min", "max"])}
         self.filter_ops = {str(o).casefold() for o in qcfg.get(
             "filter_ops", ["eq", "ne", "gt", "gte", "lt", "lte", "in"])}
         self.role_filter_op = str(qcfg.get("role_filter_op", "eq"))
@@ -136,6 +136,7 @@ class QueryPlanValidator:
         self._validate_joins(plan, issues)
         self._validate_dimensions(plan, issues)
         self._validate_filters(plan, issues)
+        self._validate_having(plan, issues)
         self._validate_time(plan, issues)
         self._validate_time_bucket(plan, issues)
         self._validate_order_by(plan, issues)
@@ -609,6 +610,29 @@ class QueryPlanValidator:
                 issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"{path}.value",
                                         "filter requires a value"))
 
+    def _validate_having(self, plan: QueryPlan, issues: list[PlanIssue]):
+        if not plan.having:
+            return
+        if plan.query_mode.casefold() != "aggregate":
+            issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "having",
+                                    "having is only allowed on aggregate plans"))
+            return
+        metric_ids = {str(m.get("metric_id") or "") for m in plan.metrics if m.get("metric_id")}
+        for i, h in enumerate(plan.having):
+            path = f"having[{i}]"
+            mid = str(h.get("metric_id") or "")
+            if not mid or mid not in metric_ids:
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"{path}.metric_id",
+                                        f"having metric_id {mid!r} is not in plan metrics"))
+            op = str(h.get("op") or "").casefold()
+            if op not in {"eq", "ne", "gt", "gte", "lt", "lte"} or op not in self.filter_ops:
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"{path}.op",
+                                        f"having op {h.get('op')!r} not supported"))
+            val = h.get("value")
+            if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"{path}.value",
+                                        "having requires a numeric value"))
+
     def _validate_time(self, plan: QueryPlan, issues: list[PlanIssue]):
         t = plan.time
         if t is None:
@@ -678,15 +702,23 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_EMPTY_METRIC_SET, "order_by",
                                     "order_by requires a metric"))
             return
+        allowed_targets = {f"metric_{idx}" for idx in range(len(plan.metrics))}
         for i, item in enumerate(plan.order_by):
             target = str(item.get("target") or "")
-            if target != "metric_0":
+            if target not in allowed_targets:
                 issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"order_by[{i}].target",
                                         f"order_by target {target!r} is not allowed"))
 
-    @staticmethod
-    def _has_money_aggregate(plan: QueryPlan) -> bool:
-        return any(str(m.get("aggregate") or "").casefold() in {"sum", "avg"} for m in plan.metrics)
+    def _has_money_aggregate(self, plan: QueryPlan) -> bool:
+        for m in plan.metrics:
+            agg = str(m.get("aggregate") or "").casefold()
+            if agg in {"sum", "avg"}:
+                return True
+            if agg in {"min", "max"}:
+                _table, col = self._column(str(m.get("field_id") or ""))
+                if col is not None and self._is_numeric_type(col.data_type):
+                    return True
+        return False
 
     def _validate_currency(self, plan: QueryPlan, issues: list[PlanIssue]):
         fact = self._table(plan.fact.get("model_id") or "")
@@ -744,9 +776,9 @@ class QueryPlanValidator:
             return
         if status == "not_checked" and plan.metrics:
             unmet = []
-            for m in plan.metrics:
+            for i, m in enumerate(plan.metrics):
                 metric_id = str(m.get("metric_id") or "")
-                slot = plan.resolved_slots.get("metric")
+                slot = plan.resolved_slots.get(f"metric_{i}") or plan.resolved_slots.get("metric")
                 if not slot or (slot.get("value") is not None and str(slot.get("value")) != metric_id):
                     unmet.append(metric_id)
             for d in plan.dimensions:
