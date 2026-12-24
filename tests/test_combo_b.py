@@ -407,3 +407,70 @@ def test_b3_native_openai_tool_schema_exposes_combo_b_fields(catalog, config):
     assert "metric_ids" in submit_props
     assert "having" in submit_props
     assert "sort_by" in submit_props
+
+
+def test_universal_resume_fallback_value_labels_having_hint_and_mapping_guidance(config):
+    """通用修复回归：1) 澄清已确定性匹配选项时防模型手滑退回 clarify（同时敷衍回复仍澄清）；
+    2) list_dimension_values 带回 value_labels 与 description；
+    3) 行级 comparisons 0 行自检精准提示改用 having 且不加 time_bucket_grain；
+    4) locate_value 与 discover_schema 暴露 supports_mapping_lookup 引导 include_mapping=true。"""
+    from enterprise_data_agent.plan.slots import SessionState
+
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    enabled = _enabled(config)
+
+    # 1) MT03: user answers unambiguously ("最新版本合同金额"), simulated flaky model passes table ref as system_id
+    #    -> deterministic resume recovers current_contract_version_amount (9071876.0).
+    sess = SessionState()
+    a1 = DataAgent(coexist, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "合同金额是多少？"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "最新版本合同金额",
+            "metric_id": "current_contract_version_amount",
+            "system_id": "contracts.contract_version",  # model mistakenly copies option_labels.model
+        }),
+    ]))
+    r1 = a1.run("合同金额是多少？", session=sess)
+    assert r1.decision == "clarify"
+    r2 = a1.run("最新版本合同金额", session=sess)
+    assert r2.decision == "execute"
+    assert r2.execution and r2.execution["ok"] is True
+    assert abs(float(r2.execution["rows"][0][0]) - 9071876.0) < 0.01
+
+    # Red-line check: evasive answer ("随便") MUST NOT trigger deterministic resume fallback
+    sess_evade = SessionState()
+    a_evade = DataAgent(coexist, enabled, FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "合同金额是多少？"}),
+        ToolChoice("submit_semantic_query", {"question": "随便", "metric_id": "signed_contract_amount"}),
+    ]))
+    assert a_evade.run("合同金额是多少？", session=sess_evade).decision == "clarify"
+    assert a_evade.run("随便", session=sess_evade).decision == "clarify"
+
+    # 2) MT04: list_dimension_values returns value_labels + description alongside sampled raw enum codes
+    a_dim = DataAgent(coexist, enabled, FakeModel([]))
+    dim_obs = a_dim.registry.call("list_dimension_values", {"dimension_id": "rms_candidates_status"})
+    assert dim_obs["ok"] is True
+    assert "HIRED" in dim_obs["values"]
+    assert isinstance(dim_obs.get("value_labels"), dict) and "HIRED" in dim_obs["value_labels"]
+    assert dim_obs.get("description")
+
+    # 3) ADV01: row-level WHERE comparisons returning 0 rows on grouped query gives HAVING hint (not time_bucket_grain='year')
+    obs_zero: dict = {"ok": True, "row_count": 0, "rows": []}
+    plan_cmp = {
+        "query_mode": "aggregate",
+        "time": None,
+        "having": [],
+        "dimensions": [{"dimension_id": "buyer_city"}],
+        "filters": [{"field_id": "contracts.contract_header.signed_amount_tax_included", "op": "gt", "value": 99999999}],
+    }
+    a_dim._annotate_empty_diagnosis(obs_zero, plan_cmp)
+    hint = obs_zero.get("empty_result_hint", "")
+    assert "having" in hint.casefold()
+    assert "do NOT add time_bucket_grain" in hint
+
+    # 4) FX07: locate_value + discover_schema expose supports_mapping_lookup and include_mapping hint for canonical entity C001
+    loc_obs = a_dim.registry.call("locate_value", {"question": "规范客户编号 C001 对应的各个源系统有效客户编码有哪些？"})
+    assert any(m.get("supports_mapping_lookup") is True for m in loc_obs["matches"])
+    assert "include_mapping=true" in loc_obs.get("hint", "")
+    disc_obs = a_dim.registry.call("discover_schema", {"question": "客户 C001 映射", "system_id": "crm"})
+    assert any(e.get("supports_mapping_lookup") is True for e in disc_obs.get("entity_sets", []))

@@ -186,6 +186,7 @@ def build_schema_payload(
         }
         if entity.get("mapping_table"):
             item["mapping_table"] = str(entity["mapping_table"])
+            item["supports_mapping_lookup"] = True
         if entity.get("source_keys"):
             item["source_keys"] = list(entity["source_keys"])
         if entity.get("attributes"):
@@ -630,6 +631,8 @@ def with_resume_context(
     steps: list[dict[str, Any]],
     session: SessionState | None,
     user_answer: str,
+    *,
+    matched_option: str | None = None,
 ) -> list[dict[str, Any]]:
     """把澄清恢复上下文或同会话最近几轮已完成查询摘要拼到模型可见轨迹前部，不污染 AgentResult.steps。"""
     if session is None:
@@ -645,25 +648,34 @@ def with_resume_context(
                     "Prior completed turns in this session. If the user's current question is a follow-up "
                     "(e.g. drill-down by another dimension, filter to a specific currency/value, or compare with another period), "
                     "inherit the relevant system_id, metric_id, and prior constraints in submit_semantic_query "
-                    "(call discover_schema first if you need dimension_ids not listed in recent_turns). "
+                    "(call discover_schema or list_dimension_values first if you need dimension_ids or enum codes not listed in recent_turns). "
                     "If the user switches to an unrelated topic, ignore recent_turns."
                 ),
             },
         })
     if session.pending_clarification:
+        obs: dict[str, Any] = {
+            "original_question": session.original_question,
+            "pending_clarification": dict(session.pending_clarification),
+            "user_answer": user_answer,
+            "hint": (
+                "User is answering pending_clarification for original_question. "
+                "Call submit_semantic_query with question=user_answer AND explicitly set the chosen metric_id "
+                "(for kind=metric) or dimension_ids (for kind=dimension_role) from pending_clarification.options, then execute_plan. "
+                "NEVER copy option_labels.model into system_id or any argument; omit system_id unless it is a valid top-level system_id."
+            ),
+        }
+        if matched_option:
+            obs["matched_option"] = matched_option
+            obs["hint"] = (
+                f"User answer unambiguously matched option {matched_option!r}. "
+                "Call submit_semantic_query with question=user_answer and set metric_id (for kind=metric) or dimension_ids (for kind=dimension_role) "
+                f"to {matched_option!r} (do NOT pass option_labels.model as system_id), then execute_plan."
+            )
         prefix.append({
             "tool": "clarification_context",
             "arguments": {},
-            "observation": {
-                "original_question": session.original_question,
-                "pending_clarification": dict(session.pending_clarification),
-                "user_answer": user_answer,
-                "hint": (
-                    "User is answering pending_clarification for original_question. "
-                    "Call submit_semantic_query with question=user_answer AND explicitly set the chosen metric_id "
-                    "(for kind=metric) or dimension_ids (for kind=dimension_role) from pending_clarification.options, then execute_plan."
-                ),
-            },
+            "observation": obs,
         })
     return prefix + list(steps) if prefix else steps
 

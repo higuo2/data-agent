@@ -15,7 +15,11 @@ from ..plan.planner import (
 )
 from ..plan.queryplan import QueryPlan
 from ..plan.semantic import SemanticRequest, forbidden_keys
-from ..plan.slots import SessionState
+from ..plan.slots import (
+    SessionState,
+    clarification_kind_key,
+    merge_clarification_answer,
+)
 from ..retrieve.linking import EntityMatch
 from ..retrieve.retrieval import Candidate
 from ..retrieve.routing import Route
@@ -235,12 +239,12 @@ class DataAgent:
                                 "additionalProperties": False,
                             },
                         },
-                        "time_bucket_grain": {"type": "string", "enum": ["day", "month", "quarter", "year"], "description": "Time grouping granularity (omit for single-period totals or cross-period comparison)."},
-                        "time_phrases": {"type": "array", "items": {"type": "string"}, "description": "At most ONE period per call: relative phrase, quarter, year, or ISO range like 'YYYY-MM-DD/YYYY-MM-DD'."},
+                        "time_bucket_grain": {"type": "string", "enum": ["day", "month", "quarter", "year"], "description": "ONLY set when the user explicitly asks to break down/trend by day/month/quarter/year (e.g. '按月', '按年', '趋势'). OMIT for whole-period totals (e.g. '2025年总额') or cross-period comparison."},
+                        "time_phrases": {"type": "array", "items": {"type": "string"}, "description": "At most ONE period per call: relative phrase, quarter, year (e.g. '1998'), or ISO range like 'YYYY-MM-DD/YYYY-MM-DD'. For cross-period diff/growth_rate, run TWO separate single-period calls without time_bucket_grain."},
                         "currency_codes": {"type": "array", "items": {"type": "string"}, "description": "Leave empty to auto-group multi-currency metrics by currency, or pass 1 code (e.g. 'USD') to filter."},
                         "comparisons": {
                             "type": "array",
-                            "description": "Row-level numeric threshold comparisons on the fact metric column (WHERE).",
+                            "description": "Row-level WHERE threshold on individual records ONLY (e.g. single order > 1000). NEVER use comparisons to filter grouped sums/totals/counts — use 'having' instead.",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -253,7 +257,7 @@ class DataAgent:
                         },
                         "having": {
                             "type": "array",
-                            "description": "Post-aggregation HAVING filters on certified metric_ids included in this query (e.g. total amount > 500).",
+                            "description": "Post-aggregation HAVING filters on certified metric_ids included in this query. ALWAYS use 'having' (NOT 'comparisons') when filtering grouped totals, sums, or counts above/below a threshold (e.g. groups whose total > 15000000).",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -269,8 +273,8 @@ class DataAgent:
                         "sort_order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction by metric when ranking with top_n or sort_by."},
                         "sort_by": {"type": "string", "description": "Optional certified metric_id to sort by when querying multiple metrics."},
                         "entity_values": {"type": "array", "items": {"type": "string"}, "description": "Exact real entity identifier values from the question (never modifiers)."},
-                        "include_mapping": {"type": "boolean", "description": "Set true when querying cross-system ID mappings for a canonical entity."},
-                        "system_id": {"type": "string", "description": "Optional exact system_id; omit for cross-system queries or after system_mismatch."},
+                        "include_mapping": {"type": "boolean", "description": "Set true (with entity_values and NO metric_id) when asking for a canonical entity's cross-system source IDs / mappings (entities marked supports_mapping_lookup=true)."},
+                        "system_id": {"type": "string", "description": "Optional exact top-level system_id (never a table ref like 'sys.table'); omit for cross-system queries or after system_mismatch."},
                     },
                     "required": ["question"],
                     "additionalProperties": False,
@@ -289,7 +293,7 @@ class DataAgent:
             ),
             ToolSpec(
                 "compare_results",
-                "Compute deterministic diff, growth_rate, ratio, or share over already-executed certified results referenced by execution_index. Never pass raw numbers.",
+                "Compute deterministic diff, growth_rate, ratio, or share over already-executed certified results referenced by execution_index. Never pass raw numbers. For diff/growth_rate/ratio across two periods, first run TWO separate single-period execute_plan calls (execution_index 0 and 1) without time_bucket_grain.",
                 (),
                 self._tool_compare_results,
                 parameters={
@@ -450,12 +454,30 @@ class DataAgent:
             return
         if self._turn.empty_diagnoses < budget:
             self._turn.empty_diagnoses += 1
-            observed["empty_result_hint"] = (
-                "Query returned 0 rows under the active time/filter constraints. "
-                "You may run AT MOST ONE follow-up read-only diagnostic query: OMIT time_phrases completely (do not repeat the empty year/range) "
-                "and optionally set time_bucket_grain='year' to see which years actually have data (or call list_dimension_values), "
-                "then call final_answer stating both the 0-row result and verified coverage."
+            filters = plan_snap.get("filters") or []
+            has_row_cmp = any(
+                isinstance(f, dict) and str(f.get("op") or "").casefold() in {"gt", "gte", "lt", "lte"}
+                for f in filters
             )
+            if plan_snap.get("time"):
+                observed["empty_result_hint"] = (
+                    "Query returned 0 rows under the active time constraint. "
+                    "You may run AT MOST ONE follow-up read-only diagnostic query: OMIT time_phrases completely (do not repeat the empty year/range) "
+                    "and optionally set time_bucket_grain='year' to see which years actually have data, "
+                    "then call final_answer stating both the 0-row result and verified coverage."
+                )
+            elif has_row_cmp and plan_snap.get("dimensions") and not plan_snap.get("having"):
+                observed["empty_result_hint"] = (
+                    "Query returned 0 rows under a row-level WHERE numeric comparison (comparisons). "
+                    "If the user asked to filter grouped sums/totals/counts above/below a threshold, run AT MOST ONE follow-up query "
+                    "replacing comparisons with post-aggregation having (keep the same dimensions, do NOT add time_bucket_grain)."
+                )
+            else:
+                observed["empty_result_hint"] = (
+                    "Query returned 0 rows under the active filter/having constraints. "
+                    "You may run AT MOST ONE follow-up check (e.g. list_dimension_values to verify enum values) without adding unrelated time_bucket_grain, "
+                    "then call final_answer reporting 0 matching rows."
+                )
         else:
             observed["empty_result_hint"] = (
                 "Empty-result diagnostic budget exhausted (max 1 follow-up already used). "
@@ -487,7 +509,20 @@ class DataAgent:
         last_refusal: tuple[str, str] | None,
     ) -> tuple[ToolChoice | None, AgentResult | None]:
         try:
-            model_steps = with_resume_context(compact_steps_for_model(self.steps), self._session, question)
+            matched_opt = None
+            if self._session.pending_clarification:
+                matched_opt = merge_clarification_answer(
+                    self._turn.user_input or question,
+                    self._session.pending_clarification,
+                    self.catalog.ontology,
+                    self.config,
+                )
+            model_steps = with_resume_context(
+                compact_steps_for_model(self.steps),
+                self._session,
+                question,
+                matched_option=matched_opt,
+            )
             if self._model is None:
                 choice = None
             elif self._model_accepts_tools:
@@ -729,30 +764,70 @@ class DataAgent:
         return {"question": incoming.question or arguments.get("question") or "", "request": incoming.to_json()}
 
     def _run_resume(self, answer: str) -> AgentResult:
-        # 用户在回答上一轮的澄清。优先交由模型提交；若模型无后续步骤但会话已存有上轮结构化 semantic_request，
-        # 则直接按已提交的 SemanticRequest 恢复编译与执行（零词法猜槽）。
+        # 用户在回答上一轮的澄清。优先交由模型提交；若模型因参数错误/输出异常退回同一条未决澄清，
+        # 且用户原话已由 merge_clarification_answer 确定性命中唯一合法选项，则确定性补齐提交与执行（敷衍回复 matched=None 绝不代选）。
+        pending_before = dict(self._session.pending_clarification) if self._session.pending_clarification else None
+        matched = (
+            merge_clarification_answer(answer, pending_before, self.catalog.ontology, self.config)
+            if pending_before
+            else None
+        )
         if self._model is not None and self._model.pending():
-            return self._run_model(answer)
+            res = self._run_model(answer)
+            if (
+                res.decision == "clarify"
+                and matched is not None
+                and pending_before is not None
+                and self._session.pending_clarification == pending_before
+                and not self._turn.executions
+            ):
+                return self._deterministic_resume(answer, pending_before, matched)
+            return res
         if self._session.semantic_request:
-            asked = self._step("ask_user", {"answer": answer})
-            if asked is None:
-                return self._budget(answer)
-            planned = self._step("submit_semantic_query", {"question": answer})
-            if planned is None:
-                return self._budget(answer)
-            decision = str(planned.get("decision") or "refused")
-            reason = str(planned.get("reason") or decision)
-            if decision == "clarify":
-                if self._step("ask_user", {"answer": ""}) is None:
-                    return self._budget(answer)
-                return self._finish(answer, "clarify", reason)
-            if decision != "execute" or not planned.get("executable"):
-                return self._finish(answer, decision, reason)
-            executed = self._step("execute_plan", {})
-            if executed is None:
-                return self._budget(answer)
-            return self._after_execute(answer, executed, planned)
+            return self._deterministic_resume(answer, pending_before, matched)
         return self._finish(answer, "refused", "model_required")
+
+    def _deterministic_resume(
+        self,
+        answer: str,
+        pending: dict[str, Any] | None,
+        matched: str | None,
+    ) -> AgentResult:
+        """用户回答已确定性匹配选项或无在线模型时的有界恢复：走标准 submit_semantic_query + execute_plan，不猜槽。"""
+        asked = self._step("ask_user", {"answer": answer})
+        if asked is None:
+            return self._budget(answer)
+        submit_args: dict[str, Any] = {"question": answer}
+        if matched and pending:
+            kind = clarification_kind_key(pending)
+            if kind == "metric":
+                submit_args["metric_id"] = matched
+            elif kind == "dimension_role":
+                submit_args["dimension_ids"] = [matched]
+        prepared = self._prepare_submit(submit_args)
+        if isinstance(prepared, AgentResult):
+            return prepared
+        planned = self._step("submit_semantic_query", prepared)
+        if planned is None:
+            return self._budget(answer)
+        decision = str(planned.get("decision") or "refused")
+        reason = str(planned.get("reason") or decision)
+        if decision == "clarify":
+            if self._step("ask_user", {"answer": ""}) is None:
+                return self._budget(answer)
+            return self._finish(answer, "clarify", reason)
+        if decision != "execute" or not planned.get("executable"):
+            return self._finish(answer, decision, reason)
+        executed = self._step("execute_plan", {})
+        if executed is None:
+            return self._budget(answer)
+        if executed.get("ok"):
+            plan_snap = self._turn.compiled.to_json() if self._turn.compiled is not None else None
+            executed["execution_index"] = len(self._turn.executions)
+            self._turn.executions.append({"plan": plan_snap, "execution": executed})
+            if plan_snap is not None:
+                self._turn.last_plan = plan_snap
+        return self._after_execute(answer, executed, planned)
 
     def _after_execute(self, question: str, executed: dict[str, Any], planned: dict[str, Any]) -> AgentResult:
         issues = [str(item) for item in executed.get("issues") or []]
@@ -911,7 +986,12 @@ class DataAgent:
         if found is None:
             return {"ok": False, "reason": "dimension_lookup_unavailable", "dimension_id": dim_id}
         _missing, sample = found
-        return {"ok": True, "dimension_id": dim_id, "values": list(sample), "count": len(sample)}
+        payload: dict[str, Any] = {"ok": True, "dimension_id": dim_id, "values": list(sample), "count": len(sample)}
+        if isinstance(dim.get("value_labels"), dict) and dim["value_labels"]:
+            payload["value_labels"] = dict(dim["value_labels"])
+        if dim.get("description"):
+            payload["description"] = str(dim["description"])
+        return payload
 
     def _tool_locate_value(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """SK-0001 这类编号：只在声明过的表/列上参数绑定精确查找。"""
@@ -921,12 +1001,31 @@ class DataAgent:
         if self._turn.discovered_question == question and self._turn.table_refs:
             self._turn.located_question = question
             self._turn.located_matches = matches
-        return {
-            "matches": [
-                {"value": m.value, "table": m.table, "column": m.column, "rows": m.rows, "entity_type": m.entity_type}
-                for m in matches
-            ]
+        mapping_tables = {
+            str(e.get("canonical_key") or "").rpartition(".")[0]: str(e.get("mapping_table") or "")
+            for e in self.catalog.ontology.get("canonical_entities", [])
+            if e.get("mapping_table") and e.get("canonical_key")
         }
+        items = []
+        has_mapping_entity = False
+        for m in matches:
+            entry: dict[str, Any] = {
+                "value": m.value, "table": m.table, "column": m.column,
+                "rows": m.rows, "entity_type": m.entity_type,
+            }
+            if m.table in mapping_tables:
+                entry["supports_mapping_lookup"] = True
+                entry["mapping_table"] = mapping_tables[m.table]
+                has_mapping_entity = True
+            items.append(entry)
+        result: dict[str, Any] = {"matches": items}
+        if has_mapping_entity:
+            result["hint"] = (
+                "Matched a canonical entity with cross-system mappings (supports_mapping_lookup=true). "
+                "If the user asks for source-system IDs/codes/mappings, call submit_semantic_query with "
+                "entity_values=[matched_value], include_mapping=true, and NO metric_id."
+            )
+        return result
 
     def _tool_ask_user(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """把澄清问题暴露给用户。queried=False：这一步绝不查库。"""
