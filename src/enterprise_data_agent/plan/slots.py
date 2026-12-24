@@ -26,18 +26,46 @@ class SessionState:
     partial_plan: dict[str, Any] | None = None
     closed: bool = False
     semantic_request: dict[str, Any] | None = None
+    history: list[dict[str, Any]] = field(default_factory=list)
 
     def working_question(self) -> str:
         parts = [self.original_question, *self.answers]
         return " ".join(part for part in parts if part).strip()
 
     def reset_for_new_question(self, question: str) -> None:
+        # 新问题清空单轮澄清暂存，但保留已完成轮次的 history 以支持多轮追问下钻。
         self.original_question = question
         self.answers = []
         self.resolved_choices = {}
         self.resolved_choice_values = {}
         self.partial_plan = None
         self.semantic_request = None
+
+    def record_turn(self, entry: dict[str, Any], *, max_turns: int = 5) -> None:
+        if max_turns <= 0:
+            self.history = []
+            return
+        self.history.append(copy.deepcopy(entry))
+        if len(self.history) > max_turns:
+            self.history = self.history[-max_turns:]
+
+    def recent_metric_ids(self) -> set[str]:
+        found: set[str] = set()
+        for turn in self.history:
+            for q in turn.get("queries") or []:
+                for mid in q.get("metric_ids") or []:
+                    if mid:
+                        found.add(str(mid))
+        return found
+
+    def recent_system_ids(self) -> set[str]:
+        found: set[str] = set()
+        for turn in self.history:
+            for q in turn.get("queries") or []:
+                sid = str(q.get("source_id") or "").strip()
+                if sid:
+                    found.add(sid)
+        return found
 
     def snapshot(self) -> "SessionState":
         return copy.deepcopy(self)
@@ -54,6 +82,8 @@ class SessionState:
         }
         if self.resolved_choice_values:
             payload["resolved_choice_values"] = dict(self.resolved_choice_values)
+        if self.history:
+            payload["history"] = copy.deepcopy(self.history)
         return payload
 
 

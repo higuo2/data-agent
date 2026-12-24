@@ -2,6 +2,7 @@
 # model.enabled 为 false 时工具顺序是固定的。为 true 时由模型选下一步工具，并提交语义请求。
 # JOIN 由对象图计划生成器沿认证边产生。禁止 run_sql。
 from __future__ import annotations
+import inspect
 import json
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -31,6 +32,7 @@ from .discovery import (
     compact_steps_for_model,
     compute_derived_comparison,
     should_reuse_discovery,
+    summarize_turn_for_history,
     with_resume_context,
 )
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
@@ -86,6 +88,7 @@ class DataAgent:
         self._model_block_reason = None
         if self.model_enabled and model is None:
             self._model, self._model_block_reason = open_model(self.config)
+        self._model_accepts_tools = self._supports_tools_arg(self._model)
         # 复用 QueryPlanner.preflight 里的检索/路由/链接组件，避免重复实例化与重复采样。
         self.planner = QueryPlanner(catalog, self.config, connector_for=connector_for)
         self.router = self.planner.preflight.router
@@ -116,18 +119,181 @@ class DataAgent:
         self._turn.retries = value
 
     def _bind_tools(self) -> None:
-        # 七个工具对应主管五个问题 + 编译 + 执行。没有 run_sql。
+        # 注册全套只读/语义工具及其 JSON Schema（用于原生 Function Calling）；硬禁 run_sql。
         specs = (
-            ToolSpec("route", "Classify whether the user is asking for data.", ("question",), self._tool_route),
-            ToolSpec("search_systems", "Rank business systems from UModel/catalog summaries.", ("question",), self._tool_search_systems),
-            ToolSpec("discover_schema", "Find 1–3 relevant tables inside the selected systems.", ("question",), self._tool_discover_schema),
-            ToolSpec("locate_value", "Exact identifier lookup on declared columns.", ("question",), self._tool_locate_value),
-            ToolSpec("list_dimension_values", "Inspect bounded distinct values of a declared dimension; read-only.", ("dimension_id",), self._tool_list_dimension_values),
-            ToolSpec("ask_user", "Emit or record a typed clarification; does not query.", ("answer",), self._tool_ask_user),
-            ToolSpec("submit_semantic_query", "Compile a semantic request into a QueryPlan; no SQL string from the caller.", ("question",), self._tool_submit),
-            ToolSpec("execute_plan", "Run the last compiled plan through the read-only executor.", (), self._tool_execute),
-            ToolSpec("compare_results", "Compute deterministic diff, growth_rate, ratio, or share over already-executed certified results by execution_index; does not query DB.", (), self._tool_compare_results),
-            ToolSpec("final_answer", "Synthesize the final answer from executed certified results; cannot query.", ("summary",), self._tool_final_answer),
+            ToolSpec(
+                "route",
+                "Classify whether the user request is a data query, smalltalk, unsafe mutation, or unsupported external tool.",
+                ("question",),
+                self._tool_route,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Original verbatim user question."},
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "search_systems",
+                "Rank business systems from UModel/catalog summaries. You may rewrite colloquial wording into standard business nouns.",
+                ("question",),
+                self._tool_search_systems,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Search query describing the business domain or nouns."},
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "discover_schema",
+                "Find relevant tables, certified English metric_ids, allowed_dimensions, dimension_ids (with value_labels), and entity_sets.",
+                ("question",),
+                self._tool_discover_schema,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Search query (may rewrite colloquial wording to standard business nouns)."},
+                        "system_id": {"type": "string", "description": "Optional exact system_id returned by search_systems or conversation_history. Never invent a system_id."},
+                        "system_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional list of exact system_ids returned by search_systems."},
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "locate_value",
+                "Exact read-only identifier lookup on catalog-declared entity columns.",
+                ("question",),
+                self._tool_locate_value,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Original verbatim user question containing the identifier."},
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "list_dimension_values",
+                "Inspect bounded distinct real enum values of a declared dimension before filtering; read-only.",
+                ("dimension_id",),
+                self._tool_list_dimension_values,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "dimension_id": {"type": "string", "description": "Exact English dimension_id from discover_schema."},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum distinct values to sample."},
+                    },
+                    "required": ["dimension_id"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "ask_user",
+                "Internal clarification recorder; never called directly by the model.",
+                ("answer",),
+                self._tool_ask_user,
+                expose_to_model=False,
+            ),
+            ToolSpec(
+                "submit_semantic_query",
+                "Compile a structured SemanticRequest into a certified QueryPlan (no SQL, JOINs, or physical columns). Always call discover_schema first unless inheriting exact IDs from conversation_history.",
+                ("question",),
+                self._tool_submit,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Original verbatim user question."},
+                        "metric_id": {"type": "string", "description": "Exact certified English metric_id from discover_schema (omit for entity lookup, row_sample, distinct_values, or vague multi-metric clarification)."},
+                        "dimension_ids": {"type": "array", "items": {"type": "string"}, "description": "Exact English dimension_ids to group by or list distinct values."},
+                        "dimension_filters": {
+                            "type": "array",
+                            "description": "Structured filters on non-time dimensions. Never put time_role dimensions here (use time_phrases instead).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "dimension_id": {"type": "string"},
+                                    "op": {"type": "string", "enum": ["eq", "in", "ne"]},
+                                    "values": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                                },
+                                "required": ["dimension_id", "op", "values"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "time_bucket_grain": {"type": "string", "enum": ["day", "month", "quarter", "year"], "description": "Time grouping granularity (omit for single-period totals or cross-period comparison)."},
+                        "time_phrases": {"type": "array", "items": {"type": "string"}, "description": "At most ONE period per call: relative phrase, quarter, year, or ISO range like 'YYYY-MM-DD/YYYY-MM-DD'."},
+                        "currency_codes": {"type": "array", "items": {"type": "string"}, "description": "Leave empty to auto-group multi-currency metrics by currency, or pass 1 code (e.g. 'USD') to filter."},
+                        "comparisons": {
+                            "type": "array",
+                            "description": "Numeric threshold comparisons on the fact metric.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "op": {"type": "string", "enum": ["gt", "gte", "lt", "lte"]},
+                                    "value": {"type": "number"},
+                                },
+                                "required": ["op", "value"],
+                                "additionalProperties": False,
+                            },
+                        },
+                        "top_n": {"type": "integer", "minimum": 1, "description": "Positive integer limit for Top-N ranking or bounded unfiltered row_sample."},
+                        "sort_order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction by metric when ranking with top_n."},
+                        "entity_values": {"type": "array", "items": {"type": "string"}, "description": "Exact real entity identifier values from the question (never modifiers)."},
+                        "include_mapping": {"type": "boolean", "description": "Set true when querying cross-system ID mappings for a canonical entity."},
+                        "system_id": {"type": "string", "description": "Optional exact system_id; omit for cross-system queries or after system_mismatch."},
+                    },
+                    "required": ["question"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "execute_plan",
+                "Execute the last compiled certified QueryPlan through the read-only executor. Takes no arguments.",
+                (),
+                self._tool_execute,
+                parameters={
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "compare_results",
+                "Compute deterministic diff, growth_rate, ratio, or share over already-executed certified results referenced by execution_index. Never pass raw numbers.",
+                (),
+                self._tool_compare_results,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "operation": {"type": "string", "enum": ["diff", "growth_rate", "ratio", "share"], "description": "Derived operation to compute deterministically."},
+                        "left_index": {"type": "integer", "minimum": 0, "description": "execution_index of current period / numerator (for diff, growth_rate, ratio)."},
+                        "right_index": {"type": "integer", "minimum": 0, "description": "execution_index of baseline period / denominator (for diff, growth_rate, ratio)."},
+                        "index": {"type": "integer", "minimum": 0, "description": "execution_index of grouped result (for share)."},
+                    },
+                    "required": ["operation"],
+                    "additionalProperties": False,
+                },
+            ),
+            ToolSpec(
+                "final_answer",
+                "Return the final concise Chinese summary grounded strictly in executed certified results. Cannot be called before executing a query.",
+                ("summary",),
+                self._tool_final_answer,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string", "description": "Concise final answer grounded strictly in executed and compared certified results."},
+                    },
+                    "required": ["summary"],
+                    "additionalProperties": False,
+                },
+            ),
         )
         for spec in specs:
             self.registry.register(spec)
@@ -249,6 +415,16 @@ class DataAgent:
         self._turn.refusal_feedback_used = False
         self._turn.unknown_value_retried = False
 
+    @staticmethod
+    def _supports_tools_arg(model: Any) -> bool:
+        if model is None or not hasattr(model, "choose"):
+            return False
+        try:
+            params = inspect.signature(model.choose).parameters
+        except (TypeError, ValueError):
+            return False
+        return "tools" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
     def _choose_step(
         self,
         question: str,
@@ -256,7 +432,12 @@ class DataAgent:
     ) -> tuple[ToolChoice | None, AgentResult | None]:
         try:
             model_steps = with_resume_context(compact_steps_for_model(self.steps), self._session, question)
-            choice = self._model.choose(question, model_steps) if self._model else None
+            if self._model is None:
+                choice = None
+            elif self._model_accepts_tools:
+                choice = self._model.choose(question, model_steps, tools=self.registry.openai_tools())
+            else:
+                choice = self._model.choose(question, model_steps)
         except ModelOutputError:
             choice = None
         if choice is None:
@@ -578,6 +759,11 @@ class DataAgent:
                 execution = step["observation"]
                 break
         plan = self._turn.compiled.to_json() if self._turn.compiled is not None else self._turn.last_plan
+        if decision in {"execute", "answer_with_caveat"} and self._turn.executions and self._turn.session is not None:
+            hist_question = self._turn.session.working_question() or question
+            entry = summarize_turn_for_history(hist_question, decision, self._turn.answer, self._turn.executions)
+            if entry.get("queries"):
+                self._turn.session.record_turn(entry, max_turns=int(self.acfg["max_history_turns"]))
         return AgentResult(
             question, decision, reason, list(self.steps),
             self._turn.session.snapshot(), plan, execution, self.retries,

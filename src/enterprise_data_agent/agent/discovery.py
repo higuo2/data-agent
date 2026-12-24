@@ -235,10 +235,14 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
     if any(str(item).strip() == "fanout_risk" for item in feedback):
         # fanout_risk 按 AGENTS.md 必须澄清或停止，永远不可喂回重试。
         raise ValueError("config.agent.refusal_feedback_reasons must not include fanout_risk")
+    max_history = int(raw.get("max_history_turns", 5))
+    if not 0 <= max_history <= 20:
+        raise ValueError("config.agent.max_history_turns must be between 0 and 20")
     return {
         "max_steps": max_steps,
         "max_retries": max_retries,
         "max_result_rows": max_rows,
+        "max_history_turns": max_history,
         "data_intents": intents,
         "retain_plan_reasons": tuple(str(item) for item in retain),
         "refusal_feedback_reasons": tuple(str(item) for item in feedback),
@@ -605,24 +609,95 @@ def with_resume_context(
     session: SessionState | None,
     user_answer: str,
 ) -> list[dict[str, Any]]:
-    """澄清恢复轮次把原问句与待回答的澄清项拼到模型可见轨迹前部，不污染 AgentResult.steps。"""
-    if session is None or not session.pending_clarification:
+    """把澄清恢复上下文或同会话最近几轮已完成查询摘要拼到模型可见轨迹前部，不污染 AgentResult.steps。"""
+    if session is None:
         return steps
-    ctx = {
-        "tool": "clarification_context",
-        "arguments": {},
-        "observation": {
-            "original_question": session.original_question,
-            "pending_clarification": dict(session.pending_clarification),
-            "user_answer": user_answer,
-            "hint": (
-                "User is answering pending_clarification for original_question. "
-                "Call submit_semantic_query with question=user_answer AND explicitly set the chosen metric_id "
-                "(for kind=metric) or dimension_ids (for kind=dimension_role) from pending_clarification.options, then execute_plan."
-            ),
-        },
+    prefix: list[dict[str, Any]] = []
+    if session.history and not session.pending_clarification:
+        prefix.append({
+            "tool": "conversation_history",
+            "arguments": {},
+            "observation": {
+                "recent_turns": list(session.history),
+                "hint": (
+                    "Prior completed turns in this session. If the user's current question is a follow-up "
+                    "(e.g. drill-down by another dimension, filter to a specific currency/value, or compare with another period), "
+                    "inherit the relevant system_id, metric_id, and prior constraints in submit_semantic_query "
+                    "(call discover_schema first if you need dimension_ids not listed in recent_turns). "
+                    "If the user switches to an unrelated topic, ignore recent_turns."
+                ),
+            },
+        })
+    if session.pending_clarification:
+        prefix.append({
+            "tool": "clarification_context",
+            "arguments": {},
+            "observation": {
+                "original_question": session.original_question,
+                "pending_clarification": dict(session.pending_clarification),
+                "user_answer": user_answer,
+                "hint": (
+                    "User is answering pending_clarification for original_question. "
+                    "Call submit_semantic_query with question=user_answer AND explicitly set the chosen metric_id "
+                    "(for kind=metric) or dimension_ids (for kind=dimension_role) from pending_clarification.options, then execute_plan."
+                ),
+            },
+        })
+    return prefix + list(steps) if prefix else steps
+
+
+def summarize_turn_for_history(
+    question: str,
+    decision: str,
+    answer: str | None,
+    executions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """将一轮已执行查询提炼为紧凑的会话历史条目（只存语义元信息与简短结论，不塞大结果集）。"""
+    queries: list[dict[str, Any]] = []
+    for entry in executions:
+        if not isinstance(entry, dict):
+            continue
+        exe = entry.get("execution") if isinstance(entry.get("execution"), dict) else {}
+        plan = entry.get("plan") if isinstance(entry.get("plan"), dict) else None
+        if not exe.get("ok") or plan is None:
+            continue
+        q_item: dict[str, Any] = {
+            "source_id": str(plan.get("source_id") or exe.get("source_id") or ""),
+            "query_mode": str(plan.get("query_mode") or exe.get("query_mode") or ""),
+            "metric_ids": [
+                str(m.get("metric_id"))
+                for m in (plan.get("metrics") or [])
+                if isinstance(m, dict) and m.get("metric_id")
+            ],
+            "dimension_ids": [
+                str(d.get("dimension_id"))
+                for d in (plan.get("dimensions") or [])
+                if isinstance(d, dict) and d.get("dimension_id")
+            ],
+            "row_count": int(exe.get("row_count") or 0),
+        }
+        if plan.get("time"):
+            t = plan["time"]
+            if isinstance(t, dict) and t.get("start") and t.get("end_exclusive"):
+                q_item["time_window"] = {"start": t["start"], "end_exclusive": t["end_exclusive"]}
+        if isinstance(plan.get("time_bucket"), dict) and plan["time_bucket"].get("grain"):
+            q_item["time_bucket_grain"] = str(plan["time_bucket"]["grain"])
+        if isinstance(plan.get("currency_policy"), dict):
+            q_item["currency_policy"] = dict(plan["currency_policy"])
+        if plan.get("filters"):
+            q_item["filters"] = [
+                {"field_id": f.get("field_id"), "op": f.get("op"), "value": f.get("value")}
+                for f in plan["filters"]
+                if isinstance(f, dict) and f.get("field_id")
+            ]
+        queries.append(q_item)
+    clipped_answer = (str(answer or "").strip()[:300]) or None
+    return {
+        "question": question,
+        "decision": decision,
+        "answer": clipped_answer,
+        "queries": queries,
     }
-    return [ctx] + list(steps)
 
 
 def should_reuse_discovery(

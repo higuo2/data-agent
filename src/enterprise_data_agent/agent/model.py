@@ -17,6 +17,7 @@ _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 _RETRYABLE_HTTP_CODES = frozenset({429, 502, 503, 504})
+_TOOL_CALLING_MODES = frozenset({"auto", "native", "json"})
 
 
 class ModelOutputError(ValueError):
@@ -70,6 +71,10 @@ def model_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("config.model.retry_max_attempts must be between 0 and 10")
     if not 0.1 <= retry_base <= 30.0:
         raise ValueError("config.model.retry_base_seconds must be between 0.1 and 30.0")
+    tool_calling = str(raw.get("tool_calling", "auto") or "auto").strip().casefold()
+    if tool_calling not in _TOOL_CALLING_MODES:
+        raise ValueError("config.model.tool_calling must be one of auto, native, json")
+    native_prompt = str(raw.get("native_tool_prompt") or "").strip() or tool_prompt
     return {
         "enabled": enabled,
         "provider": "openai",
@@ -79,9 +84,11 @@ def model_config(config: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": tokens,
         "retry_max_attempts": retry_attempts,
         "retry_base_seconds": retry_base,
+        "tool_calling": tool_calling,
         "api_key_env": names["api_key_env"],
         "completions_path": path,
         "tool_prompt": tool_prompt,
+        "native_tool_prompt": native_prompt,
         "phrase_prompt": phrase_prompt,
     }
 
@@ -141,7 +148,12 @@ class FakeModel:
     def pending(self) -> bool:
         return bool(self.choices)
 
-    def choose(self, question: str, steps: list[dict[str, Any]]) -> ToolChoice:
+    def choose(
+        self,
+        question: str,
+        steps: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> ToolChoice:
         if not self.choices:
             raise ModelOutputError("model_output_rejected")
         return self.choices.pop(0)
@@ -151,17 +163,39 @@ class FakeModel:
 
 
 class HttpModel:
-    """OpenAI 兼容的 chat/completions。标准库发请求，导入时不联网。"""
+    """OpenAI 兼容的 chat/completions。标准库发请求，导入时不联网。
+    优先走原生 Function Calling（tools + JSON Schema），端點不支援時（auto 模式）透明降級回 JSON 文本模式。"""
 
     def __init__(self, settings: dict[str, Any], api_key: str):
         self.settings = settings
         self.api_key = api_key
+        self._native_tools_supported = str(settings.get("tool_calling") or "auto") != "json"
 
     def pending(self) -> bool:
         return True
 
-    def choose(self, question: str, steps: list[dict[str, Any]]) -> ToolChoice:
-        payload = self._complete(choose_messages(self.settings, question, steps))
+    def choose(
+        self,
+        question: str,
+        steps: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> ToolChoice:
+        mode = str(self.settings.get("tool_calling") or "auto")
+        use_native = bool(tools) and self._native_tools_supported and mode in {"auto", "native"}
+        if use_native:
+            try:
+                raw = self._request_completion(
+                    choose_messages(self.settings, question, steps, native_tools=True),
+                    tools=tools,
+                )
+                return _parse_native_or_json_choice(raw)
+            except urllib.error.HTTPError as exc:
+                if mode == "auto" and exc.code in {400, 422}:
+                    # 端點不支援 OpenAI tools 參數：記住並無縫降級回 JSON 文本模式。
+                    self._native_tools_supported = False
+                else:
+                    raise
+        payload = self._complete(choose_messages(self.settings, question, steps, native_tools=False))
         if not isinstance(payload, dict) or "tool" not in payload:
             raise ModelOutputError("model_output_rejected")
         arguments = payload.get("arguments") or {}
@@ -175,12 +209,21 @@ class HttpModel:
             return str(payload.get("question") or "")
         return str(payload or "")
 
-    def _complete(self, messages: list[dict[str, str]]) -> Any:
-        body = json.dumps({
+    def _request_completion(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        payload_dict: dict[str, Any] = {
             "model": self.settings["name"],
             "messages": messages,
             "max_tokens": self.settings["max_tokens"],
-        }).encode("utf-8")
+        }
+        if tools:
+            payload_dict["tools"] = tools
+            payload_dict["tool_choice"] = "auto"
+        body = json.dumps(payload_dict).encode("utf-8")
         request = urllib.request.Request(
             self.settings["base_url"] + self.settings["completions_path"],
             data=body,
@@ -189,12 +232,10 @@ class HttpModel:
         )
         max_retries = int(self.settings.get("retry_max_attempts", 3))
         base_delay = float(self.settings.get("retry_base_seconds", 2.0))
-        raw = None
         for attempt in range(max_retries + 1):
             try:
                 with urllib.request.urlopen(request, timeout=self.settings["timeout_seconds"]) as response:
-                    raw = json.loads(response.read().decode("utf-8"))
-                break
+                    return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 if exc.code not in _RETRYABLE_HTTP_CODES or attempt >= max_retries:
                     raise
@@ -212,19 +253,66 @@ class HttpModel:
                 if attempt >= max_retries:
                     raise
                 time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.5 * base_delay))
-        content = str(raw["choices"][0]["message"]["content"]).strip()
-        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.S | re.I)
-        if fenced:
-            content = fenced.group(1).strip()
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as exc:
-            raise ModelOutputError("model_output_rejected") from exc
+        raise ModelOutputError("model_output_rejected")
+
+    def _complete(self, messages: list[dict[str, str]]) -> Any:
+        raw = self._request_completion(messages)
+        content = str(raw["choices"][0]["message"].get("content") or "").strip()
+        return _parse_json_content(content)
 
 
-def choose_messages(settings: dict[str, Any], question: str, steps: list[dict[str, Any]]) -> list[dict[str, str]]:
+def _parse_json_content(content: str) -> Any:
+    text = (content or "").strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S | re.I)
+    if fenced:
+        text = fenced.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ModelOutputError("model_output_rejected") from exc
+
+
+def _parse_native_or_json_choice(raw: dict[str, Any]) -> ToolChoice:
+    """解析原生 OpenAI tool_calls；若模型偶爾把 JSON 寫進 content，亦平滑兼容。"""
+    msg = (raw.get("choices") or [{}])[0].get("message") or {}
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list) and tool_calls:
+        first = tool_calls[0] if isinstance(tool_calls[0], dict) else {}
+        fn = first.get("function") if isinstance(first.get("function"), dict) else {}
+        name = str(fn.get("name") or "").strip()
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, dict):
+            args = raw_args
+        elif isinstance(raw_args, str):
+            text = raw_args.strip()
+            args = _parse_json_content(text) if text else {}
+        elif raw_args is None:
+            args = {}
+        else:
+            raise ModelOutputError("model_output_rejected")
+        if not name or not isinstance(args, dict):
+            raise ModelOutputError("model_output_rejected")
+        return ToolChoice(name, args)
+    content = str(msg.get("content") or "").strip()
+    if content:
+        payload = _parse_json_content(content)
+        if isinstance(payload, dict) and "tool" in payload:
+            arguments = payload.get("arguments") or {}
+            if isinstance(arguments, dict):
+                return ToolChoice(str(payload["tool"]), arguments)
+    raise ModelOutputError("model_output_rejected")
+
+
+def choose_messages(
+    settings: dict[str, Any],
+    question: str,
+    steps: list[dict[str, Any]],
+    *,
+    native_tools: bool = False,
+) -> list[dict[str, str]]:
+    prompt = str(settings.get("native_tool_prompt") or settings["tool_prompt"]) if native_tools else str(settings["tool_prompt"])
     return [
-        {"role": "system", "content": str(settings["tool_prompt"])},
+        {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps({"question": question, "steps": steps}, ensure_ascii=False)},
     ]
 

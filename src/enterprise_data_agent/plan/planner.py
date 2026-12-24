@@ -246,7 +246,7 @@ class QueryPlanner:
         request: SemanticRequest | None,
     ) -> tuple[SemanticRequest, tuple[str, ...], str | None]:
         if request is not None:
-            proposal, witness_values, model_metric_dropped = self._prepare_model_request(request, inspected)
+            proposal, witness_values, model_metric_dropped = self._prepare_model_request(request, inspected, session=session)
         else:
             proposal, witness_values, model_metric_dropped = self._proposal(question, slots), (), None
         proposal = self._apply_session_slots(proposal, session)
@@ -621,8 +621,13 @@ class QueryPlanner:
             return 0.7
         return score
 
-    def _is_shadowed_by_unmodeled_table(self, metric: dict[str, Any], inspected: dict[str, Any]) -> bool:
-        """同系统未建模表影子拦截：若同系统内某张无任何认证指标的表在检索分上显著高于所选指标表，说明问句指向未建模业务对象。"""
+    def _is_shadowed_by_unmodeled_table(
+        self,
+        metric: dict[str, Any],
+        inspected: dict[str, Any],
+        request: SemanticRequest | None = None,
+    ) -> bool:
+        """同系统未建模表影子拦截：若同系统内某张无任何认证指标、且非本请求已选维度表的表在检索分上显著高于所选指标表，说明问句指向未建模业务对象。"""
         model_ref = str(metric.get("model") or "")
         if "." not in model_ref:
             return False
@@ -632,6 +637,16 @@ class QueryPlanner:
             for m in self.catalog.ontology.get("metrics", [])
             if not _is_candidate(m) and m.get("model")
         }
+        if request is not None:
+            req_dim_ids = list(request.dimension_ids) + [
+                str(df.get("dimension_id") or "")
+                for df in request.dimension_filters
+                if isinstance(df, dict)
+            ]
+            for did in req_dim_ids:
+                dim = self.dimensions_by_id.get(did)
+                if dim and dim.get("field"):
+                    modeled_tables.add(str(dim["field"]).rpartition(".")[0])
         cand_scores = {
             str(item.get("table") or ""): float(item.get("score") or 0.0)
             for item in (inspected.get("candidate_tables") or [])
@@ -649,6 +664,8 @@ class QueryPlanner:
         self,
         request: SemanticRequest,
         inspected: dict[str, Any],
+        *,
+        session: SessionState | None = None,
     ) -> tuple[SemanticRequest, tuple[str, ...], str | None]:
         """模型路径不再用字面别名剪枝推翻模型选择的维度或同义指标；仅保留物理安全与零证据护栏。
         返回 (规范化请求, 词法取值见证, 被零证据闸挡下的指标id)。"""
@@ -664,10 +681,17 @@ class QueryPlanner:
             if metric is not None and not _is_candidate(metric):
                 score = self._metric_evidence_score(question, metric)
                 # B13 零证据闸 + 未建模表影子拦截：实体单号问句要求达到配置 ngram 阈值；
-                # 一般语义改写阻断业务主体零证据（0.0）或同系统未建模表显著更匹配的偷换套用。
+                # 一般语义改写阻断业务主体零证据（0.0）或同系统未建模表显著更匹配的偷换套用；
+                # 若该指标已在本会话前序轮次执行过（多轮追问下钻/切维/加过滤），会话连续性本身构成合法证据。
                 min_score = cfg["min_metric_ngram_overlap"] if has_entity else 0.0
-                shadowed = (score < 1.0) and self._is_shadowed_by_unmodeled_table(metric, inspected)
-                blocked = (score < min_score) if has_entity else (score <= 0.0 or shadowed)
+                shadowed = (score < 1.0) and self._is_shadowed_by_unmodeled_table(metric, inspected, request=request)
+                inherited = (
+                    session is not None
+                    and not has_entity
+                    and bool(request.metric_id)
+                    and request.metric_id in session.recent_metric_ids()
+                )
+                blocked = (score < min_score) if has_entity else ((score <= 0.0 and not inherited) or shadowed)
                 if blocked:
                     metric_ids = ()
                     dropped = request.metric_id

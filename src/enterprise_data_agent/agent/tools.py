@@ -9,16 +9,19 @@ _FORBIDDEN = frozenset({"run_sql"})
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """一份工具说明书。handler 只收/返回 dict，方便写进 steps 轨迹。"""
+    """一份工具说明书。handler 只收/返回 dict，方便写进 steps 轨迹。
+    parameters 为可选的 JSON Schema（用于原生 Function Calling）；expose_to_model 控制是否暴露给 LLM。"""
 
     name: str
     description: str
     required: tuple[str, ...]  # call() 时这些键必须出现在 arguments 里
     handler: Callable[[dict[str, Any]], dict[str, Any]]
+    parameters: dict[str, Any] | None = None
+    expose_to_model: bool = True
 
 
 class ToolRegistry:
-    """名字 → ToolSpec。DataAgent 在启动时 register 七个工具，之后只走 call()。"""
+    """名字 → ToolSpec。DataAgent 在启动时 register 已认证工具，之后只走 call()。"""
 
     def __init__(self) -> None:
         self._tools: dict[str, ToolSpec] = {}
@@ -32,6 +35,27 @@ class ToolRegistry:
 
     def names(self) -> tuple[str, ...]:
         return tuple(sorted(self._tools))
+
+    def openai_tools(self) -> list[dict[str, Any]]:
+        """导出 OpenAI 兼容的原生 Function Calling tools 清单（仅含允许模型调用的已注册工具，永不含 run_sql）。"""
+        schemas: list[dict[str, Any]] = []
+        for spec in self._tools.values():
+            if not spec.expose_to_model or spec.name in _FORBIDDEN:
+                continue
+            params = spec.parameters if isinstance(spec.parameters, dict) else {
+                "type": "object",
+                "properties": {k: {"type": "string"} for k in spec.required},
+                "required": list(spec.required),
+            }
+            schemas.append({
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": params,
+                },
+            })
+        return schemas
 
     def call(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         # 未注册和 run_sql 都走同一条错误，避免「未知工具」被当成可以补注册。
