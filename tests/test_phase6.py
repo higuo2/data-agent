@@ -245,16 +245,10 @@ def test_candidate_relationship_cannot_enter_compiler(small_catalog, config):
 
 
 def test_q014_does_not_execute_fanout_plan(planner):
-    result = planner.plan("订单 O0001 的商品明细和订单总额是多少？", execute=True)
+    from enterprise_data_agent.plan import SemanticRequest
+    q = "订单 O0001 的商品明细和订单总额是多少？"
+    req = SemanticRequest(question=q, metric_ids=("booked_order_amount",), entity_values=("O0001",), source="model")
+    result = planner.plan(q, execute=True, request=req)
     joins = result.plan.joins if result.plan else ()
     assert all(item.get("relationship_id") != "order_to_items" for item in joins)
 
-
-@pytest.mark.parametrize("qid", sorted(EXPECTED_BUCKET))
-def test_benchmark_behavior_matrix(planner, qid):
-    item = _questions()[qid]
-    result = planner.plan(item["question"], execute=True)
-    assert _bucket(result) == EXPECTED_BUCKET[qid]
-    if EXPECTED_BUCKET[qid] in {"clarify", "smalltalk", "unsafe", "unsupported", "refuse", "needs_classification", "denied"}:
-        assert result.executable is False
-        assert result.execution is None

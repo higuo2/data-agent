@@ -6,13 +6,12 @@ import inspect
 import json
 from dataclasses import dataclass, field, replace
 from typing import Any
-from ..catalog import Catalog, merge_lexical_legacy
+from ..catalog import Catalog
 from ..plan.planner import (
     PlanningResult,
     QueryPlanner,
     build_comparison,
     format_expired_caveat,
-    question_has_phrase,
 )
 from ..plan.queryplan import QueryPlan
 from ..plan.semantic import SemanticRequest, forbidden_keys
@@ -78,7 +77,7 @@ class DataAgent:
         connector_for: Any = None,
     ):
         self.catalog = catalog
-        self.config = merge_lexical_legacy(config)
+        self.config = config or {}
         self.acfg = _agent_config(self.config)
         self.mcfg = model_config(self.config)
         self.model_enabled = bool(self.mcfg["enabled"])
@@ -297,44 +296,30 @@ class DataAgent:
             self.registry.register(spec)
 
     def run(self, question: str, session: SessionState | None = None) -> AgentResult:
-        """入口。有未回答的澄清走 _run_resume（例如用户回「买方」）；否则走 _run_new。"""
+        """入口。单轨模型路径：有未回答澄清走 _run_resume，否则走 _run_model；未启模型明确拒答。"""
         active_session = session if session is not None else SessionState()
         self._turn = _TurnState(session=active_session, user_input=question)
         if active_session.closed:
             return self._finish(question, "closed", "session closed")
         if self._model_block_reason:
             return self._finish(question, "refused", self._model_block_reason)
+        if not self.model_enabled and self._model is None:
+            return self._finish(question, "refused", "model_required")
         if active_session.pending_clarification:
             return self._run_resume(question)
         active_session.reset_for_new_question(question)
-        if self.model_enabled:
-            return self._run_model(question)
-        return self._run_new(question)
-
-    def _run_new(self, question: str) -> AgentResult:
-        # 新问句：先判断意图。不是问数（闲聊/写操作/天气）就停，后面工具都不调。
-        routed = self._step("route", {"question": question})
-        if routed is None:
-            return self._budget(question)
-        intent = str(routed.get("intent") or "")
-        if intent not in self.acfg["data_intents"]:
-            return self._finish(question, intent, str(routed.get("reason") or intent))
-        # 问数：选系统 → 选表 → 核编号 → 编译计划。_step 返回 None 表示步数用尽。
-        if self._step("search_systems", {"question": question}) is None:
-            return self._budget(question)
-        if self._step("discover_schema", {"question": question}) is None:
-            return self._budget(question)
-        if question_has_phrase(question, self.config, "explore_phrases"):
-            return self._finish(question, "refused", "catalog_only")
-        if self._step("locate_value", {"question": question}) is None:
-            return self._budget(question)
-        planned = self._step("submit_semantic_query", {"question": question})
-        if planned is None:
-            return self._budget(question)
-        return self._after_plan(question, planned)
+        return self._run_model(question)
 
     def _run_model(self, question: str) -> AgentResult:
         """模型每步选一个已注册工具。澄清当轮结束，不能接着执行。"""
+        # 确定性路由硬拦截前置（denied/unsafe/smalltalk/unsupported）：不消耗模型步数即停。
+        if not self.steps and not self._session.resolved_choices and not self._session.answers:
+            pre = self.router.classify(question)
+            if pre.intent not in self.acfg["data_intents"] and pre.intent != "needs_classification":
+                observed = self._step("route", {"question": question})
+                if observed is None:
+                    return self._budget(question)
+                return self._finish(question, pre.intent, str(observed.get("reason") or pre.reason))
         last_refusal: tuple[str, str] | None = None
         while len(self.steps) < int(self.acfg["max_steps"]):
             choice, aborted = self._choose_step(question, last_refusal)
@@ -659,36 +644,30 @@ class DataAgent:
         return {"question": incoming.question or arguments.get("question") or "", "request": incoming.to_json()}
 
     def _run_resume(self, answer: str) -> AgentResult:
-        # 用户在回答上一轮的澄清。模型可以再提交一次；没提交的字段保留上一轮。
-        if self.model_enabled and self._model is not None and self._model.pending():
+        # 用户在回答上一轮的澄清。优先交由模型提交；若模型无后续步骤但会话已存有上轮结构化 semantic_request，
+        # 则直接按已提交的 SemanticRequest 恢复编译与执行（零词法猜槽）。
+        if self._model is not None and self._model.pending():
             return self._run_model(answer)
-        asked = self._step("ask_user", {"answer": answer})
-        if asked is None:
-            return self._budget(answer)
-        planned = self._step("submit_semantic_query", {"question": answer})
-        if planned is None:
-            return self._budget(answer)
-        return self._after_plan(answer, planned)
-
-    def _after_plan(self, question: str, planned: dict[str, Any]) -> AgentResult:
-        """看编译结果：澄清就挂起；扇出/非法计划不查库；只有 executable 才 execute_plan。"""
-        decision = str(planned.get("decision") or "refused")
-        reason = str(planned.get("reason") or decision)
-        if decision == "clarify":
-            if self._step("ask_user", {"answer": ""}) is None:
-                return self._budget(question)
-            return self._finish(question, "clarify", reason)
-        if decision == "closed":
-            return self._finish(question, "closed", reason)
-        if "fanout_risk" in reason.split(","):
-            # 一对多会乘开金额：停，不换一条未认证边再试。
-            return self._finish(question, "refused", reason)
-        if decision != "execute" or not planned.get("executable"):
-            return self._finish(question, decision, reason)
-        executed = self._step("execute_plan", {})
-        if executed is None:
-            return self._budget(question)
-        return self._after_execute(question, executed, planned)
+        if self._session.semantic_request:
+            asked = self._step("ask_user", {"answer": answer})
+            if asked is None:
+                return self._budget(answer)
+            planned = self._step("submit_semantic_query", {"question": answer})
+            if planned is None:
+                return self._budget(answer)
+            decision = str(planned.get("decision") or "refused")
+            reason = str(planned.get("reason") or decision)
+            if decision == "clarify":
+                if self._step("ask_user", {"answer": ""}) is None:
+                    return self._budget(answer)
+                return self._finish(answer, "clarify", reason)
+            if decision != "execute" or not planned.get("executable"):
+                return self._finish(answer, decision, reason)
+            executed = self._step("execute_plan", {})
+            if executed is None:
+                return self._budget(answer)
+            return self._after_execute(answer, executed, planned)
+        return self._finish(answer, "refused", "model_required")
 
     def _after_execute(self, question: str, executed: dict[str, Any], planned: dict[str, Any]) -> AgentResult:
         issues = [str(item) for item in executed.get("issues") or []]

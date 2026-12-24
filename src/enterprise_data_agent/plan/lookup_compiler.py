@@ -10,12 +10,12 @@ from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
 from ..retrieve.ambiguity import term_in_question
 from .aggregate_compiler import AggregatePlanCompiler
-from .plan_types import QueryPlan, QueryPlanValidation, build_comparison, format_expired_caveat
+from .plan_types import QueryPlan, QueryPlanValidation
 from .semantic import SemanticRequest
 from .slots import (
     SessionState, _is_candidate, bind_in_values_dimension,
     build_dimension_filter_clause, check_unknown_value_filters,
-    dimension_evidence_score, extract_slots, fold_text,
+    dimension_evidence_score,
 )
 
 
@@ -100,26 +100,24 @@ def _without_nested_aliases(question: str, metrics: list[dict[str, Any]], ids: t
 def question_has_phrase(question: str, config: dict[str, Any], key: str) -> bool:
     """配置里的短语是否出现在问句中。短语表空着就等于这条规则关掉。"""
     phrases = (config.get("planner") or {}).get(key) or []
-    text = fold_text(question or "", config).casefold()
+    text = (question or "").casefold()
     return any(str(item).strip() and str(item).casefold() in text for item in phrases)
 
 def _row_sample_config(config: dict[str, Any]) -> dict[str, Any]:
     raw = config.get("query_plan")
     if not isinstance(raw, dict):
         raise ValueError("config.query_plan is required")
-    for key in ("row_sample_limit", "row_sample_limit_max", "row_sample_phrases", "row_sample_recent_phrases", "metric_guidance_question"):
+    for key in ("row_sample_limit", "row_sample_limit_max", "metric_guidance_question"):
         if key not in raw:
             raise ValueError(f"config.query_plan.{key} is required")
     limit_max = int(raw["row_sample_limit_max"])
     limit = int(raw["row_sample_limit"])
     if limit_max < 1 or not 1 <= limit <= limit_max:
         raise ValueError("query_plan.row_sample_limit must be between 1 and row_sample_limit_max")
-    phrases = [str(item) for item in raw["row_sample_phrases"] if str(item).strip()]
-    recent = [str(item) for item in raw["row_sample_recent_phrases"] if str(item).strip()]
     guidance = str(raw["metric_guidance_question"] or "").strip()
-    if not phrases or not guidance:
-        raise ValueError("query_plan row sample phrases and guidance question are required")
-    return {"limit": limit, "phrases": phrases, "recent": recent, "guidance": guidance}
+    if not guidance:
+        raise ValueError("query_plan.metric_guidance_question is required")
+    return {"limit": limit, "guidance": guidance}
 
 
 class LookupPlanCompiler:
@@ -147,17 +145,10 @@ class LookupPlanCompiler:
         self._value_lookup = value_lookup
         self._agg = aggregate
 
-    def _wants_row_sample(self, question: str, slots: SlotProposal) -> bool:
-        if slots.metric_ids or slots.comparisons or slots.dimension_ids or slots.dimension_filters:
+    def _wants_row_sample(self, question: str, slots: SemanticRequest) -> bool:
+        if slots.metric_ids or slots.dimension_ids or slots.dimension_filters:
             return False
-        if slots.source == "model":
-            return slots.top_n is not None
-        text = fold_text(question or "", self.config).casefold()
-        return any(
-            fold_text(phrase, self.config).casefold() in text
-            for phrase in self._row_sample["phrases"]
-            if phrase
-        )
+        return slots.top_n is not None
 
     def _build_row_sample_plan(
         self,
@@ -211,12 +202,6 @@ class LookupPlanCompiler:
         if mismatch:
             return None, mismatch
         order_by: list[dict[str, Any]] = []
-        if (slots is None or slots.source != "model") and any(
-            phrase.casefold() in (question or "").casefold() for phrase in self._row_sample["recent"] if phrase
-        ):
-            fields = self._agg._time_role_fields(fact_ref)
-            if len(fields) == 1:
-                order_by.append({"target": fields[0].rsplit(".", 1)[-1], "descending": True})
         filters: list[dict[str, Any]] = []
         if metric and str(metric.get("model") or "") == fact_ref and slots is not None:
             declared, filter_reason = self._agg._metric_filters(metric, fact)
@@ -233,10 +218,10 @@ class LookupPlanCompiler:
         refs = [str(item.get("table") or "") for item in tables if item.get("table")]
         if len(refs) == 1:
             return refs[0]
-        text = fold_text(question or "", self.config).casefold()
+        text = (question or "").casefold()
         entity_labels: dict[str, list[str]] = {}
         for ent in self.catalog.ontology.get("canonical_entities") or []:
-            dn = fold_text(str(ent.get("display_name") or "").strip(), self.config).casefold()
+            dn = str(ent.get("display_name") or "").strip().casefold()
             for key_name in ("canonical_key", "business_identifier"):
                 tref = str(ent.get(key_name) or "").rpartition(".")[0]
                 if dn and tref:
@@ -401,75 +386,6 @@ class LookupPlanCompiler:
             "limit": self._row_sample["limit"],
         })
 
-    def _identity_lookup_plan(self, question: str, inspected: dict[str, Any]) -> QueryPlan | None:
-        """两个及以上来源编号落在同一规范实体的映射键上：一次 IN 点查。"""
-        grouped = self._mapping_source_group(inspected)
-        if grouped is None:
-            return None
-        canonical, table_ref, column, values = grouped
-        fact = self.tables.get(table_ref)
-        if fact is None or not self._is_exact_column(fact, column):
-            return None
-        fact_columns = {item.name for item in fact.columns}
-        projection = [name for name in self._attribute_columns(question, canonical) if name in fact_columns]
-        if column not in projection:
-            projection.insert(0, column)
-        validity, label = self._mapping_validity_and_label(canonical, fact, projection)
-        cap = int(self.pcfg.get("identity_lookup_limit") or self.pcfg["point_lookup_limit"])
-        if validity is None or cap < 1:
-            return None
-        currency, _ = self._agg._currency("", fact)
-        return QueryPlan.from_json({
-            "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
-            "source_id": fact.system_id,
-            "query_mode": "point_lookup",
-            "fact": {"model_id": fact.ref, "grain": fact.grain},
-            "joins": [],
-            "metrics": [],
-            "dimensions": [],
-            "filters": [{"field_id": f"{fact.ref}.{column}", "op": "in", "value": values}],
-            "time": None,
-            "currency_policy": currency,
-            "resolved_slots": {},
-            "ambiguity_status": "not_applicable",
-            "limit": min(cap, len(values)),
-            "projection": projection,
-            "validity": validity,
-            "label": label,
-        })
-
-    def _mapping_source_group(
-        self,
-        inspected: dict[str, Any],
-    ) -> tuple[dict[str, Any], str, str, list[str]] | None:
-        """同一张映射表、同一个来源键列上至少两个已解析编号。多于一组则不猜。"""
-        buckets: dict[tuple[str, str], list[str]] = {}
-        for entity in inspected.get("resolved_entities") or []:
-            if int(entity.get("rows") or 0) < 1:
-                continue
-            table = str(entity.get("table") or "")
-            column = str(entity.get("column") or "")
-            value = str(entity.get("value") or "")
-            if not table or not column or not value:
-                continue
-            bucket = buckets.setdefault((table, column), [])
-            if value not in bucket:
-                bucket.append(value)
-        found: tuple[dict[str, Any], str, str, list[str]] | None = None
-        for (table, column), values in buckets.items():
-            if len(values) < 2:
-                continue
-            canonical = self._agg._canonical_entity(table)
-            if canonical is None or str(canonical.get("mapping_table") or "") != table:
-                continue
-            source_key = str((canonical.get("mapping_columns") or {}).get("source_key") or "")
-            if column != source_key:
-                continue
-            if found is not None:
-                return None
-            found = (canonical, table, column, values)
-        return found
-
     def _point_lookup_plan(
         self,
         question: str,
@@ -506,10 +422,12 @@ class LookupPlanCompiler:
         fact_columns = {column.name for column in fact.columns}
         projection = [name for name in asked if name in fact_columns]
         validity, label = (None, None)
+        values = list(dict.fromkeys(str(e["value"]) for e in entities if e.get("value") not in (None, "")))
         if canonical is not None and fact.ref == str(canonical.get("mapping_table") or ""):
             validity, label = self._mapping_validity_and_label(canonical, fact, projection)
+            if len(values) > 1 and col and col not in projection:
+                projection.insert(0, col)
         currency, _ = self._agg._currency("", fact)
-        values = list(dict.fromkeys(str(e["value"]) for e in entities if e.get("value") not in (None, "")))
         cap = int(self.pcfg.get("identity_lookup_limit") or self.pcfg["point_lookup_limit"])
         flt = (
             {"field_id": f"{fact.ref}.{col}", "op": "in", "value": values}
@@ -594,11 +512,8 @@ class LookupPlanCompiler:
         *,
         active_request: SemanticRequest | None = None,
     ) -> tuple[QueryPlan | None, str | None]:
-        """当点查命中规范主实体主键时附加有效映射表子计划：模型路径由 include_mapping 显式触发，冻结词法路径沿用短语表。"""
-        if active_request is not None and active_request.source == "model":
-            if not active_request.include_mapping:
-                return None, None
-        elif not question_has_phrase(question, self.config, "mapping_lookup_phrases"):
+        """当点查命中规范主实体主键且显式请求 include_mapping=True 时附加有效映射表子计划。"""
+        if active_request is None or not active_request.include_mapping:
             return None, None
         canonical = self._agg._canonical_entity(fact.ref)
         if canonical is None:
@@ -661,8 +576,6 @@ class LookupPlanCompiler:
         if clarification.get("kind") != "metric":
             if slots and len(slots.metric_ids) == 1:
                 metric = self.metrics_by_id.get(slots.metric_ids[0])
-            else:
-                metric = self._unique_metric(question)
         fact = self.tables.get(str(metric.get("model") or "")) if metric else None
         if fact is None:
             candidates = inspected.get("candidate_tables") or []
@@ -698,12 +611,6 @@ class LookupPlanCompiler:
             "ambiguity_status": "unresolved",
             "limit": int(self.pcfg["default_limit"]),
         })
-
-    def _unique_metric(self, question: str) -> dict[str, Any] | None:
-        slots = extract_slots(question, self.catalog.ontology, self.config)
-        if len(slots.metric_ids) != 1:
-            return None
-        return self.metrics_by_id.get(slots.metric_ids[0])
 
     def _is_exact_column(self, fact: Table, column: str) -> bool:
         """点查只允许主键、*_id，或 identifier_patterns 声明的列。"""

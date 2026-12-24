@@ -3,7 +3,7 @@
 from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable
-from ..catalog import Catalog, merge_lexical_legacy
+from ..catalog import Catalog
 from ..retrieve.ambiguity import metric_option_labels, term_in_question
 from ..retrieve.linking import EntityMatch
 from ..retrieve.preflight import Preflight
@@ -12,16 +12,16 @@ from .aggregate_compiler import AggregatePlanCompiler
 from .executor import QueryExecutor
 from .lookup_compiler import (
     LookupPlanCompiler, PlanningResult, _row_sample_config,
-    _without_nested_aliases, build_comparison, format_expired_caveat, question_has_phrase,
+    _without_nested_aliases, question_has_phrase,
 )
 from .plan_gen import PlanGenerator
-from .plan_types import QueryPlan
+from .plan_types import QueryPlan, build_comparison, format_expired_caveat
 from .queryplan import QueryPlanValidator
 from .semantic import SemanticRequest
 from .slots import (
     SessionState, _best_alias_hit, _is_candidate, _partition_hits,
     _slot_config, _term_evidence_score, apply_session_slots,
-    clarification_kind_key, extract_slots, fold_text,
+    clarification_kind_key, extract_unmatched_constraints,
     is_abandon, merge_clarification_answer,
     normalize_dimension_values, record_clarification_choice,
 )
@@ -40,7 +40,7 @@ class QueryPlanner:
         connector_for: Callable[[Any], Any] | None = None,
     ):
         self.catalog = catalog
-        self.config = merge_lexical_legacy(config)
+        self.config = config or {}
         self.pcfg = self.config.get("planner", {})
         self.preflight = preflight or Preflight(catalog, self.config, connector_for=connector_for)
         self.validator = QueryPlanValidator(catalog, self.config)
@@ -97,6 +97,8 @@ class QueryPlanner:
             if result is not None:
                 return result
             question = session.working_question()
+            if request is None and slots is None and session.semantic_request:
+                request = SemanticRequest.from_json(session.semantic_request)
             request = replace(request, question=question) if request is not None else None
         else:
             session.reset_for_new_question(question)
@@ -155,10 +157,16 @@ class QueryPlanner:
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
     ) -> PlanningResult:
-        # 路由 → 槽位/澄清 → 语义请求 → 组计划 → 校验（可选执行）。
-        active_request = request
+        # 路由 → 语义请求准入 → 澄清/红线 → 组计划 → 校验（可选执行）。单轨模型路径，无词法猜槽。
+        if request is not None:
+            active_request = request if request.question else replace(request, question=question)
+        elif slots is not None:
+            raw_req = slots if isinstance(slots, SemanticRequest) else SemanticRequest.from_json(slots, default_source="injected")
+            active_request = raw_req if raw_req.question else replace(raw_req, question=question)
+        else:
+            active_request = SemanticRequest(question=question, source="model")
         min_clarify = float((self.config.get("query_plan") or {}).get("clarify_min_table_score", 0.5))
-        has_model_slots = active_request is not None and (
+        has_model_slots = (
             bool(active_request.metric_ids or active_request.dimension_ids or active_request.dimension_filters or active_request.entity_values)
             or bool(cached_candidates and float(getattr(cached_candidates[0], "score", 0.0)) >= min_clarify)
         )
@@ -172,27 +180,30 @@ class QueryPlanner:
         route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
         if route_intent not in {"data_query", "data_exploration"} and not (route_intent == "needs_classification" and has_model_slots):
             return PlanningResult(question, inspected, route_intent or "refused", route_intent or "refused", session=session)
-        if active_request is not None and active_request.source == "model" and active_request.in_values:
+        if active_request.in_values:
             return PlanningResult(
                 question, inspected, "refused", "dimension_filter_required",
                 session=session, request=active_request,
             )
-        if active_request is None:
-            early = self._early_phrase_decision(question, inspected, session, execute)
-            if early is not None:
-                return early
+        # 财务汇率红线：要求折算/兑换币种且无汇率口径时必须澄清，不得静默换算。
+        if question_has_phrase(question, self.config, "fx_phrases"):
+            text = str(self.pcfg.get("fx_question") or "").strip()
+            if not text:
+                return PlanningResult(question, inspected, "refused", "fx_policy_required", session=session)
+            session.pending_clarification = {"kind": "fx_policy", "question": text, "options": []}
+            return PlanningResult(question, inspected, "clarify", text, session=session)
         paired = self._paired_metrics(question, inspected, session, execute, active_request=active_request)
         if paired is not None:
             return paired
-        if request is not None and request.entity_values:
-            allowed = set(request.entity_values)
+        if active_request.entity_values:
+            allowed = set(active_request.entity_values)
             inspected = dict(inspected)
             inspected["resolved_entities"] = [
                 item for item in inspected.get("resolved_entities") or []
                 if str(item.get("value") or "") in allowed
             ]
         proposal, missing_witness, model_metric_dropped = self._normalize_plan_inputs(
-            question, inspected, session, slots, request,
+            question, inspected, session, active_request,
         )
         clarify_result = self._prebuild_clarify(question, inspected, proposal, session, missing_witness)
         if clarify_result is not None:
@@ -242,13 +253,9 @@ class QueryPlanner:
         question: str,
         inspected: dict[str, Any],
         session: SessionState,
-        slots: SemanticRequest | dict[str, Any] | None,
-        request: SemanticRequest | None,
+        request: SemanticRequest,
     ) -> tuple[SemanticRequest, tuple[str, ...], str | None]:
-        if request is not None:
-            proposal, witness_values, model_metric_dropped = self._prepare_model_request(request, inspected, session=session)
-        else:
-            proposal, witness_values, model_metric_dropped = self._proposal(question, slots), (), None
+        proposal, witness_values, model_metric_dropped = self._prepare_model_request(request, inspected, session=session)
         proposal = self._apply_session_slots(proposal, session)
         proposal = normalize_dimension_values(proposal, self.dimensions_by_id, self.config)
         proposal = self._lookup._without_foreign_identifiers(proposal)
@@ -269,6 +276,8 @@ class QueryPlanner:
             plan = self._lookup._unresolved_plan(question, inspected, proposal)
             session.pending_clarification = clarification
             session.partial_plan = plan.to_json() if plan else None
+            if session.semantic_request is None:
+                session.semantic_request = proposal.to_json()
             validation = self.validator.validate(plan) if plan else None
             return PlanningResult(
                 question, inspected, "clarify",
@@ -312,6 +321,8 @@ class QueryPlanner:
         valued = self._lookup._dimension_value_clarification(proposal, inspected)
         if valued is not None:
             session.pending_clarification = valued
+            if session.semantic_request is None:
+                session.semantic_request = proposal.to_json()
             return PlanningResult(
                 question, inspected, "clarify", str(valued["question"]),
                 session=session, slots=proposal,
@@ -319,47 +330,6 @@ class QueryPlanner:
         return self._metric_guidance(
             question, session, inspected=inspected, proposal=proposal, has_discovered=has_discovered,
         )
-
-    def _early_phrase_decision(
-        self,
-        question: str,
-        inspected: dict[str, Any],
-        session: SessionState,
-        execute: bool,
-    ) -> PlanningResult | None:
-        if question_has_phrase(question, self.config, "fx_phrases"):
-            text = str(self.pcfg.get("fx_question") or "").strip()
-            if not text:
-                return PlanningResult(question, inspected, "refused", "fx_policy_required", session=session)
-            session.pending_clarification = {"kind": "fx_policy", "question": text, "options": []}
-            return PlanningResult(question, inspected, "clarify", text, session=session)
-        if question_has_phrase(question, self.config, "explore_phrases"):
-            clarification = inspected.get("clarification")
-            if clarification and clarification_kind_key(clarification) == "metric":
-                session.pending_clarification = clarification
-                return PlanningResult(
-                    question, inspected, "clarify",
-                    str(clarification.get("question") or "clarification required"),
-                    session=session,
-                )
-            return PlanningResult(question, inspected, "refused", "catalog_only", session=session)
-        if question_has_phrase(question, self.config, "definition_phrases"):
-            guided = self._metric_guidance(question, session)
-            if guided is not None:
-                return guided
-            clarification = inspected.get("clarification")
-            if clarification and clarification_kind_key(clarification) == "metric":
-                session.pending_clarification = clarification
-                return PlanningResult(
-                    question, inspected, "clarify",
-                    str(clarification.get("question") or "clarification required"),
-                    session=session,
-                )
-            identity = self._lookup._identity_lookup_plan(question, inspected)
-            if identity is not None:
-                return self._emit(question, inspected, identity, session, execute)
-            return PlanningResult(question, inspected, "refused", "unresolved_definition", session=session)
-        return None
 
     def _emit(
         self,
@@ -389,26 +359,6 @@ class QueryPlanner:
             "execute" if validation.valid else "refused",
             "ready" if validation.valid else ",".join(validation.reasons),
             built, validation, validation.valid, execution, session, slots, request,
-        )
-
-    def _proposal(self, question: str, slots: SemanticRequest | dict[str, Any] | None) -> SemanticRequest:
-        """外部槽位优先；时间/比较/IN/top_n 空则回退词法抽取。"""
-        lexical = extract_slots(question, self.catalog.ontology, self.config)
-        if slots is None:
-            return lexical
-        proposal = slots if isinstance(slots, SemanticRequest) else SemanticRequest.from_json(slots, default_source="injected")
-        unmatched = tuple(dict.fromkeys([*lexical.unmatched_constraints, *proposal.unmatched_constraints]))
-        extracted = tuple(dict.fromkeys([*lexical.extracted_constraints, *proposal.extracted_constraints]))
-        return replace(
-            proposal,
-            time_phrases=proposal.time_phrases or lexical.time_phrases,
-            currency_codes=proposal.currency_codes or lexical.currency_codes,
-            extracted_constraints=extracted,
-            unmatched_constraints=unmatched,
-            time_bucket_grain=proposal.time_bucket_grain or lexical.time_bucket_grain,
-            comparisons=proposal.comparisons or lexical.comparisons,
-            in_values=proposal.in_values or lexical.in_values,
-            top_n=proposal.top_n if proposal.top_n is not None else lexical.top_n,
         )
 
     def _apply_session_slots(self, slots: SemanticRequest, session: SessionState) -> SemanticRequest:
@@ -502,9 +452,7 @@ class QueryPlanner:
         model_metric_dropped: str | None = None,
     ) -> tuple[QueryPlan | None, str]:
         # 一个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
-        # 无指标：点查（已解析实体）。多指标：歧义，拒绝。
-        if slots.source != "model" and question_has_phrase(question, self.config, "list_phrases"):
-            return self._lookup._row_sample_plan(question, inspected, slots, active_request=active_request)
+        # 无指标：抽样 / 点查 / 维度列举。多指标：歧义，拒绝。
         metric, metric_reason = self._resolve_build_metric(question, inspected, slots)
         if metric_reason:
             return None, metric_reason
@@ -542,67 +490,19 @@ class QueryPlanner:
         slots: SemanticRequest,
     ) -> tuple[dict[str, Any] | None, str | None]:
         metric = None
-        from_slots = len(slots.metric_ids) == 1
-        if from_slots:
+        if len(slots.metric_ids) == 1:
             metric = self.metrics_by_id.get(slots.metric_ids[0])
             if metric is None:
                 return None, "metric_not_certified"
         elif len(slots.metric_ids) > 1:
             return None, "unresolved_ambiguity"
-        if metric is None and slots.source != "model":
-            metric = self._metric_from_candidates(inspected, slots)
         if metric is not None and str(metric.get("status") or "").casefold() == "candidate":
             return None, "metric_not_certified"
-        count_substituted = False
-        if slots.source != "model" and question_has_phrase(question, self.config, "count_phrases") and (metric is not None or not slots.dimension_ids):
-            agg = str((metric or {}).get("aggregation") or "").casefold()
-            if agg not in {"count", "count_distinct"}:
-                if slots.source == "model" and metric is not None and not self._metric_alias_in_question(question, metric):
-                    return None, "count_metric_required"
-                metric = self._count_substitute(question, metric)
-                if metric is None:
-                    return None, "count_metric_required"
-                count_substituted = True
-        if (
-            from_slots
-            and slots.source == "lexical"
-            and metric is not None
-            and not count_substituted
-            and not self._metric_alias_in_question(question, metric)
-            and any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
-        ):
-            return None, "insufficient_evidence"
         return metric, None
 
     def _metric_alias_in_question(self, question: str, metric: dict[str, Any]) -> bool:
         aliases = [str(alias) for alias in metric.get("aliases") or [] if alias]
         return _best_alias_hit((question or "").casefold(), aliases, _slot_config(self.config)) is not None
-
-    def _count_substitute(self, question: str, metric: dict[str, Any] | None) -> dict[str, Any] | None:
-        """计数问句撞上非计数指标：同模型、同粒度、已认证的计数指标才可顶替。
-        内嵌过滤的计数（如签约数）需要别名级证据；不过滤的计数不需要。"""
-        if metric is None:
-            return None
-        model = str(metric.get("model") or "")
-        grain = str(metric.get("grain") or "")
-        if not model:
-            return None
-        substitutes = []
-        for item in self.catalog.ontology.get("metrics", []):
-            if _is_candidate(item):
-                continue
-            if str(item.get("model") or "") != model or str(item.get("grain") or "") != grain:
-                continue
-            if str(item.get("aggregation") or "").casefold() not in {"count", "count_distinct"}:
-                continue
-            substitutes.append(item)
-        evidenced = [item for item in substitutes if self._metric_alias_in_question(question, item)]
-        if len(evidenced) == 1:
-            return evidenced[0]
-        unfiltered = [item for item in substitutes if not item.get("filters")]
-        if len(unfiltered) == 1:
-            return unfiltered[0]
-        return None
 
     def _metric_evidence_score(self, question: str, metric: dict[str, Any]) -> float:
         """诊断分：评估模型提交的指标与问句之间的业务主体证据（剥离通用聚合后缀，避免「银行交易总额」误撞「贷款总额」）。"""
@@ -670,7 +570,6 @@ class QueryPlanner:
         """模型路径不再用字面别名剪枝推翻模型选择的维度或同义指标；仅保留物理安全与零证据护栏。
         返回 (规范化请求, 词法取值见证, 被零证据闸挡下的指标id)。"""
         question = request.question or ""
-        lexical = extract_slots(question, self.catalog.ontology, self.config)
         cfg = _slot_config(self.config)
         has_entity = any(int(e.get("rows") or 0) >= 1 for e in inspected.get("resolved_entities") or [])
 
@@ -696,33 +595,24 @@ class QueryPlanner:
                     metric_ids = ()
                     dropped = request.metric_id
 
-        # 模型提交的维度不再用词法零证据闸静默删除；不可达维度由聚合编译器明确报错并喂回 allowed_dimensions。
         dimension_ids = request.dimension_ids
-
-        # 约束信号（审批/纯窗口函数等未建模概念）是安全闸；grain/top_n 在模型显式提供时放行，
+        # 约束信号（审批/纯窗口函数等未建模概念）是安全闸；
         # 同比/环比等跨期比较仅在模型拆解为显式单期 time_phrases 查询时放行（随后由 compare_results 确定性计算）。
+        raw_unmatched = (*extract_unmatched_constraints(question, self.config), *request.unmatched_constraints)
         unmatched = [
-            item for item in lexical.unmatched_constraints
+            item for item in raw_unmatched
             if not (item == "time_bucket" and request.time_bucket_grain)
             and not (item == "top_n" and request.top_n is not None)
             and not (item == "window" and bool(request.time_phrases))
         ]
-        # 模型路径直接采用 SemanticRequest.time_bucket_grain，不再用词法「趋势=按月」强塞分桶。
-        grain = request.time_bucket_grain
-
-        # 模型路径不再用词法 _in_values 见证值否决模型请求。
-        witness: tuple[str, ...] = ()
         normalized = replace(
             request,
             metric_ids=metric_ids,
             dimension_ids=dimension_ids,
-            time_bucket_grain=grain,
-            comparisons=request.comparisons or lexical.comparisons,
-            extracted_constraints=lexical.extracted_constraints,
             unmatched_constraints=tuple(dict.fromkeys(unmatched)),
-            source="model",
+            source=request.source or "model",
         )
-        return normalized, witness, dropped
+        return normalized, (), dropped
 
     def _metric_guidance(
         self,
@@ -741,7 +631,7 @@ class QueryPlanner:
             return None
         cfg = _slot_config(self.config)
         usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
-        exact, fuzzy = _partition_hits(fold_text(question or "", self.config).casefold(), usable, cfg)
+        exact, fuzzy = _partition_hits((question or "").casefold(), usable, cfg)
         ids = list(dict.fromkeys([*exact, *fuzzy]))
         allow_table_guidance = (proposal is None or proposal.source != "model" or has_discovered)
         if len(ids) < 2 and cfg["alias_match"] != "exact" and inspected and allow_table_guidance:
@@ -772,28 +662,6 @@ class QueryPlanner:
             None, None, False, None, session,
         )
 
-    def _metric_from_candidates(self, inspected: dict[str, Any], slots: SemanticRequest) -> dict[str, Any] | None:
-        """无 metric_id 但有比较（大于/多少）时：候选表上恰好一个认证指标才用。"""
-        if not slots.comparisons:
-            return None
-        tables = inspected.get("candidate_tables") or []
-        if not tables:
-            return None
-        fact_ref = str(tables[0].get("table") or "")
-        matches = []
-        fact = self.tables.get(fact_ref)
-        if fact is None:
-            return None
-        for metric in self.catalog.ontology.get("metrics", []):
-            if str(metric.get("status") or "").casefold() == "candidate":
-                continue
-            if str(metric.get("model") or "") != fact_ref:
-                continue
-            measure = str(metric.get("measure") or "")
-            if any(c.name == measure for c in fact.columns):
-                matches.append(metric)
-        return matches[0] if len(matches) == 1 else None
-
     def _paired_metrics(
         self,
         question: str,
@@ -809,37 +677,50 @@ class QueryPlanner:
         # 模型已显式提交过滤条件或分组维时绝不劫持进双指标合单，防止静默丢弃 WHERE/GROUP BY。
         if active_request is not None and (active_request.dimension_filters or active_request.dimension_ids):
             return None
-        cfg = _slot_config(self.config)
-        usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
-        metric_alias_set = {
-            fold_text(str(a).strip(), self.config).casefold()
-            for item in usable
-            for a in (item.get("aliases") or [])
-            if str(a or "").strip()
-        }
-        masked_q = fold_text(question or "", self.config).casefold()
-        value_labels = sorted(
-            {
-                fold_text(str(lbl).strip(), self.config).casefold()
-                for dim in self.catalog.ontology.get("dimensions", [])
-                if isinstance(dim.get("value_labels"), dict)
-                for lbls in dim["value_labels"].values()
-                if isinstance(lbls, list)
-                for lbl in lbls
-                if len(str(lbl or "").strip()) >= 2
-            },
-            key=len,
-            reverse=True,
-        )
-        for lbl in value_labels:
-            if lbl not in metric_alias_set and lbl in masked_q:
-                masked_q = masked_q.replace(lbl, " ")
-        exact, _fuzzy = _partition_hits(masked_q, usable, cfg)
-        ids = _without_nested_aliases(masked_q, usable, tuple(dict.fromkeys(exact)))
-        if len(ids) != 2:
-            return None
-        if active_request is not None and active_request.metric_ids and active_request.metric_id not in ids:
-            return None
+        if active_request is not None and len(active_request.metric_ids) == 2:
+            ids = tuple(
+                mid for mid in active_request.metric_ids
+                if mid in self.metrics_by_id and not _is_candidate(self.metrics_by_id[mid])
+            )
+            if len(ids) != 2:
+                return None
+        else:
+            # 命中口径歧义 case 且未显式指定双指标/比较短语时，交回 _prebuild_clarify 澄清，不绕过歧义直接并排执行。
+            cmp_phrases = [str(item.get("phrase") or "") for item in (self.pcfg.get("compare_phrases") or []) if isinstance(item, dict)]
+            has_compare = any(p and p.casefold() in (question or "").casefold() for p in cmp_phrases)
+            if (inspected.get("clarification") or {}).get("kind") == "metric" and not has_compare:
+                return None
+            cfg = _slot_config(self.config)
+            usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
+            metric_alias_set = {
+                str(a).strip().casefold()
+                for item in usable
+                for a in (item.get("aliases") or [])
+                if str(a or "").strip()
+            }
+            masked_q = (question or "").casefold()
+            value_labels = sorted(
+                {
+                    str(lbl).strip().casefold()
+                    for dim in self.catalog.ontology.get("dimensions", [])
+                    if isinstance(dim.get("value_labels"), dict)
+                    for lbls in dim["value_labels"].values()
+                    if isinstance(lbls, list)
+                    for lbl in lbls
+                    if len(str(lbl or "").strip()) >= 2
+                },
+                key=len,
+                reverse=True,
+            )
+            for lbl in value_labels:
+                if lbl not in metric_alias_set and lbl in masked_q:
+                    masked_q = masked_q.replace(lbl, " ")
+            exact, _fuzzy = _partition_hits(masked_q, usable, cfg)
+            ids = _without_nested_aliases(masked_q, usable, tuple(dict.fromkeys(exact)))
+            if len(ids) != 2:
+                return None
+            if active_request is not None and active_request.metric_ids and active_request.metric_id not in ids:
+                return None
         base = self._paired_base_slots(question, active_request)
         parts, ran, reasons, all_ok = [], [], [], True
         for metric_id in ids:
@@ -865,22 +746,13 @@ class QueryPlanner:
         )
 
     def _paired_base_slots(self, question: str, active_request: SemanticRequest | None) -> SemanticRequest:
-        base = extract_slots(question, self.catalog.ontology, self.config)
-        if active_request is not None:
-            base = replace(
-                base,
-                time_phrases=active_request.time_phrases or base.time_phrases,
-                currency_codes=active_request.currency_codes or base.currency_codes,
-                comparisons=active_request.comparisons or base.comparisons,
-                top_n=active_request.top_n if active_request.top_n is not None else base.top_n,
-                time_bucket_grain=active_request.time_bucket_grain or base.time_bucket_grain,
-            )
+        base = active_request if active_request is not None else SemanticRequest(question=question, source="model")
         kept = tuple(
             ident for ident in base.dimension_ids
             if (self.dimensions_by_id.get(ident) or {}).get("time_role")
             or (self.dimensions_by_id.get(ident) or {}).get("snapshot_role")
         )
-        return replace(base, dimension_ids=kept, in_values=()) if len(kept) != len(base.dimension_ids) else base
+        return replace(base, question=question, dimension_ids=kept, in_values=(), source="model")
 
     def _run_paired_part(
         self, question: str, inspected: dict[str, Any], base: SemanticRequest,

@@ -57,8 +57,7 @@ def _is_mutation_request(low: str, verbs: list[str]) -> bool:
 
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
-    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None, char_fold: dict[str, str] | None = None):
-        self._fold_table = str.maketrans(char_fold) if isinstance(char_fold, dict) and char_fold else None
+    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None):
         self.external_tools = set(supported_external_tools or [])
         self.mutation_verbs = [v.casefold() for v in (mutation_verbs or [])]
         self.greetings = [v.casefold() for v in (greetings or [])]
@@ -66,10 +65,7 @@ class IntentRouter:
             tool: [str(v).casefold() for v in signals]
             for tool, signals in (external_tool_signals or {}).items()
         }
-        self.data_signals = [
-            (v.translate(self._fold_table) if self._fold_table else v).casefold()
-            for v in (data_signals or [])
-        ]
+        self.data_signals = [v.casefold() for v in (data_signals or [])]
         self.deny_phrases = [v.casefold() for v in (deny_phrases or []) if str(v).strip()]
         self.confidence = confidence or {}
         self.identifier_patterns = []
@@ -87,8 +83,7 @@ class IntentRouter:
 
     def classify(self, question: str) -> Route:
         q = (question or "").strip()
-        folded = q.translate(self._fold_table) if self._fold_table else q
-        low = folded.casefold()
+        low = q.casefold()
         if not q:
             return Route("unsupported", self._confidence("unsupported_empty"), "empty question")
         if _is_mutation_request(low, self.mutation_verbs):

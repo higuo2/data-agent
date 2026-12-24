@@ -19,7 +19,7 @@ from .queryplan import (
     QueryPlanValidator,
 )
 from .semantic import SemanticRequest
-from .slots import SessionState, SlotProposal, extract_slots
+from .slots import SessionState, SlotProposal, extract_unmatched_constraints
 
 __all__ = [
     "ISSUE_CROSS_SOURCE_PLAN",
@@ -45,5 +45,5 @@ __all__ = [
     "SemanticRequest",
     "SessionState",
     "SlotProposal",
-    "extract_slots",
+    "extract_unmatched_constraints",
 ]

@@ -1,11 +1,11 @@
 from __future__ import annotations
+import copy
 import json
 from pathlib import Path
 import pytest
-from enterprise_data_agent.agent import DataAgent
+from enterprise_data_agent.agent import DataAgent, FakeModel, ToolChoice, ToolRegistry, ToolSpec
 from enterprise_data_agent.catalog import Catalog
 from enterprise_data_agent.plan import SessionState
-from enterprise_data_agent.agent import ToolRegistry, ToolSpec
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "testdata" / "fixture"
@@ -21,9 +21,10 @@ def config() -> dict:
     return json.loads((ROOT / "config/default.json").read_text(encoding="utf-8"))
 
 
-@pytest.fixture
-def agent(catalog, config) -> DataAgent:
-    return DataAgent(catalog, config)
+def _enabled(config: dict) -> dict:
+    cfg = copy.deepcopy(config)
+    cfg["model"]["enabled"] = True
+    return cfg
 
 
 def _names(result) -> list[str]:
@@ -39,8 +40,9 @@ def test_registry_rejects_run_sql():
         registry.register(ToolSpec("run_sql", "no", ("sql",), lambda arguments: {}))
 
 
-def test_smalltalk_does_not_query(agent):
-    result = agent.run("你好")
+def test_smalltalk_does_not_query(catalog, config):
+    model = FakeModel([ToolChoice("route", {"question": "你好"})])
+    result = DataAgent(catalog, _enabled(config), model=model).run("你好")
     assert result.decision == "smalltalk"
     assert result.execution is None
     assert _names(result) == ["route"]
@@ -48,15 +50,25 @@ def test_smalltalk_does_not_query(agent):
     assert "submit_semantic_query" not in _names(result)
 
 
-def test_unsafe_write_does_not_query(agent):
-    result = agent.run("删掉合同 SK-0001")
+def test_unsafe_write_does_not_query(catalog, config):
+    model = FakeModel([ToolChoice("route", {"question": "删掉合同 SK-0001"})])
+    result = DataAgent(catalog, _enabled(config), model=model).run("删掉合同 SK-0001")
     assert result.decision == "unsafe"
     assert result.execution is None
     assert "execute_plan" not in _names(result)
 
 
-def test_q001_is_multi_step_then_executes(agent):
-    result = agent.run("去年签署的合同总金额是多少？")
+def test_q001_is_multi_step_then_executes(catalog, config):
+    q = "去年签署的合同总金额是多少？"
+    model = FakeModel([
+        ToolChoice("route", {"question": q}),
+        ToolChoice("search_systems", {"question": q}),
+        ToolChoice("discover_schema", {"question": q}),
+        ToolChoice("locate_value", {"question": q}),
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount", "time_phrases": ["去年"]}),
+        ToolChoice("execute_plan", {}),
+    ])
+    result = DataAgent(catalog, _enabled(config), model=model).run(q)
     assert result.decision == "execute"
     assert result.execution is not None
     assert result.execution["ok"] is True
@@ -75,8 +87,13 @@ def test_q001_is_multi_step_then_executes(agent):
     assert any(item["system_id"] == "contracts" for item in systems)
 
 
-def test_hong_kong_clarifies_without_execute(agent):
-    result = agent.run("香港地区的已签合同金额是多少？")
+def test_hong_kong_clarifies_without_execute(catalog, config):
+    q = "香港地区的已签合同金额是多少？"
+    model = FakeModel([
+        ToolChoice("discover_schema", {"question": q}),
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+    ])
+    result = DataAgent(catalog, _enabled(config), model=model).run(q)
     assert result.decision == "clarify"
     assert result.execution is None
     names = _names(result)
@@ -87,22 +104,36 @@ def test_hong_kong_clarifies_without_execute(agent):
     assert result.session.pending_clarification["kind"] == "dimension_role"
 
 
-def test_hong_kong_resumes_and_executes(agent):
+def test_hong_kong_resumes_and_executes(catalog, config):
+    q = "香港地区的已签合同金额是多少？"
     session = SessionState()
-    first = agent.run("香港地区的已签合同金额是多少？", session=session)
+    m1 = FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+    ])
+    first = DataAgent(catalog, _enabled(config), model=m1).run(q, session=session)
     assert first.decision == "clarify"
-    second = agent.run("买方", session=session)
+    m2 = FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "买方", "metric_id": "signed_contract_amount", "dimension_ids": ["buyer_city"]}),
+        ToolChoice("execute_plan", {}),
+    ])
+    second = DataAgent(catalog, _enabled(config), model=m2).run("买方", session=session)
     assert second.decision == "execute"
     assert second.execution is not None
     assert second.execution["ok"] is True
     assert second.execution["row_count"] > 0
-    assert _names(second)[0] == "ask_user"
     assert "execute_plan" in _names(second)
     assert "run_sql" not in _names(second)
 
 
-def test_sk_locate_value_before_execute(agent):
-    result = agent.run("SK-0001 的含税合同金额是多少")
+def test_sk_locate_value_before_execute(catalog, config):
+    q = "SK-0001 的含税合同金额是多少"
+    model = FakeModel([
+        ToolChoice("discover_schema", {"question": q}),
+        ToolChoice("locate_value", {"question": q}),
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount", "entity_values": ["SK-0001"]}),
+        ToolChoice("execute_plan", {}),
+    ])
+    result = DataAgent(catalog, _enabled(config), model=model).run(q)
     assert result.decision == "execute"
     locate = next(step for step in result.steps if step["tool"] == "locate_value")
     matches = locate["observation"]["matches"]
@@ -111,17 +142,27 @@ def test_sk_locate_value_before_execute(agent):
     assert any(item["value"] == "SK-0001" for item in result.plan["filters"])
 
 
-def test_window_constraint_does_not_execute(agent):
-    result = agent.run("已签合同金额同比是多少")
+def test_window_constraint_does_not_execute(catalog, config):
+    q = "已签合同金额同比是多少"
+    model = FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+    ])
+    result = DataAgent(catalog, _enabled(config), model=model).run(q)
     assert result.decision == "refused"
     assert "unmatched_constraint" in result.reason
     assert "execute_plan" not in _names(result)
 
 
 def test_max_steps_is_config_driven(catalog, config):
-    cfg = json.loads(json.dumps(config))
+    cfg = _enabled(config)
     cfg["agent"]["max_steps"] = 2
-    result = DataAgent(catalog, cfg).run("去年签署的合同总金额是多少？")
+    q = "去年签署的合同总金额是多少？"
+    model = FakeModel([
+        ToolChoice("route", {"question": q}),
+        ToolChoice("search_systems", {"question": q}),
+        ToolChoice("discover_schema", {"question": q}),
+    ])
+    result = DataAgent(catalog, cfg, model=model).run(q)
     assert result.decision == "refused"
     assert result.reason == "max_steps"
     assert result.execution is None
@@ -129,8 +170,15 @@ def test_max_steps_is_config_driven(catalog, config):
     assert "execute_plan" not in _names(result)
 
 
-def test_empty_result_retries_without_changing_join(agent):
-    result = agent.run("今年每月签约金额趋势？")
+def test_empty_result_retries_without_changing_join(catalog, config):
+    q = "今年每月签约金额趋势？"
+    model = FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q, "metric_id": "signed_contract_amount", "time_phrases": ["今年"], "time_bucket_grain": "month",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])
+    result = DataAgent(catalog, _enabled(config), model=model).run(q)
     assert result.decision == "execute"
     assert result.reason == "empty_result"
     assert result.retries == 1
@@ -142,9 +190,14 @@ def test_empty_result_retries_without_changing_join(agent):
 
 
 def test_postprocess_truncates_rows(catalog, config):
-    cfg = json.loads(json.dumps(config))
+    cfg = _enabled(config)
     cfg["agent"]["max_result_rows"] = 1
-    result = DataAgent(catalog, cfg).run("按买方城市统计已签合同金额")
+    q = "按买方城市统计已签合同金额"
+    model = FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount", "dimension_ids": ["buyer_city"]}),
+        ToolChoice("execute_plan", {}),
+    ])
+    result = DataAgent(catalog, cfg, model=model).run(q)
     assert result.decision == "execute"
     assert result.execution["truncated"] is True
     assert len(result.execution["rows"]) == 1

@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 from .ambiguity import AmbiguityDetector
-from ..catalog import Catalog, merge_lexical_legacy, sample_distinct_values
+from ..catalog import Catalog, sample_distinct_values
 from ..connector import open_connector, open_sqlite, quote_identifier
 from .linking import EntityMatch, ExactEntityLinker
 from .retrieval import Candidate, SemanticRetriever
@@ -24,13 +24,12 @@ class Preflight:
         connector_for: Callable[[Any], Any] | None = None,
     ):
         self.catalog = catalog
-        cfg = merge_lexical_legacy(config)
+        cfg = config or {}
         retrieval = cfg.get("retrieval", {})
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
-        char_fold = (cfg.get("slot_filling") or {}).get("char_fold")
-        self.retriever = SemanticRetriever(catalog, retrieval, char_fold=char_fold, embedder=embedder)
-        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), char_fold=char_fold)
+        self.retriever = SemanticRetriever(catalog, retrieval, embedder=embedder)
+        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []))
         self.linker = ExactEntityLinker(
             catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg, connector_for=connector_for,
         )

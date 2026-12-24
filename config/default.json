@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "lexical_legacy_file": "lexical_legacy.json",
   "retrieval": {
     "top_systems": 3,
     "top_tables": 8,
@@ -182,11 +181,14 @@
       {"phrase": "USD", "code": "USD"}
     ],
     "count_phrases": ["多少份", "多少张", "多少个", "多少单", "多少位", "多少名", "多少人", "几个", "最多"],
-    "list_phrases": ["查找"],
     "fx_phrases": ["转换成", "折算", "兑换"],
     "fx_question": "汇率按哪一天计算：订单日、回款日，还是月末？",
     "expired_mapping_caveat": "编号映射已于 {valid_to} 过期，历史归属 {canonical}；当前无有效映射，不做现属判断。",
     "unknown_value_question": "“{value}”不在{dimension}的取值里。请换一个已有取值。",
+    "compare_phrases": [
+      {"phrase": "更高", "pick": "max"},
+      {"phrase": "更低", "pick": "min"}
+    ],
     "snapshot_date_regex": "\\d{4}-\\d{2}-\\d{2}"
   },
   "model": {

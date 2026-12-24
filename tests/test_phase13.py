@@ -178,13 +178,18 @@ def test_profile_drafts_metrics_roles_and_identifiers_without_executing(tmp_path
 
     catalog = Catalog.load(catalog_path, umodel_pack=proposals)
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    from enterprise_data_agent.plan import SemanticRequest
     planner = QueryPlanner(catalog, config)
-    named = planner.plan("signed_amount 的金额是多少", execute=True)
+    named = planner.plan("signed_amount 的金额是多少", execute=True, request=SemanticRequest(question="signed_amount 的金额是多少", source="model"))
     assert named.decision == "clarify" and named.execution is None
-    signed = planner.plan("SIGNED 的金额是多少", execute=True)
+    signed = planner.plan(
+        "SIGNED 的金额是多少",
+        execute=True,
+        request=SemanticRequest(question="SIGNED 的金额是多少", metric_ids=("deals_deals_signed_amount_signed",), source="model"),
+    )
     assert signed.decision == "refused" and signed.reason == "metric_not_certified"
     assert signed.execution is None
-    city = planner.plan("香港的金额", execute=True)
+    city = planner.plan("香港的金额", execute=True, request=SemanticRequest(question="香港的金额", source="model"))
     assert city.decision == "clarify" and city.execution is None
     hits = ExactEntityLinker(catalog, config=config).link("查 SK-0001", {"deals.deals"})
     assert hits and hits[0].value == "SK-0001" and hits[0].column == "contract_number"

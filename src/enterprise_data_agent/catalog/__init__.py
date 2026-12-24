@@ -1,4 +1,4 @@
-from .catalog import Catalog, Column, Table, load_config, merge_lexical_legacy, resolve_identifier_table, sample_distinct_values
+from .catalog import Catalog, Column, Table, load_config, resolve_identifier_table, sample_distinct_values
 from .ontology_profile import (
     catalog_from_sources,
     catalog_from_sqlite,

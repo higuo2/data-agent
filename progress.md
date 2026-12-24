@@ -28,12 +28,12 @@
 
 ---
 
-## 二、当前状态（2026-12-23）
+## 二、当前状态（2026-12-24）
 
-- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2**。
+- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **一步到位彻底单轨化（退役 `lexical_legacy.json`、手写 `char_fold` 与无模型词法猜槽路径）**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **382 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **381 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **326 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **325 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（7 系统：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` MySQL 同目录共存校验全绿）
   - **正式 56 题多引擎 Golden Eval v1/v2 大盘**（`testdata/golden_eval.json`，覆盖 7 系统：`bird_financial` 16 题 + `bird_student_club` 14 题 + `rms` 11 题 + 原 4 夹具与核心红线 15 题，含 `bird-bench/mini_dev` 英文原题）：
     - 离线检索大盘（`python scripts/run_golden_eval.py --mode retrieval`，纯词法默认关闭 embedding）：**52/56**（`system_acc=93.33%`、`table_top5=91.11%`；`bird_student_club=100%`、`rms=100%`、`contracts/crm/finance/sales/redline=100%`）
@@ -43,9 +43,9 @@
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
   - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
   - 架构健康度：按职责划分模块与单向分层（取消人为 800 行文件上限），AST 内部导入环检测 **0 circular dependencies**。
-  - **路径冻结声明**：无模型词法直跑路径（`model.enabled = false` 的短语表/`char_fold` 规则兜底）已**正式冻结**为回归基线，后续不再新增任何词法短语或手工字符补丁，演进聚焦于结构化模型契约、统一 Connector 与评测集大盘。
+  - **单轨模型路径**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json` 及手写繁简 `char_fold`（统一走简体中文 + 大模型结构化 `SemanticRequest` 契约）；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
 - **在线模型与 live 验证**：
-  - `config/default.json` 默认 `model.enabled = false`（固定工具顺序）。设为 `true`（或 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true`）时由 OpenAI 兼容接口驱动 7 个工具，缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`。
+  - `config/default.json` 默认 `model.enabled = false`（需在 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true` 或显式传模型实例后驱动工具循环；缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`）。
   - 40 题真模型评测命令：`python out/run_live.py`（写入 `out/live-questions.json`，含每步 `{tool, accepted, reason}` 及 `parts`/`comparison`/`detail`/`truncated`/`expired`，并对网关 429 做有界退避）。
   - 2026-12-10 完整 `out/run_live.py` + 专项补测验证 **40/40 行为对齐**：`Q014`（`master_detail`，主表 1 行 + 明细 3 行）、`Q016`（`composite`，按币种汇总 2 行 `CNY`/`HKD`）、`Q021`（`ar_balance_as_of` 快照单日 `4748592.16`）、`Q022`（跨系统 AR）、`Q036`（`answer_with_caveat`）、`Q039`/`Q040`（`clarify`）全绿；完整跑中 `Q038` 遇上游 429、`Q023` 首跳 `dimension_not_reachable`（补入配置 `refusal_feedback_reasons` 后），随后真模型补测 `Q023`（`execute`，30 行）与 `Q038`（`execute`，`parts=2` + `comparison`）均通过。
 - **尚未接入**：HTTP 服务（Phase 17）、生产级审计/预算/权限/取消/模式漂移（Phase 18）。（`rms` SQLite、`bird_financial` MySQL 与 `bird_student_club` MySQL 已全部通过 `cli validate` 零报错入库共存于 `models/`；BIRD 原始 dump 与便携 MySQL 均留在 `.gitignore` 的 `refs/` 中，不入 Git。）
@@ -72,7 +72,7 @@ src/enterprise_data_agent/
   plan/
     plan_types.py                # 纯 stdlib 叶子：QueryPlan 协议、ISSUE_* 常量、过滤/粒度解析
     semantic.py                  # SemanticRequest（禁止 joins/sql/field_id 等物理键）
-    slots.py                     # SessionState、词法槽位抽取与澄清合并
+    slots.py                     # SessionState、澄清合并、值域/兄弟维校验与未建模约束抽取
     plan_gen.py                  # ObjectGraph（沿 status:known 边有界 BFS 生成 JOIN）
     queryplan.py                 # QueryPlanValidator（独立重算校验与防扇出不变式）
     sql_renderer.py              # 无状态 SqlRenderer（标识符白名单与参数绑定）
@@ -114,6 +114,7 @@ src/enterprise_data_agent/
 - **P1 / P2-1（函数拆解与公共工具归一化）**：拆解 `_aggregate_plan`/`_run_model`/`_apply_mapping`/`_validate_detail` 等长函数；归一化 `resolve_identifier_table`、`sample_distinct_values`、`composition_sides`、`validate_pack`、`format_expired_caveat`；修复 `retrieval.py` 缺失 `divide` 左右键（`numerator`/`denominator`）的索引隐患；补齐 `relationships` 别名 IDF 加权与 `canonical_entities.source_keys` 检索传播。
 - **P2-2（大文件模块化拆分与通用语义边界收口）**：
   - 新增 5 个无状态/叶子模块（`plan/plan_types.py`、`plan/sql_renderer.py`、`plan/aggregate_compiler.py`、`plan/lookup_compiler.py`、`agent/discovery.py`），原文件保留完整 `re-export` 兼容；`planner.py` 从 2,154 行拆分瘦身，全库保持按职责分模块、单向依赖、0 循环依赖。
+- **一步到位彻底单轨化（退役 `lexical_legacy.json`、`char_fold` 与无模型词法猜槽路径，2026-12-24）**：按用户确认彻底删除 `config/lexical_legacy.json`（-143 行）、`catalog.merge_lexical_legacy()`、102 行手写 `char_fold`（全链路统一简体）、`slots.extract_slots` 及 7 个词法猜槽函数（-278 行）、`planner._early_phrase_decision`/`_proposal`/`_metric_from_candidates`/`_count_substitute`（保留 6 行 `fx_phrases` 金融红线直进 `_plan_question`）、`lookup_compiler` 无模型短语分支与旧 `_identity_lookup_plan`（并入 `_point_lookup_plan` 且保留多编号映射列投影）、`agent._run_new`/`_after_plan`（未启模型明确拒答 `model_required`，硬拦截路由 `denied`/`unsafe`/`smalltalk`/`unsupported` 前置零 LLM 消耗）及 `scripts/run_golden_eval.py --mode fixed`；`config/default.json` 仅留 4 行 `planner.compare_phrases` 供双指标并排对比。`src/`+`config/`+`scripts/` 净删 **711 行**（+181 / -892）；全部安全红线/编译器/扇出/JOIN/快照/澄清旧测试平滑迁移为显式 `SemanticRequest` / `FakeModel`，仅删纯测词法短语与 `char_fold` 的废测试，验证全绿（真 MySQL 8.0.29 **326 passed, 0 skipped**；离线 CI **325 passed, 1 skipped**；`cli validate` **0 errors**）。
 - **只读冗余与死代码审计清理（2026-12-24）**：按用户确认分两批清理并每批验证零退化（382 passed, 0 skipped；`cli validate` 0 errors）：① 删除孤立临时产物与废弃夹具（`testdata/fixture/from-db.json`、`testdata/rms/catalog.json`、`scripts/run_blackbox.py`、`testdata/blackbox_questions_2026-11-24.json` 及 `out/` 历史草稿/旧评测评出），并将 `.vscode/` 加入 `.gitignore`；② 清除 `src/` 中 4 个零引用死函数/方法（`executor._subtract_metric_rows`、`slots.is_explicit_group_by`、`plan_types._table_of`、`SemanticRetriever.ranked_systems`）、12 处未用 import 与 `config/default.json` 中未读取的 `retrieval.exact_identifier_only`。
 - **配置轻度整理（2026-12-24）**：将 102 行手写 `slot_filling.char_fold` 与冻结的无模型词法短语表（`row_sample_phrases`、`time_bucket_phrases`、`comparison_patterns`、`top_n_patterns`、`mapping_lookup_phrases`、`explore_phrases`、`definition_phrases`、`compare_phrases`）从 `config/default.json` 剥离至独立文件 `config/lexical_legacy.json`（`default.json` 从 373 行瘦身至 240 行，仅留干净运行时配置与 `"lexical_legacy_file": "lexical_legacy.json"` 指针）；在 `catalog/catalog.py` 提供 `merge_lexical_legacy` / `load_config`，按「只补缺失键、绝不覆盖调用方显式覆写」原则在 `Preflight`/`QueryPlanner`/`DataAgent`/`slots` 自动合并，零破坏全部 382 个测试。
 - **Agent 核心升级（组合 A）：多轮对话分析记忆 + 原生 Function Calling（JSON Schema 工具契约，2026-12-24）**：① **多轮对话记忆与追问下钻**（`plan/slots.py` + `agent/discovery.py` + `agent/agent.py` + `plan/planner.py` + `config/default.json`）：`SessionState` 新增有界 `history`（`config.agent.max_history_turns=5`，`reset_for_new_question` 保留前序已完成轮次语义元信息，仅清当前澄清暂存），`agent._finish` 通过 `summarize_turn_for_history` 沉淀系统/指标/维度/过滤/时间窗与简短结论，`with_resume_context` 向前序可见轨迹注入 `conversation_history`（不污染 `AgentResult.steps`）；`planner._prepare_model_request` 认可同会话已执行过的 `recent_metric_ids()` 连续性，且 `_is_shadowed_by_unmodeled_table` 排除当前请求显式引用的已认证维度表（避免下钻跨表维被误判未建模影子表），同时新会话与无关指标红线 100% 不放松；② **原生 OpenAI 兼容 Function Calling + 精简原则提示词**（`agent/tools.py` + `agent/model.py` + `agent/agent.py` + `config/default.json`）：`ToolSpec` 新增 `parameters` JSON Schema 与 `expose_to_model`（`ask_user` 对模型不可见，`run_sql` 永不导出），`ToolRegistry.openai_tools()` 导出 9 个只读/语义工具的严格 Schema（`submit_semantic_query` 含 `additionalProperties: false` 与完整枚举/结构化约束）；`HttpModel` 支持 `config.model.tool_calling`（`"auto"|"native"|"json"`），`auto` 下优先使用精简 `native_tool_prompt` + 原生 `tools`/`tool_calls` 协议，遇旧网关 HTTP 400/422 自动缓存并透明降级回 JSON 文本模式，并兼容 2 参自定义模型接口；③ 新增 `tests/test_combo_a_memory_and_fc.py`（3 组离线单测全绿），并在真模型（`Qwen/Qwen2.5-72B-Instruct` `native_fc=True`）+ 真库实测跑通 3 轮 SQLite 下钻（「2025 按币种」→「只看美元」→「按买方城市再拆」，精确 `270,086.38 + 562,106.15 = 832,192.53`）与 2 轮真 MySQL 追问占比（「按预算类别支出」→「各自占总支出百分比」一次过）。

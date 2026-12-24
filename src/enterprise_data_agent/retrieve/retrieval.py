@@ -272,13 +272,11 @@ class SemanticRetriever:
         self,
         catalog: Catalog,
         settings: dict,
-        char_fold: dict[str, str] | None = None,
         embedder: Callable[[list[str]], list[list[float]]] | None = None,
     ):
         self.catalog = catalog
         self.min_score = float(settings["minimum_lexical_score"])
         self.settings = settings
-        self._fold_table = str.maketrans(char_fold) if isinstance(char_fold, dict) and char_fold else None
         self._emb_cfg = _embedding_settings(settings)
         active_embedder = embedder if embedder is not None else _http_embedder(self._emb_cfg)
         self._emb = _EmbeddingIndex(
@@ -349,12 +347,7 @@ class SemanticRetriever:
         tables = self.search(question, top_tables, allowed)
         return systems, tables
 
-    def _fold(self, text: str) -> str:
-        raw = text or ""
-        return raw.translate(self._fold_table) if self._fold_table else raw
-
     def rank_systems(self, question: str, limit: int = 3) -> list[dict[str, float | str]]:
-        question = self._fold(question)
         qtokens = _ascii_stem_tokens(question)
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()
@@ -409,7 +402,6 @@ class SemanticRetriever:
         limit: int = 8,
         system_ids: set[str] | None = None,
     ) -> list[Candidate]:
-        question = self._fold(question)
         qtokens = _ascii_stem_tokens(question)
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()

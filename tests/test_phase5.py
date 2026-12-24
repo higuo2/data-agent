@@ -8,6 +8,7 @@ from enterprise_data_agent.plan import QueryPlanner
 from enterprise_data_agent.plan import (
     QueryPlan,
     QueryPlanValidator,
+    SemanticRequest,
     ISSUE_FANOUT_RISK,
 )
 
@@ -46,7 +47,9 @@ def _questions() -> dict[str, dict]:
 
 
 def test_q005_current_version_does_not_sum_revisions(planner):
-    result = planner.plan(_questions()["Q005"]["question"], execute=True)
+    q = _questions()["Q005"]["question"]
+    req = SemanticRequest(question=q, metric_ids=("current_contract_version_amount",), entity_values=("SK-0001",), source="model")
+    result = planner.plan(q, execute=True, request=req)
     assert result.executable is True
     assert result.plan.metrics[0]["metric_id"] == "current_contract_version_amount"
     assert result.plan.fact["model_id"] == "contracts.contract_version"
@@ -100,7 +103,9 @@ def test_duplicate_current_rows_are_rejected_at_execute(catalog, config):
 
 
 def test_q016_net_sales_runs_two_read_only_plans(planner):
-    result = planner.plan(_questions()["Q016"]["question"], execute=True)
+    q = _questions()["Q016"]["question"]
+    req = SemanticRequest(question=q, metric_ids=("net_sales",), source="model")
+    result = planner.plan(q, execute=True, request=req)
     assert result.executable is True
     assert result.plan.query_mode == "composite"
     parts = result.execution["sql"].split(";")
@@ -111,7 +116,9 @@ def test_q016_net_sales_runs_two_read_only_plans(planner):
 
 
 def test_q021_as_of_is_equality_not_snapshot_join(planner):
-    result = planner.plan(_questions()["Q021"]["question"], execute=True)
+    q = _questions()["Q021"]["question"]
+    req = SemanticRequest(question=q, metric_ids=("ar_balance_as_of",), time_phrases=("2025-12-31",), source="model")
+    result = planner.plan(q, execute=True, request=req)
     assert result.executable is True
     assert result.plan.fact["model_id"] == "finance.receivables"
     assert any(
@@ -142,7 +149,9 @@ def test_snapshot_join_is_still_rejected(validator):
 
 
 def test_q006_maps_through_validity_window_not_sql_join(planner):
-    result = planner.plan(_questions()["Q006"]["question"], execute=True)
+    q = _questions()["Q006"]["question"]
+    req = SemanticRequest(question=q, metric_ids=("signed_contract_amount",), dimension_ids=("source_customer",), top_n=1, source="model")
+    result = planner.plan(q, execute=True, request=req)
     assert result.executable is True
     assert result.plan.entity_mapping["entity_id"] == "customer"
     assert result.plan.entity_mapping["as_of"] == date.today().isoformat()
@@ -160,7 +169,9 @@ def test_q006_maps_through_validity_window_not_sql_join(planner):
 def test_mapping_as_of_is_config_driven(catalog, config):
     cfg = json.loads(json.dumps(config))
     cfg["planner"]["as_of_date"] = "2020-01-01"
-    result = QueryPlanner(catalog, cfg).plan(_questions()["Q006"]["question"], execute=True)
+    q = _questions()["Q006"]["question"]
+    req = SemanticRequest(question=q, metric_ids=("signed_contract_amount",), dimension_ids=("source_customer",), top_n=1, source="model")
+    result = QueryPlanner(catalog, cfg).plan(q, execute=True, request=req)
     assert result.plan.entity_mapping["as_of"] == "2020-01-01"
 
 

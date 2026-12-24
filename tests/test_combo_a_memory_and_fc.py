@@ -267,21 +267,15 @@ def test_http_model_native_function_calling_and_400_fallback(config, monkeypatch
     assert fallback_bodies[1]["messages"][0]["content"] == settings["tool_prompt"]
 
 
-def test_default_config_is_clean_and_merges_lexical_legacy_without_overwriting_overrides():
-    from enterprise_data_agent.catalog import merge_lexical_legacy
-
+def test_default_config_is_single_track_and_agent_requires_model(catalog, config):
     raw = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
-    # default.json 本身不再夹杂 102 行手写 char_fold 与冻结词法短语表
+    assert "lexical_legacy_file" not in raw
     assert "char_fold" not in raw["slot_filling"]
     assert "row_sample_phrases" not in raw["query_plan"]
-    assert raw["lexical_legacy_file"] == "lexical_legacy.json"
-
-    merged = merge_lexical_legacy(raw)
-    assert "買" in merged["slot_filling"]["char_fold"]
-    assert "列出" in merged["query_plan"]["row_sample_phrases"]
-
-    # 调用方显式清空 char_fold 时不得被 legacy 覆盖
-    override = copy.deepcopy(raw)
-    override["slot_filling"]["char_fold"] = {}
-    assert merge_lexical_legacy(override)["slot_filling"]["char_fold"] == {}
+    assert not (ROOT / "config" / "lexical_legacy.json").exists()
+    # 未启用模型且未注入 FakeModel 时明确拒答 model_required，绝不回退词法猜槽
+    res = DataAgent(catalog, config).run("去年签署的合同总金额是多少？")
+    assert res.decision == "refused"
+    assert res.reason == "model_required"
+    assert res.execution is None
 

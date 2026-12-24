@@ -95,9 +95,9 @@ def test_relative_score_fusion_eliminates_anisotropic_floor_and_damps_flat_noise
 
 def test_ascii_alias_hit_no_ngram_false_collision_and_supports_plural(config):
     cat = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
-    ret = SemanticRetriever(cat, config["retrieval"], char_fold=config["slot_filling"].get("char_fold"))
+    ret = SemanticRetriever(cat, config["retrieval"])
     q = "How many male customers who are living in North Bohemia have average salary greater than 8000?"
-    qf = ret._fold(q).casefold()
+    qf = q.casefold()
     qg = set()
     # created_at 不得再通过 2-gram 误撞 greater；customer_tier 不得误撞 customers
     assert ret._alias_hit(qf, qg, (2, 3), ["created_at"]) is None

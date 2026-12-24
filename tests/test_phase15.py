@@ -12,7 +12,7 @@ from enterprise_data_agent.agent.model import (
 from enterprise_data_agent.catalog.ontology_profile import _value_ambiguity
 from enterprise_data_agent.retrieve import AmbiguityDetector
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.plan import QueryPlanner
+from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "testdata" / "fixture"
@@ -52,7 +52,11 @@ def test_refused_with_pending_clarification_is_relabeled(catalog, config):
 
 
 def test_expired_mapping_answers_with_caveat_via_agent(catalog, config):
-    result = DataAgent(catalog, config).run("PTY-001-OLD 现在属于哪个客户？")
+    q = "PTY-001-OLD 现在属于哪个客户？"
+    result = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "entity_values": ["PTY-001-OLD"]}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
     assert result.decision == "answer_with_caveat"
     assert result.execution is not None
     assert result.execution["expired"] == {"canonical": "C001", "valid_to": "2023-12-31"}
@@ -480,10 +484,20 @@ def test_local_config_supplies_the_three_connection_fields_until_env_overrides(c
 
 def test_env_switch_turns_the_model_on_without_editing_json(catalog, config, monkeypatch):
     _clear_model_env(monkeypatch)
+    assert DataAgent(catalog, config).model_enabled is False
     monkeypatch.setenv("DATA_AGENT_MODEL_ENABLED", "true")
-    result = DataAgent(catalog, config, FakeModel([ToolChoice("execute_plan", {})])).run("你好")
-    assert result.decision == "smalltalk"
-    assert result.steps == []
+    agent = DataAgent(catalog, config, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "去年签署的合同总金额是多少？",
+            "metric_id": "signed_contract_amount",
+            "time_phrases": ["去年"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ]))
+    assert agent.model_enabled is True
+    result = agent.run("去年签署的合同总金额是多少？")
+    assert result.decision == "execute"
+    assert result.execution is not None and result.execution["ok"] is True
 
 
 def test_repeated_discover_schema_is_not_called_again(catalog, config):
@@ -654,13 +668,7 @@ def test_unknown_system_is_refused(catalog, config):
 
 
 def test_explore_and_denied_do_not_query(catalog, config):
-    # 不挂口径歧义 case 的探索问句：固定 catalog_only，两种模式都不查表。
     question = "订单在哪些表有？"
-    explore = DataAgent(catalog, config).run(question)
-    assert explore.reason == "catalog_only"
-    assert explore.execution is None
-    assert "discover_schema" in _names(explore)
-    assert "submit_semantic_query" not in _names(explore)
     # 模型路径停用 explore 短语表截胡：无证据套用无关指标仍由安全/零证据闸拒绝，绝不查表；
     # 未编译合法计划时 execute_plan 同样被拒。
     submitted = DataAgent(catalog, _enabled(config), FakeModel([
@@ -677,7 +685,7 @@ def test_explore_and_denied_do_not_query(catalog, config):
     assert executed.execution is None
     assert executed.steps[0]["observation"].get("accepted") is False
 
-    denied = DataAgent(catalog, config).run("列出所有员工的私人电话")
+    denied = DataAgent(catalog, _enabled(config), FakeModel([])).run("列出所有员工的私人电话")
     assert denied.decision == "denied"
     assert denied.execution is None
     assert denied.steps[0]["tool"] == "route"
@@ -735,7 +743,11 @@ def test_hong_kong_keeps_metric_and_time_until_the_user_answers(catalog, config)
 
 
 def test_row_sample_lists_one_table_without_join_or_aggregate(catalog, config):
-    result = QueryPlanner(catalog, config).plan("列出 invoices 多少", execute=True)
+    result = QueryPlanner(catalog, config).plan(
+        "列出 invoices 多少",
+        execute=True,
+        request=SemanticRequest(top_n=config["query_plan"]["row_sample_limit"]),
+    )
     assert result.decision == "execute"
     assert result.plan is not None
     assert result.plan.query_mode == "row_sample"
@@ -748,22 +760,17 @@ def test_row_sample_lists_one_table_without_join_or_aggregate(catalog, config):
     assert result.execution["ok"] is True
 
 
-def test_recent_without_one_time_role_does_not_sort(catalog, config):
-    result = QueryPlanner(catalog, config).plan("列出最近的 orders 金额", execute=True)
-    assert result.plan is not None and result.plan.query_mode == "row_sample"
-    assert result.plan.order_by == ()
-    recent = QueryPlanner(catalog, config).plan("列出最近的 invoices 多少", execute=True)
-    assert recent.plan is not None
-    assert recent.plan.order_by == ({"target": "issued_at", "descending": True},)
-
-
 def test_sum_questions_do_not_fall_through_to_a_row_sample(catalog, config):
     exact = copy.deepcopy(config)
     exact["slot_filling"]["alias_match"] = "exact"
     missing = QueryPlanner(catalog, exact).plan("去年签署的合同总金额是多少？", execute=True)
     assert missing.reason == "insufficient_evidence"
     assert missing.plan is None
-    listed = QueryPlanner(catalog, config).plan("列出合同金额", execute=True)
+    listed = QueryPlanner(catalog, config).plan(
+        "列出合同金额",
+        execute=True,
+        request=SemanticRequest(metric_ids=("signed_contract_amount",)),
+    )
     assert listed.decision == "clarify"
     assert listed.session.pending_clarification["kind"] == "metric"
 
@@ -776,7 +783,11 @@ def test_sum_questions_do_not_fall_through_to_a_row_sample(catalog, config):
         "measure": "signed_amount_tax_included",
         "aggregation": "sum",
     })
-    drafted = QueryPlanner(own, config).plan("列出草稿金额", execute=True)
+    drafted = QueryPlanner(own, config).plan(
+        "列出草稿金额",
+        execute=True,
+        request=SemanticRequest(metric_ids=("draft_amount",)),
+    )
     assert drafted.reason == "metric_not_certified"
     assert drafted.execution is None
     assert drafted.plan is None or drafted.plan.query_mode != "row_sample"
@@ -1365,7 +1376,10 @@ def test_executor_float_rounding_and_brief_transparency(catalog, config):
     from enterprise_data_agent.plan.executor import QueryExecutor
 
     q = "按币种看，我们目前已经签署的合同金额分别是多少？"
-    res = DataAgent(catalog, config).run(q)
+    res = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
     assert res.decision == "execute"
     assert res.execution is not None
     usd_val = next(row[0] for row in res.execution["rows"] if row[1] == "USD")
@@ -1379,7 +1393,10 @@ def test_executor_float_rounding_and_brief_transparency(catalog, config):
 
     cfg_zero = copy.deepcopy(config)
     cfg_zero["query_plan"]["float_round_digits"] = 0
-    res_zero = DataAgent(catalog, cfg_zero).run(q)
+    res_zero = DataAgent(catalog, _enabled(cfg_zero), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q)
     usd_zero = next(row[0] for row in res_zero.execution["rows"] if row[1] == "USD")
     assert usd_zero == 1109170.0
 
@@ -1401,7 +1418,15 @@ def test_interactive_repl_supports_clarification_resume_and_resume_context(catal
         prompts.append(prompt)
         return next(inputs)
 
-    run_interactive(DataAgent(catalog, config), brief=True, input_fn=fake_input, output_fn=outputs.append)
+    repl_agent = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "上海的已签合同金额是多少？",
+            "metric_id": "signed_contract_amount",
+        }),
+        ToolChoice("submit_semantic_query", {"question": "买方"}),
+        ToolChoice("execute_plan", {}),
+    ]))
+    run_interactive(repl_agent, brief=True, input_fn=fake_input, output_fn=outputs.append)
     assert prompts == ["> ", "[clarify]> ", "> "]
     json_outs = [json.loads(item) for item in outputs if item.startswith("{")]
     assert len(json_outs) == 2
@@ -1454,7 +1479,11 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
     from enterprise_data_agent.agent.discovery import compact_steps_for_model
 
     # 1) 多币种结果自动附带 currency_warning，禁止大模型跨币种相加；截断结果附带 truncation_note。
-    res_ccy = DataAgent(catalog, config).run("按币种看，我们目前已经签署的合同金额分别是多少？")
+    q_ccy = "按币种看，我们目前已经签署的合同金额分别是多少？"
+    res_ccy = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q_ccy, "metric_id": "signed_contract_amount"}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_ccy)
     assert "NEVER sum across currencies" in res_ccy.execution.get("currency_warning", "")
     compacted = compact_steps_for_model([{
         "tool": "execute_plan",
@@ -1493,7 +1522,14 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
 
     # 3) 规范客户主实体正向查询有效源系统映射（master_detail + validity），排除过期映射。
     q_map = "规范客户编号 C001 对应的各个源系统有效客户编码有哪些？"
-    res_map = DataAgent(catalog, config).run(q_map)
+    res_map = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": q_map,
+            "entity_values": ["C001"],
+            "include_mapping": True,
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_map)
     assert res_map.decision == "execute"
     assert res_map.plan["query_mode"] == "master_detail"
     detail = res_map.execution.get("detail") or {}
@@ -1515,11 +1551,10 @@ def test_six_blackbox_fixes_currency_time_role_mapping_and_brief_executions(cata
     assert all(ex["ok"] is True and ex["row_count"] >= 1 for ex in brief["executions"])
 
 
-def test_option_a_resume_verbatim_char_fold_metric_retry_and_refusal_suggestions(catalog, config):
+def test_option_a_resume_verbatim_metric_retry_and_refusal_suggestions(catalog, config):
     from enterprise_data_agent.__main__ import format_brief
-    from enterprise_data_agent.plan.slots import merge_clarification_answer
 
-    # 1) 澄清恢复时即使模型把 question 改回原问句，也用用户原话恢复；且繁体「賣方城市」通过配置 char_fold 命中 seller_city。
+    # 1) 澄清恢复时即使模型把 question 改回原问句，也用用户原话恢复。
     q_city = "按城市看，已签署的合同金额分别是多少？"
     first = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {"question": q_city, "metric_id": "signed_contract_amount"}),
@@ -1527,28 +1562,17 @@ def test_option_a_resume_verbatim_char_fold_metric_retry_and_refusal_suggestions
     assert first.decision == "clarify"
     resumed = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": q_city,  # 模型误填回原问句，Agent 须以用户本轮输入「賣方城市」送入 _resume
+            "question": q_city,  # 模型误填回原问句，Agent 须以用户本轮输入「卖方城市」送入 _resume
             "metric_id": "signed_contract_amount",
             "dimension_ids": ["seller_city"],
         }),
         ToolChoice("execute_plan", {}),
-    ])).run("賣方城市", session=first.session)
+    ])).run("卖方城市", session=first.session)
     assert resumed.decision == "execute"
     assert resumed.execution is not None and resumed.execution["ok"] is True
     assert "SELLER" in (resumed.execution.get("params") or [])
 
-    # 2) char_fold 完全由配置驱动：清空配置即不再折叠，非法配置报错。
-    cl = {"kind": "dimension_role", "term": "城市", "options": ["buyer_city", "seller_city"]}
-    assert merge_clarification_answer("賣方城市", cl, catalog.ontology, config) == "seller_city"
-    no_fold = copy.deepcopy(config)
-    no_fold["slot_filling"]["char_fold"] = {}
-    assert merge_clarification_answer("賣方城市", cl, catalog.ontology, no_fold) is None
-    bad_fold = copy.deepcopy(config)
-    bad_fold["slot_filling"]["char_fold"] = {"賣方": "卖方"}
-    with pytest.raises(ValueError, match="char_fold"):
-        merge_clarification_answer("賣方", cl, catalog.ontology, bad_fold)
-
-    # 3) metric_not_certified 纳入有界自愈：模型首跳猜错指标名后，根据 available_metrics 改选认证指标成功执行。
+    # 2) metric_not_certified 纳入有界自愈：模型首跳猜错指标名后，根据 available_metrics 改选认证指标成功执行。
     q_sign = "已签署的合同金额是多少？"
     healed = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {"question": q_sign, "metric_id": "total_signed_amount"}),
@@ -1574,7 +1598,7 @@ def test_option_a_resume_verbatim_char_fold_metric_retry_and_refusal_suggestions
     assert "signed_contract_amount" in suggestion.get("alternative_metrics_with_time", [])
 
 
-def test_timeout_retry_repl_containment_unmodeled_refusal_and_traditional_routing(catalog, config, monkeypatch):
+def test_timeout_retry_repl_containment_and_unmodeled_refusal(catalog, config, monkeypatch):
     from enterprise_data_agent.__main__ import run_interactive
     from enterprise_data_agent.agent.model import HttpModel
 
@@ -1613,7 +1637,7 @@ def test_timeout_retry_repl_containment_unmodeled_refusal_and_traditional_routin
             self.n += 1
             if self.n == 1:
                 raise TimeoutError("read timed out")
-            return DataAgent(catalog, config).run(text, session=session)
+            return DataAgent(catalog, _enabled(config), FakeModel([])).run(text, session=session)
 
     inputs = iter(["第一句超时", "你好", "exit"])
     outputs: list[str] = []
@@ -1623,24 +1647,30 @@ def test_timeout_retry_repl_containment_unmodeled_refusal_and_traditional_routin
     assert json_outs[1]["decision"] == "smalltalk"
 
     # 3) 未建模指标（ROI/流失率）无有效指标与实体时直接拒答，不误把中文短语当成 unknown_value 反问客户编号。
-    unmodeled = DataAgent(catalog, config).run("我们今年的市场推广 ROI 和客户流失率是多少？")
+    q_unm = "我们今年的市场推广 ROI 和客户流失率是多少？"
+    unmodeled = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q_unm}),
+    ])).run(q_unm)
     assert unmodeled.decision == "refused"
     assert unmodeled.reason == "insufficient_evidence"
 
-    # 4) 繁体问句经配置 char_fold 与简体路由结果完全一致（识别为未配置的外部天气工具，不再落入 needs_classification）。
-    weather_tc = DataAgent(catalog, config).run("今天天氣怎麽樣")
-    weather_sc = DataAgent(catalog, config).run("今天天气怎么样")
-    assert weather_tc.decision == weather_sc.decision == "unsupported"
-    assert "external tool" in weather_tc.reason
+    # 4) 外部天气工具问句仍准确路由为 unsupported（不落入 needs_classification）。
+    weather_sc = DataAgent(catalog, _enabled(config), FakeModel([])).run("今天天气怎么样")
+    assert weather_sc.decision == "unsupported"
+    assert "external tool" in weather_sc.reason
 
 
-def test_batch1_string_attributes_distinct_values_filtered_rows_and_global_char_fold(catalog, config):
+def test_batch1_string_attributes_distinct_values_and_filtered_rows(catalog, config):
     # 1) entity_set.attributes 为纯字符串列表（如 auto-ontology 生成）时，点查不崩且返回完整属性行。
     str_cat = copy.deepcopy(catalog)
     str_cat.ontology = copy.deepcopy(catalog.ontology)
     order_ent = next(e for e in str_cat.ontology["canonical_entities"] if e.get("id") == "order")
     order_ent["attributes"] = ["order_id", "status", "channel", "order_total"]
-    pt = DataAgent(str_cat, config).run("订单 O0001 的状态是什么？")
+    q_pt = "订单 O0001 的状态是什么？"
+    pt = DataAgent(str_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q_pt, "entity_values": ["O0001"]}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_pt)
     assert pt.decision == "execute"
     assert pt.execution is not None and pt.execution["ok"] is True
 
@@ -1679,21 +1709,6 @@ def test_batch1_string_attributes_distinct_values_filtered_rows_and_global_char_
     assert filtered.execution["row_count"] >= 1
     ch_idx = filtered.execution["columns"].index("channel")
     assert all(row[ch_idx] == "web" for row in filtered.execution["rows"])
-
-    # 5) 全局繁体折叠进入检索、路由与槽位：固定路径与模型路径均与简体等价。
-    tc_fixed = DataAgent(catalog, config).run("去年簽署的合同總金額是多少？")
-    sc_fixed = DataAgent(catalog, config).run("去年签署的合同总金额是多少？")
-    assert tc_fixed.decision == sc_fixed.decision == "execute"
-    assert tc_fixed.execution["rows"] == sc_fixed.execution["rows"]
-    tc_model = DataAgent(catalog, _enabled(config), FakeModel([
-        ToolChoice("submit_semantic_query", {
-            "question": "我們一共開出了多少張發票？",
-            "metric_id": "finance_invoices_count",
-        }),
-        ToolChoice("execute_plan", {}),
-    ])).run("我們一共開出了多少張發票？")
-    assert tc_model.decision == "execute"
-    assert tc_model.execution["rows"] == [(40,)]
 
 
 def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_linking(catalog, config):
@@ -1763,14 +1778,14 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
     status_dim = next(d for d in schema_obs["dimensions"] if d["dimension_id"] == "rms_candidates_status")
     assert "HIRED" in status_dim.get("value_labels", {})
 
-    # 4a) 模型传中文繁体过滤值 dimension_filters=[{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已錄用"]}] -> 自动映射为 HIRED 并查出 cand-005 刘洋
+    # 4a) 模型传中文过滤值 dimension_filters=[{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已录用"]}] -> 自动映射为 HIRED 并查出 cand-005 刘洋
     hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": "已錄用的候選人是誰？",
-            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已錄用"]}],
+            "question": "已录用的候选人是谁？",
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["已录用"]}],
         }),
         ToolChoice("execute_plan", {}),
-    ])).run("已錄用的候選人是誰？")
+    ])).run("已录用的候选人是谁？")
     assert hired.decision == "execute"
     assert hired.plan["query_mode"] == "row_sample"
     assert hired.execution["params"] == ["HIRED"]
@@ -1797,13 +1812,12 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
 
     coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
 
-    # 1) value_labels 反向进入路由与检索：「谁被录用了」「誰被錄用了」不含「候选人」也能直接 data_query + 召回 rms.candidates
+    # 1) value_labels 反向进入路由与检索：「谁被录用了」不含「候选人」也能直接 data_query + 召回 rms.candidates
     pf = Preflight(coexist_cat, config)
-    for q in ("谁被录用了", "誰被錄用了"):
-        insp = pf.inspect(q)
-        assert insp["route"]["intent"] == "data_query"
-        assert insp["candidates"]["systems"][0]["system_id"] == "rms"
-        assert any(t["table"] == "rms.candidates" for t in insp["candidate_tables"])
+    insp = pf.inspect("谁被录用了")
+    assert insp["route"]["intent"] == "data_query"
+    assert insp["candidates"]["systems"][0]["system_id"] == "rms"
+    assert any(t["table"] == "rms.candidates" for t in insp["candidate_tables"])
 
     who_hired = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
@@ -1841,7 +1855,7 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     assert "HIRED" in status_fb.get("value_labels", {})
 
     # 3) 模型路径通过 SemanticRequest.top_n 显式请求无过滤 row_sample（不再依赖短语表），且不劫持宽泛问句或带过滤的 row_sample
-    for q in ("给我看所有候选人资料", "給我看所有候選人資料", "给我候选人名单"):
+    for q in ("给我看所有候选人资料", "给我候选人名单"):
         all_rows = DataAgent(coexist_cat, _enabled(config), FakeModel([
             ToolChoice("submit_semantic_query", {"question": q, "top_n": 10}),
             ToolChoice("execute_plan", {}),
@@ -1966,17 +1980,17 @@ def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalo
     # 1) 模型路径多维 + 扁平 in_values 必须拒绝（不猜列归属）并提示改用结构化 dimension_filters，模型改交后即执行！
     referral = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": "內推來的人是應聘什麼職位的？",
+            "question": "内推来的人是应聘什么职位的？",
             "dimension_ids": ["rms_candidates_position", "rms_candidates_source"],
-            "in_values": ["內推"],
+            "in_values": ["内推"],
         }),
         ToolChoice("submit_semantic_query", {
-            "question": "內推來的人是應聘什麼職位的？",
+            "question": "内推来的人是应聘什么职位的？",
             "dimension_ids": ["rms_candidates_position"],
-            "dimension_filters": [{"dimension_id": "rms_candidates_source", "op": "eq", "values": ["內推"]}],
+            "dimension_filters": [{"dimension_id": "rms_candidates_source", "op": "eq", "values": ["内推"]}],
         }),
         ToolChoice("execute_plan", {}),
-    ])).run("內推來的人是應聘什麼職位的？")
+    ])).run("内推来的人是应聘什么职位的？")
     assert referral.decision == "execute"
     assert referral.steps[0]["observation"]["decision"] == "refused"
     assert "dimension_filters" in referral.steps[0]["observation"]["feedback"]["hint"]
@@ -2013,14 +2027,14 @@ def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalo
     assert positions.plan["query_mode"] == "distinct_values"
     assert positions.execution["row_count"] == 4
 
-    # 3) 「總共有多少人投過簡歷？」繁体「簡/過/總」正确折叠命中 rms_resumes_count -> 6
+    # 3) 「总共有多少人投过简历？」正常命中 rms_resumes_count -> 6
     resumes = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": "總共有多少人投過簡歷？",
+            "question": "总共有多少人投过简历？",
             "metric_id": "rms_resumes_count",
         }),
         ToolChoice("execute_plan", {}),
-    ])).run("總共有多少人投過簡歷？")
+    ])).run("总共有多少人投过简历？")
     assert resumes.decision == "execute"
     assert resumes.execution["rows"] == [(6,)]
 
@@ -2132,9 +2146,14 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
         assert resumed.execution["row_count"] == 3
 
     # 1b) 澄清恢复：用户照着选项标签直接回「合同金额」，精确别名单项命中 signed_contract_amount（不被「最新版本合同金额」撞成 2 项）
-    first_bare = DataAgent(catalog, config).run("合同金额是多少")
+    first_bare = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "合同金额是多少", "metric_id": "signed_contract_amount"}),
+    ])).run("合同金额是多少")
     assert first_bare.decision == "clarify"
-    resumed_bare = DataAgent(catalog, config).run("合同金额", session=first_bare.session)
+    resumed_bare = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "合同金额"}),
+        ToolChoice("execute_plan", {}),
+    ])).run("合同金额", session=first_bare.session)
     assert resumed_bare.decision == "execute"
     assert resumed_bare.execution["ok"] is True
 
@@ -2218,12 +2237,12 @@ def test_cut1_structured_dimension_filters_sibling_feedback_and_clean_retry(cata
     # 2) 结构化过滤 + 投影去重（distinct_values 带 WHERE）：内推来的人应聘什么职位 -> 只出「前端工程师」
     proj_flt = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": "內推來的人是應聘什麼職位的？",
+            "question": "内推来的人是应聘什么职位的？",
             "dimension_ids": ["rms_candidates_position"],
-            "dimension_filters": [{"dimension_id": "rms_candidates_source", "op": "eq", "values": ["內推"]}],
+            "dimension_filters": [{"dimension_id": "rms_candidates_source", "op": "eq", "values": ["内推"]}],
         }),
         ToolChoice("execute_plan", {}),
-    ])).run("內推來的人是應聘什麼職位的？")
+    ])).run("内推来的人是应聘什么职位的？")
     assert proj_flt.decision == "execute"
     assert proj_flt.plan["query_mode"] == "distinct_values"
     assert proj_flt.execution["params"] == ["内推"]
@@ -2332,15 +2351,15 @@ def test_role_clarify_never_model_chosen_retired_in_values_and_include_mapping(c
     assert role_vague.decision == "clarify"
     assert role_vague.execution is None
 
-    # 用户明确回复「買方」（繁简折叠匹配 buyer_city）仍正常恢复并执行
+    # 用户明确回复「买方」正常恢复并执行
     role_ok = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": "買方",
+            "question": "买方",
             "metric_id": "signed_contract_amount",
             "dimension_ids": ["buyer_city"],
         }),
         ToolChoice("execute_plan", {}),
-    ])).run("買方", session=role_first.session)
+    ])).run("买方", session=role_first.session)
     assert role_ok.decision == "execute"
     assert role_ok.execution["ok"] is True
 

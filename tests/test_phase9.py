@@ -2,7 +2,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import pytest
-from enterprise_data_agent.agent import DataAgent
+from enterprise_data_agent.agent import DataAgent, FakeModel, ToolChoice
 from enterprise_data_agent.catalog import Catalog
 from enterprise_data_agent.plan import ObjectGraph, PlanGenerator
 from enterprise_data_agent.plan import QueryPlanner
@@ -62,7 +62,9 @@ def test_semantic_request_rejects_joins_and_sql():
 
 
 def test_q001_request_has_certified_names_not_joins(planner):
-    result = planner.plan("去年签署的合同总金额是多少？")
+    q = "去年签署的合同总金额是多少？"
+    req = SemanticRequest(question=q, metric_ids=("signed_contract_amount",), time_phrases=("去年",), source="model")
+    result = planner.plan(q, request=req)
     assert result.request is not None
     assert result.request.metric_id == "signed_contract_amount"
     payload = result.request.to_json()
@@ -116,18 +118,21 @@ def test_graph_injects_current_filter_on_version(catalog, config):
 
 def test_max_join_hops_is_config_driven(catalog, config):
     question = "按买方城市统计已签合同金额"
-    default = QueryPlanner(catalog, config).plan(question)
+    req = SemanticRequest(question=question, metric_ids=("signed_contract_amount",), dimension_ids=("buyer_city",), source="model")
+    default = QueryPlanner(catalog, config).plan(question, request=req)
     assert default.executable is True
     cfg = json.loads(json.dumps(config))
     cfg["planner"]["max_join_hops"] = 0
-    blocked = QueryPlanner(catalog, cfg).plan(question)
+    blocked = QueryPlanner(catalog, cfg).plan(question, request=req)
     assert blocked.decision == "refused"
     assert blocked.reason == "dimension_not_reachable"
     assert blocked.execution is None
 
 
 def test_q018_count_distinct_executes_via_certified_rep_edge(planner):
-    result = planner.plan(_q018(), execute=True)
+    q = _q018()
+    req = SemanticRequest(question=q, metric_ids=("order_count_by_rep",), dimension_ids=("sales_rep",), source="model")
+    result = planner.plan(q, execute=True, request=req)
     assert result.decision == "execute"
     assert result.executable is True
     assert result.request.metric_id == "order_count_by_rep"
@@ -165,17 +170,28 @@ def test_count_distinct_on_order_items_join_is_fanout(validator):
 def test_count_distinct_allowlist_is_config_driven(catalog, config):
     cfg = json.loads(json.dumps(config))
     cfg["query_plan"]["aggregate_allowlist"] = ["SUM", "COUNT", "AVG"]
-    result = QueryPlanner(catalog, cfg).plan(_q018(), execute=True)
+    q = _q018()
+    req = SemanticRequest(question=q, metric_ids=("order_count_by_rep",), dimension_ids=("sales_rep",), source="model")
+    result = QueryPlanner(catalog, cfg).plan(q, execute=True, request=req)
     assert result.decision == "refused"
     assert "unsupported_aggregate" in result.reason
     assert result.execution is None
 
 
 def test_filter_combo_in_comparison_time_and_metric_filter(planner):
-    result = planner.plan(
-        "今年每月比较上海和香港的买方签约合同额前 5，金额大于 100000",
-        execute=True,
+    q = "今年每月比较上海和香港的买方签约合同额前 5，金额大于 100000"
+    req = SemanticRequest(
+        question=q,
+        metric_ids=("signed_contract_amount",),
+        dimension_ids=("buyer_city",),
+        dimension_filters=({"dimension_id": "buyer_city", "op": "in", "values": ["上海", "香港"]},),
+        comparisons=({"op": "gt", "value": 100000},),
+        time_phrases=("今年",),
+        time_bucket_grain="month",
+        top_n=5,
+        source="model",
     )
+    result = planner.plan(q, execute=True, request=req)
     assert result.executable is True
     assert any(f["value"] == "SIGNED" for f in result.plan.filters)
     assert any(f["op"] == "in" and set(f["value"]) == {"上海", "香港"} for f in result.plan.filters)
@@ -196,12 +212,13 @@ def test_in_values_without_dimension_are_refused(planner):
         slots={"metric_ids": ["signed_contract_amount"], "in_values": ["华南", "香港"]},
     )
     assert result.decision == "refused"
-    assert result.reason == "unresolved_ambiguity"
+    assert result.reason == "dimension_filter_required"
     assert result.execution is None
 
 
 def test_same_grain_ratio_divides_two_certified_metrics(planner):
-    result = planner.plan("订单付款率是多少", execute=True)
+    q = "订单付款率是多少"
+    result = planner.plan(q, execute=True, request=SemanticRequest(question=q, metric_ids=("order_payment_rate",), source="model"))
     assert result.executable is True
     assert result.plan.query_mode == "composite"
     assert result.plan.composition["op"] == "divide"
@@ -218,10 +235,11 @@ def test_same_grain_ratio_divides_two_certified_metrics(planner):
 
 
 def test_ratio_different_grain_is_refused(planner):
+    q = "按买方城市看订单付款率是多少"
     result = planner.plan(
-        "已签合同金额是多少",
+        q,
         execute=True,
-        slots={"metric_ids": ["order_payment_rate"], "dimension_ids": ["buyer_city"]},
+        request=SemanticRequest(question=q, metric_ids=("order_payment_rate",), dimension_ids=("buyer_city",), source="model"),
     )
     assert result.decision == "refused"
     assert result.reason == "dimension_not_reachable"
@@ -264,9 +282,12 @@ def test_ratio_child_fanout_join_is_rejected(validator):
 def test_ratio_mismatched_grouping_is_grain_mismatch(validator, catalog, config):
     left = QueryPlanner(catalog, config).plan(
         "已付款订单金额是多少",
-        slots={"metric_ids": ["paid_order_amount"]},
+        request=SemanticRequest(question="已付款订单金额是多少", metric_ids=("paid_order_amount",), source="model"),
     ).plan
-    right = QueryPlanner(catalog, config).plan("按买方城市统计已签合同金额").plan
+    right = QueryPlanner(catalog, config).plan(
+        "按买方城市统计已签合同金额",
+        request=SemanticRequest(question="按买方城市统计已签合同金额", metric_ids=("signed_contract_amount",), dimension_ids=("buyer_city",), source="model"),
+    ).plan
     plan = QueryPlan.from_json({
         "version": 1, "source_id": "sales", "query_mode": "composite",
         "fact": left.fact, "joins": [], "metrics": [], "dimensions": [], "filters": [],
@@ -286,7 +307,9 @@ def test_ratio_mismatched_grouping_is_grain_mismatch(validator, catalog, config)
 
 
 def test_multi_hop_refund_to_rep_uses_from_model_id(planner):
-    result = planner.plan("每个销售代表的已批准退款是多少", execute=True)
+    q = "每个销售代表的已批准退款是多少"
+    req = SemanticRequest(question=q, metric_ids=("approved_refund_amount",), dimension_ids=("sales_rep",), source="model")
+    result = planner.plan(q, execute=True, request=req)
     assert result.executable is True
     rels = [item["relationship_id"] for item in result.plan.joins]
     assert "refund_to_order" in rels
@@ -300,7 +323,14 @@ def test_multi_hop_refund_to_rep_uses_from_model_id(planner):
 
 
 def test_agent_q018_still_goes_through_submit(catalog, config):
-    result = DataAgent(catalog, config).run(_q018())
+    cfg = json.loads(json.dumps(config))
+    cfg["model"]["enabled"] = True
+    q = _q018()
+    model = FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "order_count_by_rep", "dimension_ids": ["sales_rep"]}),
+        ToolChoice("execute_plan", {}),
+    ])
+    result = DataAgent(catalog, cfg, model=model).run(q)
     assert result.decision == "execute"
     names = [step["tool"] for step in result.steps]
     assert "submit_semantic_query" in names
@@ -315,5 +345,8 @@ def test_plan_generator_is_what_planner_uses_for_joins(catalog, config):
     )
     assert reason is None
     assert hops[0]["relationship_id"] == "order_to_rep"
-    result = QueryPlanner(catalog, config).plan(_q018())
+    result = QueryPlanner(catalog, config).plan(
+        _q018(),
+        request=SemanticRequest(metric_ids=("order_count_by_rep",), dimension_ids=("sales_rep",)),
+    )
     assert result.plan.joins[0]["relationship_id"] == hops[0]["relationship_id"]

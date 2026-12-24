@@ -106,7 +106,10 @@ def test_pack_alone_answers_q018(config, monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", guarded)
     catalog = Catalog.load(CATALOG, umodel_pack=PACK)
-    result = QueryPlanner(catalog, config).plan("每个销售代表的订单数是多少？", execute=True)
+    from enterprise_data_agent.plan import SemanticRequest
+    q = "每个销售代表的订单数是多少？"
+    req = SemanticRequest(question=q, metric_ids=("order_count_by_rep",), dimension_ids=("sales_rep",), source="model")
+    result = QueryPlanner(catalog, config).plan(q, execute=True, request=req)
     assert result.decision == "execute"
     assert result.plan.joins[0]["relationship_id"] == "order_to_rep"
     assert result.execution["ok"] is True
@@ -215,7 +218,10 @@ def test_replacing_known_edge_with_candidate_refuses_q018(catalog, config):
         "status": "candidate",
     })
     swapped = Catalog(catalog.systems, catalog.tables, ontology, catalog.root)
-    result = QueryPlanner(swapped, config).plan("每个销售代表的订单数是多少？", execute=True)
+    from enterprise_data_agent.plan import SemanticRequest
+    q = "每个销售代表的订单数是多少？"
+    req = SemanticRequest(question=q, metric_ids=("order_count_by_rep",), dimension_ids=("sales_rep",), source="model")
+    result = QueryPlanner(swapped, config).plan(q, execute=True, request=req)
     assert result.decision == "refused"
     assert "fanout_risk" in result.reason
     assert result.execution is None

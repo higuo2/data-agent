@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", type=Path, default=ROOT / "models")
     parser.add_argument("--cases", type=Path, default=ROOT / "testdata" / "golden_eval.json")
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "default.json")
-    parser.add_argument("--mode", choices=("retrieval", "fixed", "live"), default="retrieval")
+    parser.add_argument("--mode", choices=("retrieval", "live"), default="retrieval")
     parser.add_argument("--embedding", action="store_true", help="Enable optional Hybrid Search embeddings (reads .env; off by default)")
     parser.add_argument("--sleep-seconds", type=float, default=0.8, help="Pacing delay between live LLM calls")
     parser.add_argument("--out", type=Path, default=None)

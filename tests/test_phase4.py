@@ -11,7 +11,7 @@ from enterprise_data_agent.plan import (
     ISSUE_UNKNOWN_FIELD,
     ISSUE_QUERY_BUDGET_EXCEEDED,
 )
-from enterprise_data_agent.plan import SessionState, extract_slots
+from enterprise_data_agent.plan import SemanticRequest, SessionState
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "testdata" / "fixture"
@@ -81,7 +81,15 @@ def _signed_plan(**over) -> QueryPlan:
 
 
 def test_q009_month_bucket_on_signed_at_and_currency(planner):
-    result = planner.plan(_questions()["Q009"]["question"], execute=True)
+    result = planner.plan(
+        _questions()["Q009"]["question"],
+        execute=True,
+        request=SemanticRequest(
+            metric_ids=("signed_contract_amount",),
+            time_phrases=("今年",),
+            time_bucket_grain="month",
+        ),
+    )
     assert result.executable is True
     assert result.plan.time_bucket["grain"] == "month"
     assert result.plan.time_bucket["field_id"] == "contracts.contract_header.signed_at"
@@ -95,7 +103,15 @@ def test_q009_month_bucket_on_signed_at_and_currency(planner):
 
 
 def test_q031_unknown_city_asks_instead_of_filtering(planner):
-    result = planner.plan(_questions()["Q031"]["question"], execute=True)
+    result = planner.plan(
+        _questions()["Q031"]["question"],
+        execute=True,
+        request=SemanticRequest(
+            metric_ids=("signed_contract_amount",),
+            dimension_ids=("buyer_city",),
+            dimension_filters=({"dimension_id": "buyer_city", "op": "eq", "values": ["华南"]},),
+        ),
+    )
     assert result.decision == "clarify"
     assert result.executable is False
     assert result.execution is None
@@ -105,14 +121,25 @@ def test_q031_unknown_city_asks_instead_of_filtering(planner):
 
 
 def test_in_values_without_role_still_clarify(planner):
-    result = planner.plan("比较华南和香港的签约合同额", execute=True)
+    result = planner.plan(
+        "比较华南和香港的签约合同额",
+        execute=True,
+        request=SemanticRequest(metric_ids=("signed_contract_amount",)),
+    )
     assert result.decision == "clarify"
     assert result.executable is False
     assert result.execution is None
 
 
 def test_q033_lookup_lists_rows_without_a_sum(planner):
-    result = planner.plan(_questions()["Q033"]["question"], execute=True)
+    result = planner.plan(
+        _questions()["Q033"]["question"],
+        execute=True,
+        request=SemanticRequest(
+            comparisons=({"op": "gt", "value": 100000},),
+            top_n=10,
+        ),
+    )
     assert result.executable is True
     assert result.plan.query_mode == "row_sample"
     assert result.plan.metrics == ()
@@ -127,7 +154,11 @@ def test_q033_lookup_lists_rows_without_a_sum(planner):
 
 
 def test_q040_still_clarifies_before_top_n(planner):
-    result = planner.plan(_questions()["Q040"]["question"], execute=True)
+    result = planner.plan(
+        _questions()["Q040"]["question"],
+        execute=True,
+        request=SemanticRequest(metric_ids=("signed_contract_amount",), top_n=10),
+    )
     assert result.decision == "clarify"
     assert result.executable is False
     assert result.execution is None
@@ -136,7 +167,15 @@ def test_q040_still_clarifies_before_top_n(planner):
 
 
 def test_top_n_after_certified_metric(planner):
-    result = planner.plan("按买方城市统计已签合同金额前 3", execute=True)
+    result = planner.plan(
+        "按买方城市统计已签合同金额前 3",
+        execute=True,
+        request=SemanticRequest(
+            metric_ids=("signed_contract_amount",),
+            dimension_ids=("buyer_city",),
+            top_n=3,
+        ),
+    )
     assert result.executable is True
     assert result.plan.limit == 3
     assert result.plan.order_by == ({"target": "metric_0", "descending": True},)
@@ -144,74 +183,6 @@ def test_top_n_after_certified_metric(planner):
     assert 'ORDER BY "metric_0" DESC' in sql
     assert sql.endswith("LIMIT 3")
     assert result.execution["row_count"] <= 3
-
-
-def test_conflicting_time_bucket_phrases_are_unmatched(planner):
-    result = planner.plan("已签合同金额按月按年趋势", execute=True)
-    assert result.decision == "refused"
-    assert "unmatched_constraint:time_bucket" in result.reason
-    assert result.execution is None
-
-
-def test_time_bucket_phrases_are_config_driven(catalog, config):
-    question = "今年每月签约金额趋势？"
-    default = QueryPlanner(catalog, config).plan(question, execute=True)
-    assert default.plan.time_bucket["grain"] == "month"
-    cfg = json.loads(json.dumps(config))
-    cfg["planner"]["time_bucket_phrases"] = [{"phrase": "每月", "grain": "year"}]
-    changed = QueryPlanner(catalog, cfg).plan(question, execute=True)
-    assert changed.executable is True
-    assert changed.plan.time_bucket["grain"] == "year"
-    assert "strftime('%Y'" in changed.execution["sql"]
-    assert "strftime('%Y-%m'" not in changed.execution["sql"]
-
-
-def test_comparison_patterns_are_config_driven(catalog, config):
-    question = _questions()["Q033"]["question"]
-    default = QueryPlanner(catalog, config).plan(question, execute=True)
-    assert default.executable is True
-    assert any(f["op"] == "gt" for f in default.plan.filters)
-    cfg = json.loads(json.dumps(config))
-    cfg["planner"]["comparison_patterns"] = [{"phrase": "超过", "op": "gt"}]
-    changed = QueryPlanner(catalog, cfg).plan(question, execute=True)
-    assert changed.executable is True
-    assert not any(f["op"] == "gt" for f in changed.plan.filters)
-
-
-def test_metric_ngram_overlap_is_config_driven(catalog, config):
-    question = _questions()["Q033"]["question"]
-    default = QueryPlanner(catalog, config).plan(question, execute=True)
-    assert default.plan.query_mode == "row_sample"
-    assert "signed_contract_amount" in default.slots.metric_ids
-    cfg = json.loads(json.dumps(config))
-    cfg["slot_filling"]["min_metric_ngram_overlap"] = 1.0
-    blocked = QueryPlanner(catalog, cfg).plan(question, execute=True)
-    assert blocked.slots is not None
-    assert "signed_contract_amount" not in blocked.slots.metric_ids
-
-
-def test_top_n_patterns_are_config_driven(catalog, config):
-    question = "已签合同金额前 3"
-    default = QueryPlanner(catalog, config).plan(question, execute=True)
-    assert default.plan.limit == 3
-    cfg = json.loads(json.dumps(config))
-    cfg["planner"]["top_n_patterns"] = [{"regex": "top\\s*(\\d+)"}]
-    changed = QueryPlanner(catalog, cfg).plan(question, execute=True)
-    assert changed.executable is True
-    assert changed.plan.limit == config["planner"]["default_limit"]
-    assert changed.plan.order_by == ()
-
-
-def test_in_connectors_are_config_driven(catalog, config):
-    question = "比较上海和香港的买方签约合同额"
-    default = QueryPlanner(catalog, config).plan(question, execute=True)
-    assert any(f["op"] == "in" for f in default.plan.filters)
-    cfg = json.loads(json.dumps(config))
-    cfg["slot_filling"]["value_connectors"] = ["vs"]
-    changed = QueryPlanner(catalog, cfg).plan(question, execute=True)
-    assert changed.executable is True
-    city_filters = [f for f in changed.plan.filters if f["field_id"].endswith(".city")]
-    assert city_filters == [] or (len(city_filters) == 1 and city_filters[0]["value"] == "香港")
 
 
 def test_injected_comparison_cannot_name_a_field(planner):
@@ -260,13 +231,3 @@ def test_validator_rejects_order_by_off_metric(validator):
     issues = validator.validate(plan)
     assert issues.valid is False
     assert ISSUE_UNKNOWN_FIELD in issues.reasons
-
-
-def test_extract_slots_reads_operators(catalog, config):
-    slots = extract_slots("比较华南和香港的买方签约合同额前 5，金额大于 100000", catalog.ontology, config)
-    assert slots.metric_ids == ("signed_contract_amount",)
-    assert slots.dimension_ids == ("buyer_city",)
-    assert slots.in_values == ("华南", "香港")
-    assert slots.comparisons == ({"op": "gt", "value": 100000},)
-    assert slots.top_n == 5
-    assert slots.unmatched_constraints == ()

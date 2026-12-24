@@ -4,7 +4,6 @@ import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from ..catalog import merge_lexical_legacy
 from ..retrieve.ambiguity import term_in_question
 from ..retrieve.retrieval import _char_ngrams
 from .semantic import SemanticRequest
@@ -135,77 +134,16 @@ def apply_session_slots(slots: SemanticRequest, session: SessionState) -> Semant
     )
 
 
-def extract_slots(question: str, ontology: dict[str, Any], config: dict[str, Any]) -> SemanticRequest:
-    config = merge_lexical_legacy(config)
+def extract_unmatched_constraints(question: str, config: dict[str, Any]) -> tuple[str, ...]:
+    """抽取问句中触发配置的未建模/不支持约束信号（如审批状态、窗口函数/同比等红线信号）。"""
     cfg = _slot_config(config)
-    folded_q = fold_text(question or "", config)
-    q = folded_q.casefold()
-    usable = [item for item in ontology.get("metrics", []) if not _is_candidate(item)]
-    metrics = _ranked_ids(q, usable, cfg)
-    if not metrics and cfg["alias_match"] != "exact":
-        metrics = _ngram_ranked_ids(q, usable, cfg)
-    # 只有候选指标对上时仍记下，计划阶段拒绝执行，避免没口径就汇总。
-    if not metrics:
-        exact, _fuzzy = _partition_hits(q, [item for item in ontology.get("metrics", []) if _is_candidate(item)], cfg)
-        metrics = tuple(exact[:1]) if len(exact) == 1 else ()
-    dimensions = _all_ids(q, ontology.get("dimensions", []), cfg)
-    time_phrases = matched_time_phrases(q, config)
-    currency_codes = tuple(dict.fromkeys(
-        str(item.get("code") or "")
-        for item in config.get("planner", {}).get("currency_mentions", [])
-        if str(item.get("phrase") or "").casefold() in q and item.get("code")
-    ))
-    grain, grain_conflict = _time_bucket_grain(q, config)
-    comparisons = _comparisons(question or "", config)
-    top_n, top_conflict = _top_n(question or "", config)
-    in_values = _in_values(question or "", ontology, config, metrics, dimensions)
-    extracted = list(time_phrases)
-    extracted.extend(currency_codes)
-    extracted.extend(metrics)
-    extracted.extend(dimensions)
-    if grain:
-        extracted.append(f"time_bucket:{grain}")
-    if comparisons:
-        extracted.append("comparison")
-    if in_values:
-        extracted.append("in_values")
-    if top_n:
-        extracted.append(f"top_n:{top_n}")
-    unmatched = []
-    if grain_conflict:
-        unmatched.append("time_bucket")
-    if top_conflict:
-        unmatched.append("top_n")
+    q = (question or "").casefold()
+    unmatched: list[str] = []
     for signal in cfg["unsupported_constraint_signals"]:
         phrases = [str(p) for p in signal.get("phrases") or [] if p]
         if any(phrase.casefold() in q for phrase in phrases):
             unmatched.append(str(signal.get("id") or "unsupported_constraint"))
-            extracted.append(str(signal.get("id") or "unsupported_constraint"))
-    return SemanticRequest(
-        question=question or "",
-        metric_ids=metrics,
-        dimension_ids=dimensions,
-        time_phrases=time_phrases,
-        currency_codes=currency_codes,
-        extracted_constraints=tuple(dict.fromkeys(extracted)),
-        unmatched_constraints=tuple(dict.fromkeys(unmatched)),
-        source="lexical",
-        time_bucket_grain=grain,
-        comparisons=comparisons,
-        in_values=in_values,
-        top_n=top_n,
-    )
-
-
-def fold_text(text: str, config: dict[str, Any] | None) -> str:
-    """按 config.slot_filling.char_fold 做可配置字符折疊（如繁簡統一），零硬編碼。"""
-    raw = text or ""
-    if not raw or not config:
-        return raw
-    mapping = _slot_config(config).get("char_fold") or {}
-    if not mapping:
-        return raw
-    return raw.translate(str.maketrans(mapping))
+    return tuple(dict.fromkeys(unmatched))
 
 
 def merge_clarification_answer(
@@ -217,7 +155,7 @@ def merge_clarification_answer(
     options = [str(item) for item in clarification.get("options") or []]
     if not options:
         return None
-    text = fold_text((answer or "").strip(), config).casefold()
+    text = (answer or "").strip().casefold()
     if not text:
         return None
     exact = [item for item in options if item.casefold() == text]
@@ -232,7 +170,7 @@ def merge_clarification_answer(
         labels = [option]
         record = dims.get(option) or metrics.get(option) or {}
         labels.extend(str(a) for a in record.get("aliases", []) if a)
-        folded_labels = [fold_text(label, config).casefold() for label in labels if label]
+        folded_labels = [label.casefold() for label in labels if label]
         if any(text == label or any(part == label for part in parts) for label in folded_labels):
             exact_alias_hits.append(option)
         if any(_label_hit(text, label) or any(_label_hit(part, label) for part in parts) for label in folded_labels):
@@ -251,8 +189,8 @@ def _label_hit(text: str, label: str) -> bool:
 
 
 def is_abandon(answer: str, config: dict[str, Any]) -> bool:
-    phrases = {fold_text(str(p), config).casefold() for p in _slot_config(config)["abandon_phrases"] if p}
-    return fold_text((answer or "").strip(), config).casefold() in phrases
+    phrases = {str(p).casefold() for p in _slot_config(config)["abandon_phrases"] if p}
+    return (answer or "").strip().casefold() in phrases
 
 
 def clarification_kind_key(clarification: dict[str, Any]) -> str:
@@ -260,7 +198,6 @@ def clarification_kind_key(clarification: dict[str, Any]) -> str:
 
 
 def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
-    config = merge_lexical_legacy(config)
     raw = dict(config.get("slot_filling") or {})
     mode = str(raw.get("alias_match") or "subsequence").casefold()
     if mode not in _ALIAS_MODES:
@@ -293,12 +230,6 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     overlap = 1.0 if overlap is None else float(overlap)
     if overlap <= 0 or overlap > 1:
         raise ValueError("slot_filling.min_metric_ngram_overlap must be in (0, 1]")
-    raw_fold = raw.get("char_fold") or {}
-    if not isinstance(raw_fold, dict) or any(
-        not isinstance(k, str) or not isinstance(v, str) or len(k) != 1 or len(v) != 1
-        for k, v in raw_fold.items()
-    ):
-        raise ValueError("slot_filling.char_fold must be a mapping of single characters")
     return {
         "alias_match": mode,
         "min_alias_length": min_len,
@@ -310,7 +241,6 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
         "value_reject_markers": [str(item) for item in reject_markers if str(item).strip()],
         "metric_ngram_sizes": ngram_sizes,
         "min_metric_ngram_overlap": overlap,
-        "char_fold": dict(raw_fold),
     }
 
 
@@ -340,47 +270,6 @@ def matched_time_phrases(text: str, config: dict[str, Any]) -> tuple[str, ...]:
         if not any(other != item and item.casefold() in other.casefold() for other in unique)
     ]
     return tuple(kept)
-
-
-def _ranked_ids(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, ...]:
-    exact, fuzzy = _partition_hits(question, records, cfg)
-    chosen = exact or fuzzy
-    return tuple(chosen[:1]) if len(chosen) == 1 else ()
-
-
-def _ngram_ranked_ids(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, ...]:
-    sizes = cfg["metric_ngram_sizes"]
-    if not sizes:
-        return ()
-    qgrams = _char_ngrams(question, sizes)
-    if not qgrams:
-        return ()
-    threshold = cfg["min_metric_ngram_overlap"]
-    best_ids: list[str] = []
-    best_score = 0.0
-    for record in records:
-        ident = str(record.get("id") or "")
-        if not ident:
-            continue
-        scores = []
-        for alias in record.get("aliases", []) or []:
-            grams = _char_ngrams(str(alias), sizes)
-            if grams:
-                scores.append(len(grams & qgrams) / len(grams))
-        score = max(scores) if scores else 0.0
-        if score < threshold:
-            continue
-        if score > best_score:
-            best_ids = [ident]
-            best_score = score
-        elif score == best_score and ident not in best_ids:
-            best_ids.append(ident)
-    return tuple(best_ids[:1]) if len(best_ids) == 1 else ()
-
-
-def _all_ids(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, ...]:
-    exact, fuzzy = _partition_hits(question, records, cfg)
-    return tuple(exact or fuzzy)
 
 
 def _partition_hits(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -418,144 +307,7 @@ def normalize_bucket_grain(grain: str, pcfg: dict[str, Any]) -> str:
         "annually": "year",
         "annual": "year",
     }
-    if raw in aliases:
-        return aliases[raw]
-    for item in pcfg.get("time_bucket_phrases") or []:
-        phrase = str(item.get("phrase") or "").strip().casefold()
-        mapped = str(item.get("grain") or "").strip().casefold()
-        if phrase and mapped and phrase == raw:
-            return mapped
-    return raw
-
-
-def _time_bucket_grain(question: str, config: dict[str, Any]) -> tuple[str | None, bool]:
-    grains = []
-    for item in config.get("planner", {}).get("time_bucket_phrases", []):
-        phrase = str(item.get("phrase") or "")
-        grain = str(item.get("grain") or "").casefold()
-        if phrase and grain and phrase.casefold() in question:
-            grains.append(grain)
-    unique = list(dict.fromkeys(grains))
-    if len(unique) == 1:
-        return unique[0], False
-    if len(unique) > 1:
-        return None, True
-    return None, False
-
-
-def _comparisons(question: str, config: dict[str, Any]) -> tuple[dict[str, Any], ...]:
-    patterns = sorted(
-        list(config.get("planner", {}).get("comparison_patterns") or []),
-        key=lambda item: len(str(item.get("phrase") or "")),
-        reverse=True,
-    )
-    used: list[tuple[int, int]] = []
-    found: list[dict[str, Any]] = []
-    for item in patterns:
-        phrase = str(item.get("phrase") or "")
-        op = str(item.get("op") or "").casefold()
-        if not phrase or not op:
-            continue
-        for match in re.finditer(re.escape(phrase) + r"\s*(\d+(?:\.\d+)?)", question):
-            span = match.span()
-            if any(span[0] < end and span[1] > start for start, end in used):
-                continue
-            used.append(span)
-            raw = match.group(1)
-            value: int | float = int(raw) if re.fullmatch(r"\d+", raw) else float(raw)
-            found.append({"op": op, "value": value})
-    return tuple(found)
-
-
-def _top_n(question: str, config: dict[str, Any]) -> tuple[int | None, bool]:
-    regex_ns: list[int] = []
-    phrase_ns: list[int] = []
-    for item in config.get("planner", {}).get("top_n_patterns") or []:
-        regex = item.get("regex")
-        if regex:
-            match = re.search(str(regex), question)
-            if match:
-                regex_ns.append(int(match.group(1)))
-            continue
-        phrase = str(item.get("phrase") or "")
-        if phrase and phrase.casefold() in question.casefold() and item.get("n") is not None:
-            phrase_ns.append(int(item["n"]))
-    ns = regex_ns or phrase_ns
-    unique = list(dict.fromkeys(ns))
-    if len(unique) == 1:
-        return unique[0], False
-    if len(unique) > 1:
-        return None, True
-    return None, False
-
-
-def _in_values(
-    question: str,
-    ontology: dict[str, Any],
-    config: dict[str, Any],
-    metric_ids: tuple[str, ...],
-    dimension_ids: tuple[str, ...],
-) -> tuple[str, ...]:
-    cfg = _slot_config(config)
-    time_ids = {
-        str(dim.get("id") or "")
-        for dim in ontology.get("dimensions", [])
-        if dim.get("time_role")
-    }
-    role_dims = [ident for ident in dimension_ids if ident not in time_ids]
-    if len(role_dims) != 1:
-        return ()
-    values = []
-    for case in ontology.get("ambiguity_cases", []):
-        value = str(case.get("value") or "").strip()
-        if value and value.casefold() in question.casefold():
-            values.append(value)
-    leftover = question
-    removals: list[str] = [str(t) for t in cfg["strip_tokens"] if t]
-    records = {str(item.get("id") or ""): item for item in ontology.get("metrics", [])}
-    records.update({str(item.get("id") or ""): item for item in ontology.get("dimensions", [])})
-    for ident in (*metric_ids, *dimension_ids):
-        removals.extend(str(a) for a in (records.get(ident) or {}).get("aliases", []) if a)
-    for rel in ontology.get("relationships", []):
-        removals.extend(str(a) for a in rel.get("aliases", []) or [] if a)
-    for entity in ontology.get("canonical_entities", []):
-        name = str(entity.get("display_name") or "").strip()
-        if name:
-            removals.append(name)
-    for item in config.get("planner", {}).get("time_phrases", []):
-        removals.append(str(item.get("phrase") or ""))
-    for item in config.get("planner", {}).get("currency_mentions", []):
-        removals.append(str(item.get("phrase") or ""))
-    for item in config.get("planner", {}).get("time_bucket_phrases", []):
-        removals.append(str(item.get("phrase") or ""))
-    for item in config.get("planner", {}).get("comparison_patterns", []):
-        removals.append(str(item.get("phrase") or ""))
-    removals = [item for item in removals if item]
-    removals.sort(key=len, reverse=True)
-    for token in removals:
-        leftover = re.sub(re.escape(token), " ", leftover, flags=re.I)
-    if not any(connector in question for connector in cfg["value_connectors"]):
-        return tuple(values)
-    leftover = re.sub(r"[？?。！!；;]", " ", leftover)
-    leftover = re.sub(r"\d+(?:\.\d+)?", " ", leftover)
-    split_pat = "|".join(re.escape(c) for c in cfg["value_connectors"] + [" ", ",", "，"])
-    parts = [part.strip() for part in re.split(split_pat, leftover) if part.strip()]
-    markers = [str(item) for item in cfg["value_reject_markers"] if item]
-    for part in parts:
-        if len(part) < 2 or len(part) > 10 or part in values:
-            continue
-        if any(ch in part for ch in "()（）[]【】"):
-            continue
-        folded = part.casefold()
-        if any(marker.casefold() in folded for marker in markers):
-            continue
-        if any(
-            alias.casefold().startswith(part.casefold()) or part.casefold() in alias.casefold()
-            for alias in removals if alias
-        ):
-            continue
-        values.append(part)
-    return tuple(values)
+    return aliases.get(raw, raw)
 
 
 def _has_cjk(text: str) -> bool:
@@ -589,7 +341,7 @@ def _term_evidence_score(
 ) -> float:
     """评估模型提交的认证指标/维度与问句之间的词法/子串/ngram 重叠证据分。"""
     cfg = _slot_config(config)
-    text = fold_text(question or "", config).casefold()
+    text = (question or "").casefold()
     hit = _best_alias_hit(text, aliases, cfg)
     if hit == "exact":
         return 1.0
@@ -604,7 +356,7 @@ def _term_evidence_score(
     for term in (*aliases, *extra_terms):
         if not term:
             continue
-        folded_term = fold_text(term, config).casefold()
+        folded_term = str(term).casefold()
         t_eff = _strip_generic_terms(folded_term, generics) if strip_generic and generics else folded_term
         if not t_eff.strip():
             continue
@@ -627,14 +379,14 @@ def dimension_evidence_score(
     config: dict[str, Any],
 ) -> float:
     """剥离已选指标别名后再评估维度与问句的语义/词法证据，拦截零证据幻觉分组维。"""
-    text = fold_text(question or "", config).casefold()
+    text = (question or "").casefold()
     dim_id = str(dim.get("id") or "")
     for case in ontology.get("ambiguity_cases", []):
         val = str(case.get("value") or "").strip().casefold()
         roles = {str(r.get("dimension") or "") for r in case.get("roles", [])}
         if val and val in text and dim_id in roles:
             return 1.0
-    aliases = [fold_text(str(alias), config) for alias in dim.get("aliases") or [] if alias]
+    aliases = [str(alias) for alias in dim.get("aliases") or [] if alias]
     vmap = dim.get("value_labels")
     if isinstance(vmap, dict):
         for code, labels in vmap.items():
@@ -642,7 +394,7 @@ def dimension_evidence_score(
             if raw_code:
                 aliases.append(raw_code)
             if isinstance(labels, list):
-                aliases.extend(fold_text(str(lbl).strip(), config) for lbl in labels if str(lbl or "").strip())
+                aliases.extend(str(lbl).strip() for lbl in labels if str(lbl or "").strip())
     cfg = _slot_config(config)
     if _best_alias_hit(text, aliases, cfg) == "exact":
         return 1.0
@@ -676,7 +428,7 @@ def _dim_label_map(dim: dict[str, Any], config: dict[str, Any]) -> dict[str, str
         if not raw_code or not isinstance(labels, list):
             continue
         for lbl in labels:
-            key = fold_text(str(lbl or "").strip(), config).casefold()
+            key = str(lbl or "").strip().casefold()
             if key:
                 out[key] = raw_code
     return out
@@ -687,7 +439,7 @@ def normalize_dimension_values(
     dimensions_by_id: dict[str, dict[str, Any]],
     config: dict[str, Any],
 ) -> SemanticRequest:
-    """利用维度声明的 value_labels 将中文/口语过滤值归一为数据库真实枚举代码（支持 dimension_filters 与旧 in_values）。"""
+    """利用维度声明的 value_labels 将中文/口语过滤值归一为数据库真实枚举代码。"""
     from dataclasses import replace
 
     updated = proposal
@@ -699,7 +451,7 @@ def normalize_dimension_values(
             lmap = _dim_label_map(dim, config) if dim else {}
             vals = list(flt.get("values") or [])
             mapped = list(dict.fromkeys(
-                lmap.get(fold_text(str(v).strip(), config).casefold(), str(v))
+                lmap.get(str(v).strip().casefold(), str(v))
                 for v in vals
             )) if lmap else vals
             if mapped != vals:
@@ -714,7 +466,7 @@ def normalize_dimension_values(
             label_to_code.update(_dim_label_map(dim, config))
         if label_to_code:
             mapped = tuple(dict.fromkeys(
-                label_to_code.get(fold_text(str(v).strip(), config).casefold(), str(v))
+                label_to_code.get(str(v).strip().casefold(), str(v))
                 for v in updated.in_values
             ))
             if mapped != updated.in_values:
@@ -738,7 +490,6 @@ def find_sibling_dimensions_for_values(
     if not table_ref:
         return []
     raw = tuple(str(v) for v in missing_values if str(v).strip())
-    folded = tuple(fold_text(v, config) for v in raw)
     suggestions: list[str] = []
     for cand_id, cand in dimensions_by_id.items():
         if cand_id == dim_id or _is_candidate(cand):
@@ -749,11 +500,6 @@ def find_sibling_dimensions_for_values(
         hit = value_lookup(cfield, raw, limit)
         if hit is not None and not hit[0]:
             suggestions.append(cand_id)
-            continue
-        if folded != raw:
-            hit2 = value_lookup(cfield, folded, limit)
-            if hit2 is not None and not hit2[0]:
-                suggestions.append(cand_id)
     return suggestions
 
 
@@ -765,12 +511,8 @@ def build_dimension_filter_clause(
     limit: int = 10,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """将结构化 dimension_filters 条目编译为标准 QueryPlan filter dict（支持繁简回退）。"""
-    raw_vals = list(df.get("values") or [])
-    if value_lookup is not None and config is not None:
-        _, vals = bind_in_values_dimension([dim], tuple(raw_vals), value_lookup, limit, config)
-    else:
-        vals = raw_vals
+    """将结构化 dimension_filters 条目编译为标准 QueryPlan filter dict。"""
+    vals = [str(v) for v in (df.get("values") or []) if str(v).strip()]
     op = str(df.get("op") or ("eq" if len(vals) == 1 else "in")).casefold()
     return {"field_id": str(dim.get("field") or ""), "op": op, "value": vals[0] if op in {"eq", "ne"} and len(vals) == 1 else vals}
 
@@ -791,12 +533,6 @@ def check_unknown_value_filters(
         if found is None:
             continue
         missing, sample = found
-        if missing:
-            folded = tuple(fold_text(v, config) for v in check_values)
-            if folded != check_values:
-                f2 = value_lookup(str(dim.get("field") or ""), folded, limit)
-                if f2 is not None and not f2[0]:
-                    missing = []
         if not missing:
             continue
         alias = next((str(item) for item in dim.get("aliases") or [] if item), str(dim.get("id") or ""))
@@ -820,19 +556,10 @@ def bind_in_values_dimension(
     limit: int,
     config: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """在无指标多维查询中把 in_values 绑定到唯一含该取值的维度，支持繁简回退；绝不静默丢弃过滤。"""
+    """在无指标多维查询中把取值绑定到唯一含该取值的维度。"""
     raw = [str(v) for v in values if str(v).strip()]
-    folded = [fold_text(v, config) for v in raw]
     if len(dims) == 1:
-        dim = dims[0]
-        field = str(dim.get("field") or "")
-        if folded != raw and value_lookup is not None:
-            hit_raw = value_lookup(field, tuple(raw), limit)
-            if hit_raw is not None and hit_raw[0]:
-                hit_fold = value_lookup(field, tuple(folded), limit)
-                if hit_fold is not None and not hit_fold[0]:
-                    return dim, folded
-        return dim, raw
+        return dims[0], raw
     matched: list[tuple[dict[str, Any], list[str]]] = []
     for dim in dims:
         field = str(dim.get("field") or "")
@@ -841,9 +568,4 @@ def bind_in_values_dimension(
         hit_raw = value_lookup(field, tuple(raw), limit)
         if hit_raw is not None and not hit_raw[0]:
             matched.append((dim, raw))
-            continue
-        if folded != raw:
-            hit_fold = value_lookup(field, tuple(folded), limit)
-            if hit_fold is not None and not hit_fold[0]:
-                matched.append((dim, folded))
     return matched[0] if len(matched) == 1 else (None, raw)

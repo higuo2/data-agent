@@ -83,47 +83,35 @@ def test_unknown_kind_is_rejected(tmp_path):
 
 
 def test_q001_hongkong_and_sk_match_json_baseline(json_catalog, pack_catalog, config):
+    from enterprise_data_agent.plan import SemanticRequest
     json_planner = QueryPlanner(json_catalog, config)
     pack_planner = QueryPlanner(pack_catalog, config)
-    q001 = json_planner.plan("去年签署的合同总金额是多少？", execute=True)
-    q001_pack = pack_planner.plan("去年签署的合同总金额是多少？", execute=True)
+    q1 = "去年签署的合同总金额是多少？"
+    req1 = SemanticRequest(question=q1, metric_ids=("signed_contract_amount",), time_phrases=("去年",), source="model")
+    q001 = json_planner.plan(q1, execute=True, request=req1)
+    q001_pack = pack_planner.plan(q1, execute=True, request=req1)
     assert q001.decision == q001_pack.decision == "execute"
     assert q001.executable is True and q001_pack.executable is True
     assert q001.plan.metrics[0]["metric_id"] == q001_pack.plan.metrics[0]["metric_id"] == "signed_contract_amount"
     assert q001.execution["row_count"] == q001_pack.execution["row_count"]
     assert q001.execution["rows"] == q001_pack.execution["rows"]
 
-    hk = json_planner.plan("香港地区的已签合同金额是多少", execute=True)
-    hk_pack = pack_planner.plan("香港地区的已签合同金额是多少", execute=True)
+    q_hk = "香港地区的已签合同金额是多少"
+    req_hk = SemanticRequest(question=q_hk, metric_ids=("signed_contract_amount",), source="model")
+    hk = json_planner.plan(q_hk, execute=True, request=req_hk)
+    hk_pack = pack_planner.plan(q_hk, execute=True, request=req_hk)
     assert hk.decision == hk_pack.decision == "clarify"
     assert hk.executable is False and hk_pack.executable is False
     assert hk.execution is None and hk_pack.execution is None
 
-    sk = json_planner.plan("SK-0001 的含税合同金额是多少", execute=True)
-    sk_pack = pack_planner.plan("SK-0001 的含税合同金额是多少", execute=True)
+    q_sk = "SK-0001 的含税合同金额是多少"
+    req_sk = SemanticRequest(question=q_sk, metric_ids=("signed_contract_amount",), entity_values=("SK-0001",), source="model")
+    sk = json_planner.plan(q_sk, execute=True, request=req_sk)
+    sk_pack = pack_planner.plan(q_sk, execute=True, request=req_sk)
     assert sk.decision == sk_pack.decision == "execute"
     assert any(f["value"] == "SK-0001" for f in sk_pack.plan.filters)
     assert any(f["value"] == "SIGNED" for f in sk_pack.plan.filters)
     assert sk.execution["rows"] == sk_pack.execution["rows"]
-
-
-def test_yaml_alias_change_affects_slots_without_code_edit(json_catalog, config, tmp_path):
-    dest = tmp_path / "umodel"
-    shutil.copytree(PACK, dest)
-    metric = dest / "contracts" / "metric" / "signed_contract_amount.yaml"
-    text = metric.read_text(encoding="utf-8")
-    old = "  aliases:\n    - 合同金额\n    - 签约金额\n    - 合同额\n    - signed contract value\n"
-    new = "  aliases:\n    - 认证签约口径\n"
-    assert old in text
-    metric.write_text(text.replace(old, new), encoding="utf-8")
-    overlay = Catalog.load(CATALOG, umodel_pack=dest)
-    from enterprise_data_agent.plan import extract_slots
-    original = extract_slots("合同金额是多少", json_catalog.ontology, config)
-    changed = extract_slots("合同金额是多少", overlay.ontology, config)
-    assert "signed_contract_amount" in original.metric_ids
-    assert "signed_contract_amount" not in changed.metric_ids
-    recovered = extract_slots("认证签约口径是多少", overlay.ontology, config)
-    assert "signed_contract_amount" in recovered.metric_ids
 
 
 def test_load_pack_requires_directory(tmp_path):
