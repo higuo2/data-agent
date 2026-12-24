@@ -149,7 +149,7 @@ src/enterprise_data_agent/
 ## 五、未完成项与已知限制
 
 - **引擎与多库共存**：SQLite + 真实 MySQL 8.0.29（`bird_financial` + `bird_student_club` + `rms` + 原 4 夹具共 7 系统）已完成全链路联调与 72 题 Golden Eval v2（离线纯词法 66/72、Hybrid 71/72、真模型 Live v2 约 62/72 且红线 0/19 突破；`bird_financial` 与 `bird_student_club` 均已补齐 BIRD 官方数据字典描述与 `entity_set`）；BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
-- **Golden Eval v2 客观暴露的待改进点**：`MT03`（口径澄清恢复轮）、`MT04`（追问状态值误选 `A` 而非 `C`）、`FX06`（模型多传月分桶）、`FX07`（模型漏设 `include_mapping=true`）、`ADV01`（模型首跳误用行级 `comparisons` 而非 `having`）、`ADV06`（1998 vs 1997 未拆单期调 `compare_results`）；均已如实记录，后续按共性机制演进（不打单题补丁）。
+- **Golden Eval v2 暴露共性问题的修复与待复测状态**：`MT03`（澄清确定性恢复）、`MT04`（`list_dimension_values` 带回 `value_labels`/`description`）、`ADV01`（行级 `comparisons` 0 行精准提示 `having` 且禁加年分桶）、`ADV06`（跨期拆两期 + `compare_results`）、`FX06`（整期汇总不填 `time_bucket_grain`）、`FX07`（`supports_mapping_lookup` 引导 `include_mapping=true`）**均已于 commit `0caddaf` 完成代码修复并通过离线/真库自动化回归（340 passed）**；因上游模型 API 余额耗尽（`HTTP 402`），尚未跑在线 live 单桶复测。
 - **离线建模进阶项**（参考 NVIDIA `auto-ontology`）：尚未实现 `--existing-pack` 增量 Schema Diff 重扫（已并入 Phase 18 模式漂移）与历史 BI SQL 挖矿。
 - **计划算子缺口**：纯 SQL 窗口函数（如累计滚动和）仍返回 `unmatched_constraint:window`；跨期同比/环比/差值/比值/占比已于第四刀通过「多步认证取数 + 确定性 `compare_results` 工具」闭环（单跳未拆期仍拒）；同表多指标、`HAVING` 与 `MIN`/`MAX` 已于组合 B 闭环。
 - **检索机制**：已支持可插拔 Hybrid Search（词法 + 内存/本地磁盘缓存 `/embeddings` 余弦相似度混合召回，通过 `DATA_AGENT_EMBEDDING_ENABLED=true` 与 `OPENAI_EMBEDDING_MODEL` 开启，默认关闭保 CI 离线运行）。
@@ -165,8 +165,15 @@ src/enterprise_data_agent/
 
 ### 当前优先级：聚焦 Agent 核心质量（Phase 17 HTTP 服务按用户决定暂缓）
 
-- **已完成**：第一刀（业务主体残差 + 未建模表影子拦截，红线突破清零）、第二刀（`time_role` 契约 + ISO 日期区间 + `sort_order`）、第三刀（Hybrid Search `BAAI/bge-m3` 实盘对照评测与相对分融合/批处理/原子覆盖修复）、第四刀（多步对比与受控派生分析工具 `compare_results`）、**组合 A（多轮对话分析记忆 + 原生 Function Calling JSON Schema 工具契约）**、**彻底单轨化（退役 `lexical_legacy.json` 与 `char_fold`）**、**组合 B（B1 同表多指标/`HAVING`/`MIN-MAX` + B2 溯源卡片/数值防幻觉落地校验 + B3 0 行有界自检/高集中度洞察）**。
-- **待定下一方向**：VQR 动态认证示例库（复用 `bge-m3`），或按需重启 Phase 17 HTTP 服务 / Phase 18 企业控制。
+- **已完成**：第一至四刀、组合 A（多轮记忆 + 原生 Function Calling）、彻底单轨化（退役 `lexical_legacy.json` 与 `char_fold`）、组合 B（`HAVING`/`MIN-MAX`/同表多指标 + 溯源/数值落地校验 + 0 行自检/集中度洞察）、通用目录/本体采集升级（`TABLE_COMMENT` + BIRD/通用 CSV `--descriptions` + `--mysql` + `--enrich` + 排除外键垃圾指标 + 截断二分重试）、`bird_financial` & `bird_student_club` 官方 BIRD 语义补齐、零证据闸高阈值向量兜底、Golden Eval v2（72 题 × 5 能力桶 + 真值断言）及 `0caddaf` 的 6 项共性机制修复。
+- **紧邻下一步（新设备 / 新会话可直接从此接手）**：
+  1. 在新设备上 `git pull` 后，本地补齐未入库的 `.env`（需确保上游 API 有余额）及本地 MySQL 8.0.29（`bird_ro` 只读账号 + `bird_financial`/`bird_student_club` 库；若仅跑离线 CI 回归，直接 `python -m pytest -q` 即可零依赖全绿）。
+  2. 上游 API 恢复余额后，直接运行单桶 live 复测验证 `0caddaf` 的 6 项修复效果并更新本文件分数：
+     - `python scripts/run_golden_eval.py --mode retrieval --embedding`（重建含 `bird_student_club` 新描述的向量缓存）
+     - `python scripts/run_golden_eval.py --mode live --embedding --bucket multi_turn`（目标 `3/5 → 5/5`）
+     - `python scripts/run_golden_eval.py --mode live --embedding --bucket advanced_analytics`（目标 `7/9 → 9/9`）
+     - `python scripts/run_golden_eval.py --mode live --embedding --bucket answer_accuracy`（复核 `FX06`/`FX07`）
+- **后续候选方向**：VQR 动态认证示例库（复用 `bge-m3`），或按需重启 Phase 17 HTTP 服务 / Phase 18 企业控制。
 
 ### Phase 17 — HTTP 服务（已暂缓，按需重启）
 
