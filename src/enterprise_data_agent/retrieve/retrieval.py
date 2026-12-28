@@ -460,7 +460,8 @@ class SemanticRetriever:
             if sid in identifier_systems:
                 score += self._weight("identifier_target_boost")
             elif sid in linked_systems:
-                score += 0.5 * self._weight("identifier_target_boost")
+                ratio = float(self.settings.get("identifier_related_ratio", 0.5))
+                score += ratio * self._weight("identifier_target_boost")
             if sid in metric_systems:
                 score += alias_w
             score += alias_w * dim_rel_weights.get(sid, 0.0)
@@ -505,7 +506,8 @@ class SemanticRetriever:
             score = overlap
             if table.name.casefold() in q:
                 score += self._weight("exact_table_name_boost"); evidence.append("exact table name")
-            field_hits = [c.name for c in table.columns if c.name.casefold() in q and len(c.name) >= 4]
+            min_col_len = max(1, int(self.settings.get("min_column_token_length", 4)))
+            field_hits = [c.name for c in table.columns if c.name.casefold() in q and len(c.name) >= min_col_len]
             if field_hits:
                 score += min(self._weight("field_match_cap"), self._weight("field_match_boost") * len(field_hits)); evidence.append("field tokens: " + ", ".join(field_hits[:4]))
             if token_overlap:
@@ -516,7 +518,8 @@ class SemanticRetriever:
                 score += self._weight("identifier_target_boost")
                 evidence.append("identifier pattern target")
             elif table.ref in linked_targets:
-                score += 0.5 * self._weight("identifier_target_boost")
+                ratio = float(self.settings.get("identifier_related_ratio", 0.5))
+                score += ratio * self._weight("identifier_target_boost")
                 evidence.append("entity source key target")
             for metric in self.catalog.ontology.get("metrics", []):
                 if table.ref not in self._models_for_metric(metric):

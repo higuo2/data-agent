@@ -29,7 +29,7 @@ class Preflight:
         routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
         self.retriever = SemanticRetriever(catalog, retrieval, embedder=embedder)
-        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []))
+        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), greeting_max_extra_chars=int(routing.get("greeting_max_extra_chars", 16)))
         self.linker = ExactEntityLinker(
             catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg, connector_for=connector_for,
         )

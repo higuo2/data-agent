@@ -4,23 +4,23 @@ import re
 from typing import Any, Callable
 
 
-# 分组词不是别名。剥掉之后「每个客户」才对得上名词「客户」。
-_GROUP_MARKS = ("每个", "各个", "按", "各")
+# 默认分组词（可由 config.clarification.group_marks 覆盖）：剥掉之后「每个客户」才对得上名词「客户」。
+_DEFAULT_GROUP_MARKS = ("每个", "各个", "按", "各")
 
 
-def _without_group_marks(text: str) -> str:
-    for mark in _GROUP_MARKS:
+def _without_group_marks(text: str, group_marks: tuple[str, ...] = _DEFAULT_GROUP_MARKS) -> str:
+    for mark in group_marks:
         text = text.replace(mark, "")
     return text
 
 
-def term_in_question(question: str, term: str) -> bool:
+def term_in_question(question: str, term: str, *, group_marks: tuple[str, ...] = _DEFAULT_GROUP_MARKS) -> bool:
     """中文按子串；英文按整词，避免 signed 命中 signed_amount。"""
     folded = str(term or "").casefold()
     if not folded:
         return False
     if not folded.isascii():
-        haystack = question if folded in question else _without_group_marks(question)
+        haystack = question if folded in question else _without_group_marks(question, group_marks)
         return folded in haystack
     return re.search(r"(?<![A-Za-z0-9_])" + re.escape(folded) + r"(?![A-Za-z0-9_])", question) is not None
 
@@ -36,6 +36,12 @@ class AmbiguityDetector:
         self.dimensions = ontology.get("dimensions", [])
         self.metrics = {str(m.get("id") or ""): m for m in ontology.get("metrics", [])}
         self.questions = questions or {}
+        raw_marks = self.questions.get("group_marks")
+        self.group_marks: tuple[str, ...] = (
+            tuple(str(m) for m in raw_marks if str(m))
+            if isinstance(raw_marks, list)
+            else _DEFAULT_GROUP_MARKS
+        )
         # (field, role_filter) -> 该列在库里的取值。按需懒加载，避免 __init__ 期触发 DB I/O。
         if callable(samples):
             self._sample_loader: Callable[[], dict[tuple[str, str], tuple[str, ...]]] | None = samples
@@ -55,13 +61,13 @@ class AmbiguityDetector:
         for case in self.cases:
             value = case.get("value")
             roles = [str(role) for role in case.get("candidate_roles") or []]
-            if value and term_in_question(q, str(value)):
+            if value and term_in_question(q, str(value), group_marks=self.group_marks):
                 if len(roles) > 1 and not _one_explicit_role(q, roles, self.dimensions):
                     prompt = _clarification_text(case, self.questions, "role_question", value=value)
                     return {"kind": "dimension_role", "value": value, "options": roles, "question": prompt}
             term = case.get("term")
             term_aliases = case.get("terms") or (str(term).split("/") if term else [])
-            matched_term = next((str(alias) for alias in term_aliases if term_in_question(q, str(alias))), None)
+            matched_term = next((str(alias) for alias in term_aliases if term_in_question(q, str(alias), group_marks=self.group_marks)), None)
             if matched_term and len(roles) > 1 and not _one_explicit_role(q, roles, self.dimensions):
                 prompt = _clarification_text(case, self.questions, "role_question", value=matched_term, term=matched_term)
                 return {"kind": "dimension_role", "term": matched_term, "options": roles, "question": prompt}

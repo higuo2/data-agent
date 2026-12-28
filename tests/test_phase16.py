@@ -1907,5 +1907,97 @@ def test_top_n_with_ties_and_deterministic_secondary_sort(tmp_path):
     assert capped.execution["ties_truncated"] is True
 
 
+def test_config_driven_thresholds_generic_export_stem_and_non_currency_column_validation(tmp_path):
+    """验证 5 处去硬编码收口：
+    1) metric 声明非 'currency' 列名（如 ccy）时 QueryPlanValidator 同样强制校验多币种策略；
+    2) umodel._export_stem 不依赖夹具前缀，通用按 entity_type + column 命名；
+    3) greeting_max_extra_chars 与 clarification.group_marks 配置变更即时生效无需改代码。"""
+    from enterprise_data_agent.catalog import Catalog
+    from enterprise_data_agent.catalog.umodel import _export_stem
+    from enterprise_data_agent.plan import QueryPlan, QueryPlanValidator
+    from enterprise_data_agent.retrieve.ambiguity import AmbiguityDetector
+    from enterprise_data_agent.retrieve.routing import IntentRouter
+
+    # 1) 非 'currency' 列名（ccy）声明 currency_field 仍受 _validate_currency 强制守护
+    cat_path = tmp_path / "fx.json"
+    cat_path.write_text(json.dumps({
+        "dataset": "fx",
+        "systems": [{
+            "system_id": "fx",
+            "database_file": str(tmp_path / "unused.sqlite"),
+            "tables": [{
+                "name": "ledger",
+                "grain": "one row per entry",
+                "columns": [
+                    {"name": "entry_id", "type": "TEXT", "primary_key": True},
+                    {"name": "amt", "type": "REAL"},
+                    {"name": "ccy", "type": "TEXT"},
+                ],
+            }],
+        }],
+    }), encoding="utf-8")
+    raw_cat = Catalog.load(cat_path, require_ontology=False)
+    ontology = {
+        "metrics": [{
+            "id": "ledger_amount",
+            "model": "fx.ledger",
+            "measure": "amt",
+            "aggregation": "sum",
+            "grain": "one row per entry",
+            "currency_field": "fx.ledger.ccy",
+            "status": "known",
+        }],
+        "dimensions": [],
+        "relationships": [],
+        "canonical_entities": [],
+        "ambiguity_cases": [],
+        "identifier_patterns": [],
+    }
+    cat = Catalog(raw_cat.systems, raw_cat.tables, ontology, raw_cat.root)
+    config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
+    validator = QueryPlanValidator(cat, config)
+    bad_plan = QueryPlan.from_json({
+        "version": 1, "source_id": "fx", "query_mode": "aggregate",
+        "fact": {"model_id": "fx.ledger", "grain": "one row per entry"},
+        "joins": [],
+        "metrics": [{"metric_id": "ledger_amount", "aggregate": "sum", "field_id": "fx.ledger.amt"}],
+        "dimensions": [], "filters": [], "time": None,
+        "currency_policy": {"mode": "none"},
+        "resolved_slots": {}, "ambiguity_status": "resolved", "limit": 100,
+    })
+    assert validator.validate(bad_plan).valid is False
+    assert "currency_policy_required" in validator.validate(bad_plan).reasons
+
+    good_plan = QueryPlan.from_json({
+        **bad_plan.to_json(),
+        "currency_policy": {"mode": "group_by_currency", "currency_field_id": "fx.ledger.ccy"},
+    })
+    assert validator.validate(good_plan).valid is True
+
+    # 2) _export_stem 零夹具前缀，任意领域通用命名且同列多正则不碰撞
+    s1 = _export_stem({"entity_type": "patient", "column": "mrn_no", "regex": r"MRN-\d+"}, "fallback")
+    s2 = _export_stem({"entity_type": "patient", "column": "mrn_no", "regex": r"PID-\d+"}, "fallback")
+    assert s1.startswith("patient_mrn_no_") and s2.startswith("patient_mrn_no_") and s1 != s2
+
+    # 3) greeting_max_extra_chars 与 clarification.group_marks 配置驱动
+    conf = config["routing"]["confidence"]
+    short_r = IntentRouter(greetings=["你好"], confidence=conf, greeting_max_extra_chars=3)
+    long_r = IntentRouter(greetings=["你好"], confidence=conf, greeting_max_extra_chars=16)
+    assert short_r.classify("你好呀朋友今天开心吗").intent == "needs_classification"
+    assert long_r.classify("你好呀朋友今天开心吗").intent == "smalltalk"
+
+    det_on = AmbiguityDetector(
+        {"ambiguity_cases": [{"term": "客户", "candidate_roles": ["a", "b"]}], "dimensions": [], "metrics": []},
+        {"role_question": "选角色", "group_marks": ["每家"]},
+    )
+    det_off = AmbiguityDetector(
+        {"ambiguity_cases": [{"term": "客户", "candidate_roles": ["a", "b"]}], "dimensions": [], "metrics": []},
+        {"role_question": "选角色", "group_marks": []},
+    )
+    assert det_on.detect("客每家户") is not None
+    assert det_off.detect("客每家户") is None
+
+
+
 
 

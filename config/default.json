@@ -11,6 +11,8 @@
     "field_match_boost": 0.12,
     "field_match_cap": 0.35,
     "identifier_target_boost": 1.0,
+    "identifier_related_ratio": 0.5,
+    "min_column_token_length": 4,
     "metric_alias_boost": 0.6,
     "metric_semantic_boost": 0.12,
     "per_system_tables": 8,
@@ -37,6 +39,7 @@
   },
   "routing": {
     "supported_external_tools": [],
+    "greeting_max_extra_chars": 16,
     "external_tool_signals": {
       "weather": ["天气", "气温", "下雨", "weather"]
     },
@@ -119,7 +122,8 @@
   "clarification": {
     "role_question": "请说明“{value}”指哪个角色。",
     "metric_question": "请说明“{term}”采用哪个指标口径。",
-    "value_question": "请说明具体是哪一个{label}。"
+    "value_question": "请说明具体是哪一个{label}。",
+    "group_marks": ["每个", "各个", "按", "各"]
   },
   "sqlite": {
     "query_only": true,
@@ -177,6 +181,7 @@
     "point_lookup_limit": 1,
     "identity_lookup_limit": 10,
     "max_join_hops": 3,
+    "shadow_table_margin": 0.05,
     "default_timezone": "Asia/Hong_Kong",
     "as_of_date": "today",
     "approved_relationship_statuses": ["known"],
@@ -212,6 +217,8 @@
     "max_tokens": 800,
     "max_tokens_min": 1,
     "max_tokens_max": 4096,
+    "enrich_max_tokens": 2048,
+    "enrich_timeout_seconds": 90,
     "retry_max_attempts": 3,
     "retry_base_seconds": 2.0,
     "tool_calling": "auto",

@@ -2,6 +2,7 @@
 # 对象图计划生成读的是合并后的 ontology relationship 边。
 from __future__ import annotations
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -123,14 +124,14 @@ def _export_stem(item: dict[str, Any], key: str) -> str:
         return str(item["value"])
     if item.get("term"):
         return str(item["term"])
-    entity = str(item.get("entity_type") or "")
-    regex = str(item.get("regex") or "")
-    marker = ""
-    for token in ("SK-", "PTY-", "FIN-", "INV", "C\\d", "O\\d"):
-        if token in regex:
-            marker = token.strip("\\")
-            break
-    return f"{entity}_{marker}" if entity else key
+    entity = str(item.get("entity_type") or "").strip()
+    column = str(item.get("column") or "").strip()
+    regex = str(item.get("regex") or "").strip()
+    base = f"{entity}_{column}" if (entity and column and entity != column) else (entity or column or key)
+    if regex:
+        digest = hashlib.sha1(regex.encode("utf-8")).hexdigest()[:6]
+        return f"{base}_{digest}"
+    return base
 
 
 def _domain_of(item: dict[str, Any]) -> str:

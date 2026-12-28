@@ -724,7 +724,14 @@ class QueryPlanValidator:
         fact = self._table(plan.fact.get("model_id") or "")
         if fact is None:
             return
-        has_currency_column = any(c.name.casefold() == "currency" for c in fact.columns)
+        metrics_by_id = {str(m.get("id") or ""): m for m in self.ontology.get("metrics", [])}
+        declared_currency_fields = {
+            str(metrics_by_id.get(str(m.get("metric_id") or ""), {}).get("currency_field") or "").strip()
+            for m in plan.metrics
+        } - {""}
+        has_currency_column = bool(declared_currency_fields) or any(
+            c.name.casefold() == "currency" for c in fact.columns
+        )
         if not has_currency_column:
             return
         policy = plan.currency_policy

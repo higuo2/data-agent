@@ -237,11 +237,13 @@ def _open_enrich_model(config: dict):
     model_cfg["enabled"] = True
     token_cap = int(model_cfg.get("max_tokens_max") or 4096)
     timeout_cap = int(model_cfg.get("timeout_seconds_max") or 120)
+    enrich_tokens = int(model_cfg.get("enrich_max_tokens") or 2048)
+    enrich_timeout = int(model_cfg.get("enrich_timeout_seconds") or 90)
     client, err = open_model(enrich_cfg)
     if err or client is None:
         return None, err or "model_unavailable"
-    client.settings["max_tokens"] = max(int(client.settings.get("max_tokens") or 800), min(2048, token_cap))
-    client.settings["timeout_seconds"] = max(int(client.settings.get("timeout_seconds") or 30), min(90, timeout_cap))
+    client.settings["max_tokens"] = max(int(client.settings.get("max_tokens") or 800), min(enrich_tokens, token_cap))
+    client.settings["timeout_seconds"] = max(int(client.settings.get("timeout_seconds") or 30), min(enrich_timeout, timeout_cap))
     return client, None
 
 

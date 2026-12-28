@@ -587,10 +587,11 @@ class QueryPlanner:
             if item.get("table")
         }
         chosen_score = cand_scores.get(model_ref, 0.0)
+        margin = float(self.pcfg.get("shadow_table_margin", 0.05))
         for tref, tscore in cand_scores.items():
             if not tref.startswith(f"{sys_id}.") or tref == model_ref or tref in modeled_tables:
                 continue
-            if tscore > chosen_score + 0.05:
+            if tscore > chosen_score + margin:
                 return True
         return False
 

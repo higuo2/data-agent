@@ -58,7 +58,7 @@ def _is_mutation_request(low: str, verbs: list[str]) -> bool:
 _GREETING_BOUNDARY = frozenset(" \t,，.。!！?？、~～")
 
 
-def _starts_with_greeting(low: str, greetings: list[str]) -> bool:
+def _starts_with_greeting(low: str, greetings: list[str], *, max_extra_chars: int = 16) -> bool:
     """识别带标点或寒暄后缀的问候句（如「你好，请问你是谁？」），调用前已排除数据/编号/外部工具/写操作信号。"""
     for g in greetings:
         if not g or not low.startswith(g):
@@ -70,7 +70,7 @@ def _starts_with_greeting(low: str, greetings: list[str]) -> bool:
             if rest[0] in _GREETING_BOUNDARY:
                 return True
         else:
-            if rest[0] in _GREETING_BOUNDARY or len(low) <= 16:
+            if rest[0] in _GREETING_BOUNDARY or len(low) <= max_extra_chars:
                 return True
     return False
 
@@ -88,10 +88,11 @@ def _signal_in_text(low: str, signal: str) -> bool:
 
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
-    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None):
+    def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None, greeting_max_extra_chars: int = 16):
         self.external_tools = set(supported_external_tools or [])
         self.mutation_verbs = [v.casefold() for v in (mutation_verbs or [])]
         self.greetings = [v.casefold() for v in (greetings or [])]
+        self.greeting_max_extra_chars = max(0, int(greeting_max_extra_chars))
         self.external_tool_signals = {
             tool: [str(v).casefold() for v in signals]
             for tool, signals in (external_tool_signals or {}).items()
@@ -132,6 +133,6 @@ class IntentRouter:
             return Route("data_query", self._confidence("data_query"), "business/data signal detected")
         if any(pattern.search(q) for pattern in self.identifier_patterns):
             return Route("data_query", self._confidence("identifier"), "identifier pattern matched")
-        if _starts_with_greeting(low, self.greetings):
+        if _starts_with_greeting(low, self.greetings, max_extra_chars=self.greeting_max_extra_chars):
             return Route("smalltalk", self._confidence("smalltalk"), "greeting or social reply")
         return Route("needs_classification", self._confidence("needs_classification"), "ambiguous request; model router required")
