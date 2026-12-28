@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_results_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - results_count
+  - 比赛结果数
+  - race result count
+  - 结果记录数
+  - result records
+  - 赛果条数
+  model: bird_formula_1.results
+  measure: resultId
+  aggregation: count_distinct
+  grain: one row per driver per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（比赛结果 | race result）

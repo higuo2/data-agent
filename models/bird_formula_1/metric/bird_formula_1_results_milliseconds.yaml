@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_results_milliseconds
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - results_milliseconds
+  - milliseconds
+  - 完赛时间(毫秒)
+  - finish time (ms)
+  - 用时毫秒
+  - race time
+  model: bird_formula_1.results
+  measure: milliseconds
+  aggregation: sum
+  grain: one row per driver per race
+  status: known
+  source: ontology_profile
+  description: 实际完赛时间(毫秒) | actual finishing time in milliseconds

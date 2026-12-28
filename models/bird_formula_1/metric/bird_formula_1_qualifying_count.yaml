@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_qualifying_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - qualifying_count
+  - 排位赛成绩条数
+  - 排位赛次数
+  - qualifying result count
+  - qualifying entries
+  - 排位赛记录数
+  model: bird_formula_1.qualifying
+  measure: qualifyId
+  aggregation: count_distinct
+  grain: one row per driver per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（每场比赛每位车手的排位赛成绩 | Qualifying result per driver per race）

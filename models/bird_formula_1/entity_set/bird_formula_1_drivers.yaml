@@ -1,0 +1,24 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_drivers
+  domain: bird_formula_1
+  display_name: 车手
+  reviewed_by: hoii
+spec:
+  description: 车手主数据表 | Driver master reference table
+  canonical_key: bird_formula_1.drivers.driverId
+  status: known
+  source: ontology_profile
+  attributes:
+  - driverRef
+  - number
+  - code
+  - forename
+  - surname
+  - dob
+  - nationality
+  - url
+  display_name: 车手

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_laptimes_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - laptimes_count
+  - 单圈计时记录数
+  - 圈速记录数
+  - laps counted
+  - lap time count
+  - 单圈数
+  model: bird_formula_1.laptimes
+  measure: raceId
+  aggregation: count
+  grain: one row per driver per lap per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（车手每圈的单圈计时记录 | Lap time record per driver per lap）

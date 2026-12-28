@@ -1777,4 +1777,135 @@ def test_nvidia_style_semantic_compiler_pii_snapshot_entity_name_and_incremental
     assert len(wres["wide.big_fact"]["columns"]) == 18
 
 
+def test_top_n_with_ties_and_deterministic_secondary_sort(tmp_path):
+    """通用 Top-N 并列处理（WITH TIES 语义，双引擎零方言依赖）：
+    1) 第 N 名存在并列时自动包含全部并列项（按维升序确定性排序）并写入 ties_included/tied_at_rank/tie_value/ties_note；
+    2) 第 N 名无并列时精确返回 N 行且不附带 ties_included；
+    3) 并列项超出配置 top_n_tie_overfetch 上限时明确标 truncated=True 与 ties_truncated=True。"""
+    import sqlite3
+    from enterprise_data_agent.agent.discovery import annotate_execution_semantics
+    from enterprise_data_agent.catalog import Catalog
+    from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
+
+    db = tmp_path / "ranks.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, region TEXT NOT NULL)")
+        rows = []
+        rid = 1
+        for region, cnt in [
+            ("USA", 11), ("France", 7), ("Spain", 6), ("UK", 4),
+            ("Portugal", 3), ("Austria", 3), ("Italy", 3), ("Germany", 3),
+            ("Argentina", 2),
+        ]:
+            for _ in range(cnt):
+                rows.append((rid, region))
+                rid += 1
+        conn.executemany("INSERT INTO items VALUES (?, ?)", rows)
+
+    cat_path = tmp_path / "catalog.json"
+    cat_path.write_text(json.dumps({
+        "dataset": "ranks",
+        "systems": [{
+            "system_id": "ranks",
+            "database_file": str(db),
+            "tables": [{
+                "name": "items",
+                "grain": "one row per item",
+                "columns": [
+                    {"name": "id", "type": "INTEGER", "primary_key": True},
+                    {"name": "region", "type": "TEXT"},
+                ],
+            }],
+        }],
+    }), encoding="utf-8")
+    ontology = {
+        "metrics": [{
+            "id": "items_count",
+            "aliases": ["数量", "items count"],
+            "model": "ranks.items",
+            "measure": "id",
+            "aggregation": "count_distinct",
+            "grain": "one row per item",
+            "status": "known",
+        }],
+        "dimensions": [{
+            "id": "item_region",
+            "aliases": ["地区", "国家", "region"],
+            "field": "ranks.items.region",
+            "status": "known",
+        }],
+        "relationships": [],
+        "canonical_entities": [],
+        "ambiguity_cases": [],
+        "identifier_patterns": [],
+    }
+    raw_cat = Catalog.load(cat_path, require_ontology=False)
+    catalog = Catalog(raw_cat.systems, raw_cat.tables, ontology, raw_cat.root)
+    config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
+    planner = QueryPlanner(catalog, config)
+
+    # 1) Top-5：第 5 名 4 个地区并列 3 → 全部返回（共 8 行）并按地区升序排列
+    top5 = planner.plan(
+        "按地区统计数量前 5 名",
+        execute=True,
+        request=SemanticRequest(
+            question="按地区统计数量前 5 名",
+            metric_ids=("items_count",),
+            dimension_ids=("item_region",),
+            top_n=5,
+            source="model",
+        ),
+    )
+    assert top5.decision == "execute"
+    ex5 = annotate_execution_semantics(top5.execution, top5.plan.to_json())
+    assert ex5["row_count"] == 8
+    assert ex5["ties_included"] is True
+    assert ex5["top_n"] == 5
+    assert ex5["tied_at_rank"] == 5
+    assert ex5["tie_value"] == 3
+    assert "ties_truncated" not in ex5
+    assert "ties_note" in ex5
+    assert ex5["rows"] == [
+        (11, "USA"), (7, "France"), (6, "Spain"), (4, "UK"),
+        (3, "Austria"), (3, "Germany"), (3, "Italy"), (3, "Portugal"),
+    ]
+
+    # 2) Top-3：第 3 名无并列（6 vs 4）→ 精确 3 行，无 ties_included
+    top3 = planner.plan(
+        "按地区统计数量前 3 名",
+        execute=True,
+        request=SemanticRequest(
+            question="按地区统计数量前 3 名",
+            metric_ids=("items_count",),
+            dimension_ids=("item_region",),
+            top_n=3,
+            source="model",
+        ),
+    )
+    assert top3.decision == "execute"
+    assert top3.execution["row_count"] == 3
+    assert "ties_included" not in top3.execution
+
+    # 3) 超出 top_n_tie_overfetch 上限时明确标 truncated + ties_truncated
+    capped_cfg = copy.deepcopy(config)
+    capped_cfg["query_plan"]["top_n_tie_overfetch"] = 2
+    capped = QueryPlanner(catalog, capped_cfg).plan(
+        "按地区统计数量前 5 名",
+        execute=True,
+        request=SemanticRequest(
+            question="按地区统计数量前 5 名",
+            metric_ids=("items_count",),
+            dimension_ids=("item_region",),
+            top_n=5,
+            source="model",
+        ),
+    )
+    assert capped.decision == "execute"
+    assert capped.execution["row_count"] == 7
+    assert capped.execution["ties_included"] is True
+    assert capped.execution["truncated"] is True
+    assert capped.execution["ties_truncated"] is True
+
+
+
 

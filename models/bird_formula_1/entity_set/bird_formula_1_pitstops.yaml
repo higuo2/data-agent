@@ -1,0 +1,20 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_pitstops
+  domain: bird_formula_1
+  display_name: 进站
+  reviewed_by: hoii
+spec:
+  description: 车手每次进站的记录 | Pit stop record per driver per stop
+  canonical_key: bird_formula_1.pitstops.raceId
+  status: known
+  source: ontology_profile
+  attributes:
+  - lap
+  - time
+  - duration
+  - milliseconds
+  display_name: 进站

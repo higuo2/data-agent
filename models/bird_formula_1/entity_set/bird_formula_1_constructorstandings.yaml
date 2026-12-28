@@ -1,0 +1,22 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructorstandings
+  domain: bird_formula_1
+  display_name: 车队积分榜
+  reviewed_by: hoii
+spec:
+  description: 车队每场分站赛后的累计积分榜 | Cumulative constructor standings after each race
+  canonical_key: bird_formula_1.constructorstandings.constructorStandingsId
+  status: known
+  source: ontology_profile
+  attributes:
+  - raceId
+  - constructorId
+  - points
+  - position
+  - positionText
+  - wins
+  display_name: 车队积分榜

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - races_count
+  - 比赛场次
+  - 赛事数量
+  - race count
+  - grand prix count
+  - 赛事总数
+  model: bird_formula_1.races
+  measure: raceId
+  aggregation: count_distinct
+  grain: one row per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（大奖赛赛事信息 | Grand Prix race information）

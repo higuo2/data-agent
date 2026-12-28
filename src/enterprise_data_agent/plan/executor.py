@@ -130,12 +130,57 @@ class QueryExecutor:
         table = self._fact_table(plan)
         mode = str(plan.query_mode or "").casefold()
         truncated = False
+        ties_meta: dict[str, Any] = {}
+        already_normalized = False
         if mode in {"distinct_values", "row_sample"} and int(plan.limit) > 0:
             probe_sql, probe_params = self.renderer.render(replace(plan, limit=int(plan.limit) + 1), self.catalog)
             cols, rows = self._query(table.target, probe_sql, probe_params)
             if len(rows) > int(plan.limit):
                 truncated = True
                 rows = rows[:int(plan.limit)]
+        elif mode == "aggregate" and plan.order_by and plan.dimensions and int(plan.limit) > 0:
+            qcfg = self.config.get("query_plan") or {}
+            max_limit = int(qcfg.get("max_limit", 1000))
+            tie_extra = min(max(int(qcfg.get("top_n_tie_overfetch", 20)), 0), 100)
+            n = int(plan.limit)
+            if tie_extra > 0 and n < max_limit:
+                existing_targets = {str(item.get("target") or "") for item in plan.order_by}
+                probe_orders = list(plan.order_by)
+                for i in range(len(plan.dimensions)):
+                    dim_alias = f"dim_{i}"
+                    if dim_alias not in existing_targets:
+                        probe_orders.append({"target": dim_alias, "descending": False})
+                probe_limit = min(n + tie_extra, max_limit)
+                probe_plan = replace(plan, limit=probe_limit, order_by=tuple(probe_orders))
+                probe_sql, probe_params = self.renderer.render(probe_plan, self.catalog)
+                cols, raw_rows = self._query(table.target, probe_sql, probe_params)
+                rows = _normalize_rows(raw_rows, self._float_round_digits)
+                already_normalized = True
+                sort_target = str(plan.order_by[0].get("target") or "")
+                sort_idx = cols.index(sort_target) if sort_target in cols else None
+                if len(rows) > n and sort_idx is not None:
+                    boundary = rows[n - 1][sort_idx]
+                    if rows[n][sort_idx] == boundary:
+                        kept = list(rows[:n])
+                        for extra_row in rows[n:]:
+                            if extra_row[sort_idx] == boundary:
+                                kept.append(extra_row)
+                            else:
+                                break
+                        ties_meta = {
+                            "ties_included": True,
+                            "top_n": n,
+                            "tied_at_rank": n,
+                            "tie_value": boundary,
+                        }
+                        if len(kept) == probe_limit:
+                            truncated = True
+                            ties_meta["ties_truncated"] = True
+                        rows = kept
+                    else:
+                        rows = rows[:n]
+            else:
+                cols, rows = self._query(table.target, sql, params)
         else:
             cols, rows = self._query(table.target, sql, params)
         if mode == "point_lookup" and plan.validity and not rows:
@@ -155,10 +200,13 @@ class QueryExecutor:
             cols, rows = self._attach_label(plan, cols, rows)
         if plan.entity_mapping:
             return self._apply_mapping(plan, sql, params, cols, rows)
-        rows = _normalize_rows(rows, self._float_round_digits)
-        out = {"ok": True, "sql": sql, "params": params, "columns": cols, "rows": rows, "row_count": len(rows)}
+        if not already_normalized:
+            rows = _normalize_rows(rows, self._float_round_digits)
+        out: dict[str, Any] = {"ok": True, "sql": sql, "params": params, "columns": cols, "rows": rows, "row_count": len(rows)}
         if truncated:
             out["truncated"] = True
+        if ties_meta:
+            out.update(ties_meta)
         return out
 
     def lookup_values(

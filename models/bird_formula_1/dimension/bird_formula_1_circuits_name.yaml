@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_circuits_name
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - name
+  - 赛道名称
+  - 赛道全名
+  - circuit name
+  - 赛道
+  field: bird_formula_1.circuits.name
+  status: known
+  source: ontology_profile
+  description: 赛道全称 | full name of circuit

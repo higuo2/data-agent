@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_seasons
+  domain: bird_formula_1
+  display_name: 赛季
+  reviewed_by: hoii
+spec:
+  description: 赛季 | season
+  canonical_key: bird_formula_1.seasons.year
+  status: known
+  source: ontology_profile
+  attributes:
+  - url
+  display_name: 赛季

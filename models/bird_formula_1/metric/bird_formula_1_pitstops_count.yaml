@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_pitstops_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - pitstops_count
+  - 进站记录数
+  - 进站次数
+  - pit stop count
+  - pitstops counted
+  - 进站数
+  model: bird_formula_1.pitstops
+  measure: raceId
+  aggregation: count
+  grain: one row per driver per stop per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（车手每次进站的记录 | Pit stop record per driver per stop）

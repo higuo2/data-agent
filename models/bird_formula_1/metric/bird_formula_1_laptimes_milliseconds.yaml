@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_laptimes_milliseconds
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - laptimes_milliseconds
+  - milliseconds
+  - 单圈毫秒
+  - 圈速毫秒
+  - lap time ms
+  - lap milliseconds
+  - 单圈用时
+  model: bird_formula_1.laptimes
+  measure: milliseconds
+  aggregation: sum
+  grain: one row per driver per lap per race
+  status: known
+  source: ontology_profile
+  description: 单圈时间，以毫秒计 | Lap time in milliseconds

@@ -1,0 +1,18 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_circuits_country
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - country
+  - 国家
+  - 赛道国家
+  - 所在国
+  field: bird_formula_1.circuits.country
+  status: known
+  source: ontology_profile
+  description: 赛道所在国家 | country of circuit

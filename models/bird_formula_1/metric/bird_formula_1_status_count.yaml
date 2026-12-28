@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_status_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - status_count
+  - 状态数
+  - 比赛状态数量
+  - Status count
+  - Number of statuses
+  - Result status count
+  model: bird_formula_1.status
+  measure: statusId
+  aggregation: count_distinct
+  grain: one row per status
+  status: known
+  source: ontology_profile
+  description: 记录数量（比赛结果状态参考表，记录完赛、退赛原因等状态 | Reference table of race result statuses
+    such as finished and retirement reasons）

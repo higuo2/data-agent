@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_circuits_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - circuits_count
+  - 赛道数量
+  - 赛道数
+  - circuit count
+  - number of circuits
+  - 赛道总数
+  model: bird_formula_1.circuits
+  measure: circuitId
+  aggregation: count_distinct
+  grain: one row per circuit
+  status: known
+  source: ontology_profile
+  description: 记录数量（Formula 1 赛道/赛车场主数据 | Formula 1 circuit / racetrack master data）

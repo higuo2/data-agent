@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructors_name
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - name
+  - 车队名称
+  - 车队名
+  - constructor name
+  - team name
+  field: bird_formula_1.constructors.name
+  status: known
+  source: ontology_profile
+  description: 车队全名 | Full name of the constructor

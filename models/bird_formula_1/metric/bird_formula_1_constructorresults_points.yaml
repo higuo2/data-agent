@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructorresults_points
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - constructorresults_points
+  - points
+  - 积分
+  - 得分
+  - 车队积分
+  - 比赛积分
+  model: bird_formula_1.constructorresults
+  measure: points
+  aggregation: sum
+  grain: one row per constructor per race
+  status: known
+  source: ontology_profile
+  description: 车队在该场比赛获得的积分 | points scored by constructor in the race

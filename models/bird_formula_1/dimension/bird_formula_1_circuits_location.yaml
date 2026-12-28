@@ -1,0 +1,18 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_circuits_location
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - location
+  - 赛道所在地
+  - 城市
+  - 所在地
+  field: bird_formula_1.circuits.location
+  status: known
+  source: ontology_profile
+  description: 赛道所在城市/地点 | location of circuit

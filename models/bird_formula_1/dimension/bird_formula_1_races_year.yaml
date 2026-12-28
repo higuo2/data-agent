@@ -1,0 +1,18 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races_year
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - year
+  - 年份
+  - 赛季
+  - season year
+  field: bird_formula_1.races.year
+  status: known
+  source: ontology_profile
+  description: 比赛年份 | Race year

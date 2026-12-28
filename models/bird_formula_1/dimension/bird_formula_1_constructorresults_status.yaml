@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructorresults_status
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - status
+  - 状态
+  - 赛果状态
+  field: bird_formula_1.constructorresults.status
+  status: known
+  source: ontology_profile
+  value_labels:
+    D:
+    - 完赛
+    - Finished
+  description: 赛果状态代码 | status code

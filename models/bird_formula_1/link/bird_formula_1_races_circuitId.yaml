@@ -1,0 +1,20 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races_circuitId
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  from: bird_formula_1.races.circuitId
+  to: bird_formula_1.circuits.circuitId
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 赛道
+  - 赛车场
+  - circuit
+  - racetrack

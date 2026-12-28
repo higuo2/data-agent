@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races_date
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - date
+  - 比赛日期
+  - 日期
+  - race date
+  field: bird_formula_1.races.date
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 比赛日期 | Race date

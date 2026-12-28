@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_driverstandings_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - driverstandings_count
+  - 积分榜记录数
+  - 车手积分记录
+  - Driver Standings Count
+  - Standings Records
+  model: bird_formula_1.driverstandings
+  measure: driverStandingsId
+  aggregation: count_distinct
+  grain: one row per driver per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（车手在每场比赛后的积分榜快照（排名与累计积分）| Driver standings snapshot after each
+    race with position and cumulative points）

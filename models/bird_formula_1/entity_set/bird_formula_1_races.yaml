@@ -1,0 +1,23 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races
+  domain: bird_formula_1
+  display_name: 比赛
+  reviewed_by: hoii
+spec:
+  description: 大奖赛赛事信息 | Grand Prix race information
+  canonical_key: bird_formula_1.races.raceId
+  status: known
+  source: ontology_profile
+  attributes:
+  - year
+  - round
+  - circuitId
+  - name
+  - date
+  - time
+  - url
+  display_name: 比赛

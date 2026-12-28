@@ -1,0 +1,20 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races_year
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  from: bird_formula_1.races.year
+  to: bird_formula_1.seasons.year
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 赛季
+  - 年度
+  - season
+  - year

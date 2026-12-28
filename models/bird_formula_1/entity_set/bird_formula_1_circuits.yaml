@@ -1,0 +1,24 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_circuits
+  domain: bird_formula_1
+  display_name: 赛道
+  reviewed_by: hoii
+spec:
+  description: Formula 1 赛道/赛车场主数据 | Formula 1 circuit / racetrack master data
+  canonical_key: bird_formula_1.circuits.circuitId
+  status: known
+  source: ontology_profile
+  attributes:
+  - circuitRef
+  - name
+  - location
+  - country
+  - lat
+  - lng
+  - alt
+  - url
+  display_name: 赛道

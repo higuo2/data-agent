@@ -1,0 +1,18 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_status
+  domain: bird_formula_1
+  display_name: 比赛状态
+  reviewed_by: hoii
+spec:
+  description: 比赛结果状态参考表，记录完赛、退赛原因等状态 | Reference table of race result statuses such
+    as finished and retirement reasons
+  canonical_key: bird_formula_1.status.statusId
+  status: known
+  source: ontology_profile
+  attributes:
+  - status
+  display_name: 比赛状态

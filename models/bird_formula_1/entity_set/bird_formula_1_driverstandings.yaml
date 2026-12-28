@@ -1,0 +1,23 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_driverstandings
+  domain: bird_formula_1
+  display_name: 车手积分
+  reviewed_by: hoii
+spec:
+  description: 车手在每场比赛后的积分榜快照（排名与累计积分）| Driver standings snapshot after each race
+    with position and cumulative points
+  canonical_key: bird_formula_1.driverstandings.driverStandingsId
+  status: known
+  source: ontology_profile
+  attributes:
+  - raceId
+  - driverId
+  - points
+  - position
+  - positionText
+  - wins
+  display_name: 车手积分

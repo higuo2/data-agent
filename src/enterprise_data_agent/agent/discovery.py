@@ -582,6 +582,14 @@ def annotate_execution_semantics(
         out["applied_filters"] = applied
     if plan_json.get("having"):
         out["applied_having"] = [dict(h) for h in plan_json["having"] if isinstance(h, dict)]
+    if out.get("ties_included"):
+        note = (
+            f"Top-{out.get('top_n')} had ties at rank {out.get('tied_at_rank')} (value={out.get('tie_value')}); "
+            "all tied items at that boundary are included in rows — list every tied item explicitly in final_answer."
+        )
+        if out.get("ties_truncated"):
+            note += " Additional tied items exist beyond the overfetch cap."
+        out["ties_note"] = note
     return out
 
 

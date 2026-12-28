@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructors_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - constructors_count
+  - 车队数量
+  - 车队数
+  - constructor count
+  - team count
+  - number of constructors
+  model: bird_formula_1.constructors
+  measure: constructorId
+  aggregation: count_distinct
+  grain: one row per constructor
+  status: known
+  source: ontology_profile
+  description: 记录数量（车队主数据 | Constructor / team master data）

@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_pitstops_milliseconds
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - pitstops_milliseconds
+  - milliseconds
+  - 进站毫秒
+  - 进站耗时
+  - pit duration ms
+  - pit stop milliseconds
+  - 进站用时
+  model: bird_formula_1.pitstops
+  measure: milliseconds
+  aggregation: sum
+  grain: one row per driver per stop per race
+  status: known
+  source: ontology_profile
+  description: 进站耗时，以毫秒计 | Pit stop duration in milliseconds

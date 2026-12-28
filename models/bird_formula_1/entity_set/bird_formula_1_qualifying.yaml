@@ -1,0 +1,24 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_qualifying
+  domain: bird_formula_1
+  display_name: 排位赛成绩
+  reviewed_by: hoii
+spec:
+  description: 每场比赛每位车手的排位赛成绩 | Qualifying result per driver per race
+  canonical_key: bird_formula_1.qualifying.qualifyId
+  status: known
+  source: ontology_profile
+  attributes:
+  - raceId
+  - driverId
+  - constructorId
+  - number
+  - position
+  - q1
+  - q2
+  - q3
+  display_name: 排位赛成绩

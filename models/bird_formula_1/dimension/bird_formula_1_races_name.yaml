@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_races_name
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - name
+  - 比赛名称
+  - 赛事名
+  - race name
+  - grand prix name
+  - 分站名
+  field: bird_formula_1.races.name
+  status: known
+  source: ontology_profile
+  description: 大奖赛名称 | Grand Prix name

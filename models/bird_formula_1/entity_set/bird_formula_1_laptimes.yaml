@@ -1,0 +1,19 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_laptimes
+  domain: bird_formula_1
+  display_name: 单圈计时
+  reviewed_by: hoii
+spec:
+  description: 车手每圈的单圈计时记录 | Lap time record per driver per lap
+  canonical_key: bird_formula_1.laptimes.raceId
+  status: known
+  source: ontology_profile
+  attributes:
+  - position
+  - time
+  - milliseconds
+  display_name: 单圈计时

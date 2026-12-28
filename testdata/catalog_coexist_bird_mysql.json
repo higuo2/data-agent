@@ -2531,6 +2531,883 @@
           "foreign_keys": []
         }
       ]
+    },
+    {
+      "system_id": "bird_formula_1",
+      "description": "BIRD Formula 1 赛事管理系统，管理车手(drivers)、车队(constructors)、比赛(races)、赛道(circuits)、赛果积分(results)与进站(pitstops)",
+      "engine": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "bird_formula_1",
+      "user": "bird_ro",
+      "password_env": "BIRD_MYSQL_PASSWORD",
+      "tables": [
+        {
+          "name": "circuits",
+          "description": "赛道 | circuit / racetrack",
+          "grain": "one row per circuit",
+          "columns": [
+            {
+              "name": "circuitId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "circuit Id; unique identification number of the circuit"
+            },
+            {
+              "name": "circuitRef",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "circuit reference name"
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "full name of circuit"
+            },
+            {
+              "name": "location",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "location of circuit"
+            },
+            {
+              "name": "country",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "country of circuit"
+            },
+            {
+              "name": "lat",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": "latitude; latitude of location of circuit"
+            },
+            {
+              "name": "lng",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": "longitude; longitude of location of circuit; Values: commonsense evidence: Location coordinates: (lat, lng)"
+            },
+            {
+              "name": "alt",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: not useful"
+            },
+            {
+              "name": "url",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "url"
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "constructorresults",
+          "description": "车队赛果 | constructor race result",
+          "grain": "one row per constructor per race",
+          "columns": [
+            {
+              "name": "constructorResultsId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "constructor Results Id"
+            },
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "race Id"
+            },
+            {
+              "name": "constructorId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "constructor Id"
+            },
+            {
+              "name": "points",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": "points"
+            },
+            {
+              "name": "status",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "status"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "constructorId",
+              "references_table": "constructors",
+              "references_column": "constructorId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "constructors",
+          "description": "车队 | constructor / team",
+          "grain": "one row per constructor",
+          "columns": [
+            {
+              "name": "constructorId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "constructor Id; the unique identification number identifying constructors"
+            },
+            {
+              "name": "constructorRef",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "Constructor Reference name"
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "full name of the constructor"
+            },
+            {
+              "name": "nationality",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "nationality of the constructor"
+            },
+            {
+              "name": "url",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "the introduction website of the constructor; Values: commonsense evidence: How to find out the detailed introduction of the constructor: through its url"
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "constructorstandings",
+          "description": "车队积分榜 | constructor standings",
+          "grain": "one row per constructor per race",
+          "columns": [
+            {
+              "name": "constructorStandingsId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "constructor Standings Id; unique identification of the constructor standing records"
+            },
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "race id; id number identifying which races"
+            },
+            {
+              "name": "constructorId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "constructor id; id number identifying which id"
+            },
+            {
+              "name": "points",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": "how many points acquired in each race"
+            },
+            {
+              "name": "position",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "position or track of circuits"
+            },
+            {
+              "name": "positionText",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "position text; Values: same with position, not quite useful"
+            },
+            {
+              "name": "wins",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "wins"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "constructorId",
+              "references_table": "constructors",
+              "references_column": "constructorId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "drivers",
+          "description": "车手 | driver",
+          "grain": "one row per driver",
+          "columns": [
+            {
+              "name": "driverId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "driver ID; the unique identification number identifying each driver"
+            },
+            {
+              "name": "driverRef",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "driver reference name"
+            },
+            {
+              "name": "number",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "number"
+            },
+            {
+              "name": "code",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "abbreviated code for drivers; Values: if \"null\" or empty, it means it doesn't have code"
+            },
+            {
+              "name": "forename",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "forename"
+            },
+            {
+              "name": "surname",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "surname"
+            },
+            {
+              "name": "dob",
+              "type": "date",
+              "nullable": true,
+              "primary_key": false,
+              "description": "date of birth"
+            },
+            {
+              "name": "nationality",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "nationality of drivers"
+            },
+            {
+              "name": "url",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "the introduction website of the drivers"
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "driverstandings",
+          "description": "车手积分榜 | driver standings",
+          "grain": "one row per driver per race",
+          "columns": [
+            {
+              "name": "driverStandingsId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "driver Standings Id; the unique identification number identifying driver standing records"
+            },
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "constructor Reference name; id number identifying which races"
+            },
+            {
+              "name": "driverId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "id number identifying which drivers"
+            },
+            {
+              "name": "points",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": "how many points acquired in each race"
+            },
+            {
+              "name": "position",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "position or track of circuits"
+            },
+            {
+              "name": "positionText",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "position text; Values: same with position, not quite useful"
+            },
+            {
+              "name": "wins",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "wins"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "driverId",
+              "references_table": "drivers",
+              "references_column": "driverId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "laptimes",
+          "description": "单圈计时 | lap time",
+          "grain": "one row per driver per lap per race",
+          "columns": [
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "race ID; the identification number identifying race"
+            },
+            {
+              "name": "driverId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "driver ID; the identification number identifying each driver"
+            },
+            {
+              "name": "lap",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "lap number"
+            },
+            {
+              "name": "position",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "position or track of circuits"
+            },
+            {
+              "name": "time",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "lap time; Values: in minutes / seconds / ..."
+            },
+            {
+              "name": "milliseconds",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "milliseconds"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "driverId",
+              "references_table": "drivers",
+              "references_column": "driverId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "pitstops",
+          "description": "进站记录 | pit stop",
+          "grain": "one row per driver per stop per race",
+          "columns": [
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "race ID; the identification number identifying race"
+            },
+            {
+              "name": "driverId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "driver ID; the identification number identifying each driver"
+            },
+            {
+              "name": "stop",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "stop number"
+            },
+            {
+              "name": "lap",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "lap number"
+            },
+            {
+              "name": "time",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "time; Values: exact time"
+            },
+            {
+              "name": "duration",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "duration time; Values: seconds/"
+            },
+            {
+              "name": "milliseconds",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "milliseconds"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "driverId",
+              "references_table": "drivers",
+              "references_column": "driverId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "qualifying",
+          "description": "排位赛成绩 | qualifying result",
+          "grain": "one row per driver per race",
+          "columns": [
+            {
+              "name": "qualifyId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "qualify Id; the unique identification number identifying qualifying; Values: How does F1 Sprint qualifying work? Sprint qualifying is essentially a short-form Grand Prix – a race that is one-third the number of laps of the main event on Sunday. However, the drivers are battling for positions on the grid for the start of Sunday's race."
+            },
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "race Id; the identification number identifying each race"
+            },
+            {
+              "name": "driverId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "driver Id; the identification number identifying each driver"
+            },
+            {
+              "name": "constructorId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "constructor id"
+            },
+            {
+              "name": "number",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "number"
+            },
+            {
+              "name": "position",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "position or track of circuit"
+            },
+            {
+              "name": "q1",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "qualifying 1; time in qualifying 1; Values: in minutes / seconds / ... commonsense evidence: Q1 lap times determine pole position and the order of the front 10 positions on the grid. The slowest driver in Q1 starts 10th, the next starts ninth and so on. All 20 F1 drivers participate in the first period, called Q1, with each trying to set the fastest time possible. Those in the top 15 move on to the next period of qualifying, called Q2. The five slowest drivers are eliminated and will start the race in the last five positions on the grid."
+            },
+            {
+              "name": "q2",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "qualifying 2; time in qualifying 2; Values: in minutes / seconds / ... commonsense evidence: only top 15 in the q1 has the record of q2 Q2 is slightly shorter but follows the same format. Drivers try to put down their best times to move on to Q1 as one of the 10 fastest cars. The five outside of the top 10 are eliminated and start the race from 11th to 15th based on their best lap time."
+            },
+            {
+              "name": "q3",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "qualifying 3; time in qualifying 3; Values: in minutes / seconds / ... commonsense evidence: only top 10 in the q2 has the record of q3"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "constructorId",
+              "references_table": "constructors",
+              "references_column": "constructorId"
+            },
+            {
+              "column": "driverId",
+              "references_table": "drivers",
+              "references_column": "driverId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "races",
+          "description": "比赛 | race / grand prix",
+          "grain": "one row per race",
+          "columns": [
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "race ID; the unique identification number identifying the race"
+            },
+            {
+              "name": "year",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "year"
+            },
+            {
+              "name": "round",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "round"
+            },
+            {
+              "name": "circuitId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "Circuit Id"
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "name of the race"
+            },
+            {
+              "name": "date",
+              "type": "date",
+              "nullable": false,
+              "primary_key": false,
+              "description": "duration time"
+            },
+            {
+              "name": "time",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "time of the location"
+            },
+            {
+              "name": "url",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "introduction of races"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "circuitId",
+              "references_table": "circuits",
+              "references_column": "circuitId"
+            },
+            {
+              "column": "year",
+              "references_table": "seasons",
+              "references_column": "year"
+            }
+          ]
+        },
+        {
+          "name": "results",
+          "description": "比赛结果 | race result",
+          "grain": "one row per driver per race",
+          "columns": [
+            {
+              "name": "resultId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "Result ID; the unique identification number identifying race result"
+            },
+            {
+              "name": "raceId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "race ID; the identification number identifying the race"
+            },
+            {
+              "name": "driverId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "driver ID; the identification number identifying the driver"
+            },
+            {
+              "name": "constructorId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "constructor Id; the identification number identifying which constructors"
+            },
+            {
+              "name": "number",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "number"
+            },
+            {
+              "name": "grid",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "the number identifying the area where cars are set into a grid formation in order to start the race."
+            },
+            {
+              "name": "position",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The finishing position or track of circuits"
+            },
+            {
+              "name": "positionText",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "position text; Values: not quite useful"
+            },
+            {
+              "name": "positionOrder",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "position order; the finishing order of positions"
+            },
+            {
+              "name": "points",
+              "type": "double",
+              "nullable": false,
+              "primary_key": false,
+              "description": "points"
+            },
+            {
+              "name": "laps",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "lap number"
+            },
+            {
+              "name": "time",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "finish time; Values: commonsense evidence: 1. if the value exists, it means the driver finished the race. 2. Only the time of the champion shows in the format of \"minutes: seconds.millionsecond\", the time of the other drivers shows as \"seconds.millionsecond\" , which means their actual time is the time of the champion adding the value in this cell."
+            },
+            {
+              "name": "milliseconds",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "the actual finishing time of drivers in milliseconds; Values: the actual finishing time of drivers"
+            },
+            {
+              "name": "fastestLap",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "fastest lap; fastest lap number"
+            },
+            {
+              "name": "rank",
+              "type": "bigint",
+              "nullable": true,
+              "primary_key": false,
+              "description": "starting rank positioned by fastest lap speed"
+            },
+            {
+              "name": "fastestLapTime",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "fastest Lap Time; Values: faster (smaller in the value) \"fastestLapTime\" leads to higher rank (smaller is higher rank)"
+            },
+            {
+              "name": "fastestLapSpeed",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "fastest Lap Speed; Values: (km / h)"
+            },
+            {
+              "name": "statusId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": false,
+              "description": "status Id; Values: its category description appear in the table status"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "statusId",
+              "references_table": "status",
+              "references_column": "statusId"
+            },
+            {
+              "column": "constructorId",
+              "references_table": "constructors",
+              "references_column": "constructorId"
+            },
+            {
+              "column": "driverId",
+              "references_table": "drivers",
+              "references_column": "driverId"
+            },
+            {
+              "column": "raceId",
+              "references_table": "races",
+              "references_column": "raceId"
+            }
+          ]
+        },
+        {
+          "name": "seasons",
+          "description": "赛季 | season",
+          "grain": "one row per season",
+          "columns": [
+            {
+              "name": "year",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "race ID; the unique identification number identifying the race"
+            },
+            {
+              "name": "url",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "website link of season race introduction"
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "status",
+          "description": "比赛状态 | race status",
+          "grain": "one row per status",
+          "columns": [
+            {
+              "name": "statusId",
+              "type": "bigint",
+              "nullable": false,
+              "primary_key": true,
+              "description": "status ID; the unique identification number identifying status"
+            },
+            {
+              "name": "status",
+              "type": "text",
+              "nullable": false,
+              "primary_key": false,
+              "description": "full name of status"
+            }
+          ],
+          "foreign_keys": []
+        }
+      ]
     }
   ]
 }

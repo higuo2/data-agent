@@ -1,0 +1,22 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_qualifying_constructorId
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  from: bird_formula_1.qualifying.constructorId
+  to: bird_formula_1.constructors.constructorId
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 车队
+  - 赛车队
+  - 制造商
+  - constructor
+  - team
+  description: 排位赛成绩关联的车队 / constructor of qualifying result

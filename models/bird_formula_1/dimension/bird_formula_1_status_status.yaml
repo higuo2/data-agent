@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_status_status
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - status
+  - 状态
+  - 比赛状态
+  - 完赛状态
+  - Status
+  - Race status
+  field: bird_formula_1.status.status
+  status: known
+  source: ontology_profile
+  description: 比赛结果的完整状态名称，如 Finished、Accident、Engine | Full name of the race result
+    status, e.g. Finished, Accident, Engine

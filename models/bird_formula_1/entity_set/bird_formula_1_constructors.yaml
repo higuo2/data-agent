@@ -1,0 +1,20 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructors
+  domain: bird_formula_1
+  display_name: 车队
+  reviewed_by: hoii
+spec:
+  description: 车队主数据 | Constructor / team master data
+  canonical_key: bird_formula_1.constructors.constructorId
+  status: known
+  source: ontology_profile
+  attributes:
+  - constructorRef
+  - name
+  - nationality
+  - url
+  display_name: 车队

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_constructorstandings_count
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - constructorstandings_count
+  - 积分榜记录数
+  - 车队积分榜条目
+  - constructor standings rows
+  - standings entries
+  - number of standings records
+  model: bird_formula_1.constructorstandings
+  measure: constructorStandingsId
+  aggregation: count_distinct
+  grain: one row per constructor per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（车队每场分站赛后的累计积分榜 | Cumulative constructor standings after each race）

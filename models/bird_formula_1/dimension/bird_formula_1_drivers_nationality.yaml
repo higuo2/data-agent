@@ -1,0 +1,18 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_drivers_nationality
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - nationality
+  - 国籍
+  - Nationality
+  - 车手国籍
+  field: bird_formula_1.drivers.nationality
+  status: known
+  source: ontology_profile
+  description: 车手国籍 | Driver nationality

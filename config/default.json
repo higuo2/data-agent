@@ -145,6 +145,7 @@
     "role_filter_op": "eq",
     "timezones_allowed": ["Asia/Hong_Kong", "UTC"],
     "max_limit": 1000,
+    "top_n_tie_overfetch": 20,
     "float_round_digits": 6,
     "require_currency_policy_for_multi_currency": true,
     "ambiguity_statuses": ["not_checked", "unresolved", "resolved", "not_applicable"],

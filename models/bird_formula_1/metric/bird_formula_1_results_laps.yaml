@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_results_laps
+  domain: bird_formula_1
+  reviewed_by: hoii
+spec:
+  aliases:
+  - results_laps
+  - laps
+  - 完成圈数
+  - laps completed
+  - 圈数
+  - lap count
+  model: bird_formula_1.results
+  measure: laps
+  aggregation: sum
+  grain: one row per driver per race
+  status: known
+  source: ontology_profile
+  description: 完成的圈数 | number of laps completed

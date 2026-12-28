@@ -1,0 +1,33 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_formula_1_results
+  domain: bird_formula_1
+  display_name: 比赛结果
+  reviewed_by: hoii
+spec:
+  description: 比赛结果 | race result
+  canonical_key: bird_formula_1.results.resultId
+  status: known
+  source: ontology_profile
+  attributes:
+  - raceId
+  - driverId
+  - constructorId
+  - number
+  - grid
+  - position
+  - positionText
+  - positionOrder
+  - points
+  - laps
+  - time
+  - milliseconds
+  - fastestLap
+  - rank
+  - fastestLapTime
+  - fastestLapSpeed
+  - statusId
+  display_name: 比赛结果
