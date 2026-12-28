@@ -25,7 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     profile.add_argument("--catalog", type=Path, required=True)
     profile.add_argument("--config", type=Path, required=True)
     profile.add_argument("--out", type=Path, required=True)
-    profile.add_argument("--enrich", action="store_true", help="Optionally draft aliases/descriptions via configured LLM (still candidate)")
+    profile.add_argument("--enrich", action="store_true", help="Run SQL objective probe + per-table LLM semantic classifier and enrich remaining candidates (still candidate)")
+    profile.add_argument("--existing-pack", type=Path, default=None, help="Optional existing pack directory (e.g. models); skips tables already certified as known")
 
     promote = sub.add_parser("promote")
     promote.add_argument("--path", type=Path, required=True, help="Candidate YAML file or directory")
@@ -80,7 +81,13 @@ def main(argv: list[str] | None = None) -> int:
         load_env_file(Path.cwd() / ".env")
     args = parser.parse_args(argv)
     if args.command == "profile":
-        return _profile(args.catalog, args.config, args.out, enrich=bool(args.enrich))
+        return _profile(
+            args.catalog,
+            args.config,
+            args.out,
+            enrich=bool(args.enrich),
+            existing_pack=args.existing_pack,
+        )
     if args.command == "promote":
         return _promote(
             args.path,
@@ -238,17 +245,20 @@ def _open_enrich_model(config: dict):
     return client, None
 
 
-def _profile(catalog_path: Path, config_path: Path, out: Path, *, enrich: bool = False) -> int:
+def _profile(
+    catalog_path: Path,
+    config_path: Path,
+    out: Path,
+    *,
+    enrich: bool = False,
+    existing_pack: Path | None = None,
+) -> int:
     if any(part.casefold() == "models" for part in out.parts):
         print(f"refusing to write proposals into {out}")
         return 1
     config = json.loads(config_path.read_text(encoding="utf-8"))
     catalog = Catalog.load(catalog_path, require_ontology=False)
-    try:
-        docs = profile_catalog(catalog, config)
-    except ValueError as exc:
-        print(exc)
-        return 1
+    client = None
     if enrich:
         from .agent.model import load_env_file
 
@@ -257,10 +267,27 @@ def _profile(catalog_path: Path, config_path: Path, out: Path, *, enrich: bool =
         if err or client is None:
             print(err or "model_unavailable")
             return 1
-        stats: dict[str, int] = {}
-        docs = enrich_proposals(docs, client._complete, catalog=catalog, stats=stats)
+    classify_stats: dict[str, int] = {}
+    try:
+        docs = profile_catalog(
+            catalog,
+            config,
+            complete_fn=client._complete if client is not None else None,
+            existing_pack=existing_pack,
+            classify_stats=classify_stats if client is not None else None,
+        )
+    except ValueError as exc:
+        print(exc)
+        return 1
+    if client is not None:
         print(
-            f"enriched {stats.get('enriched', 0)}/{stats.get('targets', 0)} candidates"
+            f"classified {classify_stats.get('classified', 0)}/{classify_stats.get('tables', 0)} tables"
+            f" ({classify_stats.get('failed_batches', 0)} failed batches)"
+        )
+        stats: dict[str, int] = {}
+        docs = enrich_proposals(docs, client._complete, catalog=catalog, stats=stats, skip_enriched=True)
+        print(
+            f"enriched {stats.get('enriched', 0)}/{stats.get('targets', 0)} remaining candidates"
             f" ({stats.get('failed_batches', 0)} failed batches)"
         )
     paths = write_proposals(docs, out)

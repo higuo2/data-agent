@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any, Callable
 import yaml
 from .catalog import Catalog, Table
-from .umodel import _unsafe_known_link
+from .semantic_compiler import classify_table_semantics, probe_column_unique, probe_table_stats
+from .umodel import _unsafe_known_link, load_pack
 from ..connector import ConnectorError, open_connector, quote_identifier
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -425,23 +426,203 @@ def _is_year_column(name: str, typ: str) -> bool:
     return _base_type(typ) in _NUMERIC and (folded == "year" or folded.endswith("_year"))
 
 
+def _certified_table_refs(existing_pack: Path | None) -> set[str]:
+    """收集已有 pack 中已人工认证（status=known）的表引用，供增量编译跳过已建模表（借鉴 NVIDIA 增量编译）。"""
+    if existing_pack is None or not Path(existing_pack).exists():
+        return set()
+    pack = load_pack(Path(existing_pack))
+    refs: set[str] = set()
+    for ent in pack.get("canonical_entities") or []:
+        if str(ent.get("status") or "known").casefold() != "known":
+            continue
+        ck = str(ent.get("canonical_key") or "")
+        tbl = ck.rpartition(".")[0]
+        if tbl:
+            refs.add(tbl)
+    for met in pack.get("metrics") or []:
+        if str(met.get("status") or "known").casefold() != "known":
+            continue
+        model = str(met.get("model") or "")
+        if model:
+            refs.add(model)
+    return refs
+
+
+def _column_is_unique(
+    table: Table,
+    column: str,
+    pk_by_table: dict[str, str],
+    unique_cache: dict[tuple[str, str], bool],
+    config: dict[str, Any],
+    open_fn: Callable[[Any], Any],
+) -> bool:
+    if pk_by_table.get(table.ref) == column:
+        return True
+    key = (table.ref, column)
+    if key not in unique_cache:
+        probed = probe_column_unique(table, column, config, open_fn)
+        unique_cache[key] = bool(probed)
+    return unique_cache[key]
+
+
+def _emit_llm_classified_table(
+    table: Table,
+    columns: list[tuple[str, str, bool]],
+    pks: list[str],
+    fk_cols: set[str],
+    probe: dict[str, Any],
+    classification: dict[str, Any],
+    *,
+    max_labels: int,
+    max_dim_card: int,
+    docs: list[dict[str, Any]],
+    value_roles: dict[str, list[str]],
+    value_domains: dict[str, list[str]],
+) -> tuple[dict[str, list[str]], list[tuple[str, dict[str, Any]]]]:
+    """按 LLM 语义分类结果 + 代码层物理白名单与类型/PII/快照守卫产出单表候选对象（全 status=candidate）。"""
+    col_stats = probe.get("columns") or {}
+    col_type_map = {name: typ for name, typ, _is_pk in columns}
+    pk_set = set(pks)
+    table_kind = str(classification.get("table_kind") or "event_fact")
+    cols_cls = classification.get("columns") or {}
+
+    if pks:
+        ent = _entity(table, pks[0], columns)
+        if classification.get("entity_display_name"):
+            ent["spec"]["display_name"] = classification["entity_display_name"]
+            ent["metadata"]["display_name"] = classification["entity_display_name"]
+        if classification.get("description"):
+            ent["spec"]["description"] = classification["description"]
+        docs.append(ent)
+
+        cnt = _count_metric(table, pks)
+        extra_cnt = classification.get("count_metric_aliases") or []
+        if extra_cnt:
+            cnt["spec"]["aliases"] = list(dict.fromkeys([*cnt["spec"]["aliases"], *extra_cnt]))
+        if classification.get("description"):
+            cnt["spec"]["description"] = f"记录数量（{classification['description']}）"
+        docs.append(cnt)
+
+    labels: dict[str, list[str]] = {}
+    additive_measures: list[tuple[str, dict[str, Any]]] = []
+    emitted_dims: set[str] = set()
+
+    for col_name, col_type, is_pk in columns:
+        if is_pk or col_name in pk_set:
+            continue
+        st = col_stats.get(col_name) or {}
+        cinfo = cols_cls.get(col_name) or {}
+        role = str(cinfo.get("role") or "ignore")
+        btype = _base_type(col_type)
+
+        # 个人 PII / 硬 PII 守卫：绝不产出维度、绝不暴露样本值
+        if role == "pii_personal" or st.get("is_hard_pii") or st.get("has_email") or st.get("has_url"):
+            continue
+
+        if role == "time_dimension":
+            if _is_time_column(col_name, col_type):
+                tdoc = _time_dimension(table, col_name)
+                if cinfo.get("aliases"):
+                    tdoc["spec"]["aliases"] = list(dict.fromkeys([*tdoc["spec"]["aliases"], *cinfo["aliases"]]))
+                if cinfo.get("description"):
+                    tdoc["spec"]["description"] = cinfo["description"]
+                docs.append(tdoc)
+                emitted_dims.add(col_name)
+                continue
+            # 模型把整数 year 误标成 time_dimension 时自动纠偏为普通分组维
+            if _is_year_column(col_name, col_type):
+                role = "dimension"
+            else:
+                continue
+
+        if role == "dimension":
+            if col_name in emitted_dims:
+                continue
+            if st.get("distinct_capped"):
+                continue
+            if int(st.get("max_len") or 0) > 80:
+                continue
+            plain = list(st.get("plain_values") or [])
+            coded = list(st.get("coded_values") or [])
+            dcount = st.get("distinct_count")
+            # 文本列若绝大多数值含数字（如圈速 1:38.109、排名文本 positionText），拒绝作为分类维
+            if btype in _TEXT_TYPES and dcount is not None and len(plain) < len(coded) and dcount > max_labels:
+                continue
+            is_low_enum = (
+                btype in _TEXT_TYPES
+                and 1 < len(plain) <= max_labels
+                and len(coded) <= len(plain)
+                and all(len(v) <= 32 for v in plain)
+            )
+            enum_vals = plain if is_low_enum else []
+            ddoc = _dimension(table, col_name, enum_vals)
+            if cinfo.get("aliases"):
+                ddoc["spec"]["aliases"] = list(dict.fromkeys([*ddoc["spec"]["aliases"], *cinfo["aliases"]]))
+            if cinfo.get("value_labels"):
+                ddoc["spec"]["value_labels"] = cinfo["value_labels"]
+            if cinfo.get("description"):
+                ddoc["spec"]["description"] = cinfo["description"]
+            docs.append(ddoc)
+            emitted_dims.add(col_name)
+            if is_low_enum:
+                labels[col_name] = plain
+                for value in plain:
+                    value_roles.setdefault(value, []).append(str(ddoc["metadata"]["name"]))
+                    value_domains.setdefault(value, []).append(table.system_id)
+            continue
+
+        if role == "additive_measure":
+            # 快照/累计表守卫：绝不跨行起草 SUM，防积分榜/余额翻倍
+            if table_kind == "snapshot_or_cumulative":
+                continue
+            if _is_id_column(col_name, fk_cols) or btype not in _NUMERIC:
+                continue
+            additive_measures.append((col_name, cinfo))
+
+    # 兜底：若模型遗漏了显式日期列或整数 year 列且未标 ignore/pii，补上时间/年份维
+    for col_name, col_type, is_pk in columns:
+        if is_pk or col_name in emitted_dims or col_name in cols_cls:
+            continue
+        st = col_stats.get(col_name) or {}
+        if st.get("is_hard_pii"):
+            continue
+        if _is_time_column(col_name, col_type):
+            docs.append(_time_dimension(table, col_name))
+            emitted_dims.add(col_name)
+        elif _is_year_column(col_name, col_type):
+            docs.append(_dimension(table, col_name, []))
+            emitted_dims.add(col_name)
+
+    return labels, additive_measures
+
+
 def profile_catalog(
     catalog: Catalog,
     config: dict[str, Any],
     *,
     connector_for: Callable[[Any], Any] | None = None,
+    complete_fn: Any | None = None,
+    existing_pack: Path | None = None,
+    classify_stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """候选实体、边、维（含低/中基数分类维、时间/快照/年份维）、主键计数与无过滤/按值指标、同值歧义和编号形状。全部 status=candidate。"""
+    """起草 status=candidate 候选本体。
+    - complete_fn 为 None：离线确定性兜底模式（零外部调用，供 CI 与无模型环境使用）。
+    - complete_fn 非 None：NVIDIA 风格「SQL 客观统计探针 + 按表 LLM 语义分类 + 代码层白名单/PII/快照守卫」。
+    - existing_pack 非 None：增量编译，自动跳过已有 status=known 认证定义的表。"""
     settings = _profile_settings(config)
     sample_rows = settings["sample_rows"]
+    profile_sample_rows = settings["profile_sample_rows"]
     max_labels = settings["max_labels"]
     max_dim_card = settings["max_dim_cardinality"]
     open_fn = connector_for or (lambda target: open_connector(target, config))
+    certified_tables = _certified_table_refs(existing_pack)
+
     docs: list[dict[str, Any]] = []
     value_roles: dict[str, list[str]] = {}
     value_domains: dict[str, list[str]] = {}
-    pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]], set[str]]] = []
+    pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]], set[str], list[tuple[str, dict[str, Any]]] | None]] = []
     schemas: list[tuple[Any, list[tuple[str, str, bool]], list[dict[str, str]]]] = []
+    table_by_ref: dict[str, Table] = {}
     pk_by_table: dict[str, str] = {}
     pks_by_table: dict[str, list[str]] = {}
     for table in catalog.tables:
@@ -453,8 +634,87 @@ def profile_catalog(
             pks_by_table[table.ref] = pks
             if len(pks) == 1:
                 pk_by_table[table.ref] = pks[0]
+        table_by_ref[table.ref] = table
         schemas.append((table, columns, foreign_keys))
-    for table, columns, foreign_keys in schemas:
+
+    active_schemas = [(t, cols, fks) for t, cols, fks in schemas if t.ref not in certified_tables]
+    all_fks_by_ref: dict[str, list[dict[str, str]]] = {}
+    for table, columns, foreign_keys in active_schemas:
+        all_fks_by_ref[table.ref] = list(foreign_keys) + _infer_implicit_fks(
+            table, columns, foreign_keys, schemas, pk_by_table, sample_rows, config, open_fn,
+        )
+
+    # NVIDIA 模式：先跑纯客观 SQL 探针，再按表调用 LLM 做语义分类
+    probes_by_ref: dict[str, dict[str, Any]] = {}
+    cls_by_ref: dict[str, dict[str, Any]] = {}
+    if complete_fn is not None and active_schemas:
+        sys_desc = {str(s.get("system_id") or ""): str(s.get("description") or "") for s in catalog.systems}
+        entries = []
+        for table, columns, _fks in active_schemas:
+            fk_cols = {str(fk.get("column") or "") for fk in all_fks_by_ref[table.ref]}
+            probe = probe_table_stats(
+                table,
+                columns,
+                fk_cols,
+                sample_rows=sample_rows,
+                profile_sample_rows=profile_sample_rows,
+                max_dim_cardinality=max_dim_card,
+                hard_pii_patterns=settings["hard_pii_patterns"],
+                config=config,
+                connector_for=open_fn,
+            )
+            probes_by_ref[table.ref] = probe
+            entries.append((table, columns, fk_cols, probe, sys_desc.get(table.system_id, "")))
+        cls_by_ref = classify_table_semantics(entries, complete_fn, stats=classify_stats)
+
+    unique_cache: dict[tuple[str, str], bool] = {}
+    for table, columns, _foreign_keys in active_schemas:
+        all_fks = all_fks_by_ref[table.ref]
+        fk_cols = {str(fk.get("column") or "") for fk in all_fks}
+        pks = pks_by_table.get(table.ref, [])
+
+        for fk in all_fks:
+            dest_ref = fk["references_table"]
+            if "." not in dest_ref:
+                dest_ref = f"{table.system_id}.{dest_ref}"
+            dest_tbl = table_by_ref.get(dest_ref)
+            dest_unique = (
+                _column_is_unique(dest_tbl, fk["references_column"], pk_by_table, unique_cache, config, open_fn)
+                if dest_tbl is not None
+                else pk_by_table.get(dest_ref) == fk["references_column"]
+            )
+            src_unique = pk_by_table.get(table.ref) == fk["column"]
+            docs.append(_link(table, fk, pk_by_table, dest_unique=dest_unique, src_unique=src_unique))
+            rev = _reverse_link(table, fk, pk_by_table, dest_unique=dest_unique, src_unique=src_unique)
+            if rev is not None:
+                docs.append(rev)
+
+        table_cls = cls_by_ref.get(table.ref)
+        if table_cls is not None:
+            probe = probes_by_ref[table.ref]
+            labels, additive_measures = _emit_llm_classified_table(
+                table,
+                columns,
+                pks,
+                fk_cols,
+                probe,
+                table_cls,
+                max_labels=max_labels,
+                max_dim_card=max_dim_card,
+                docs=docs,
+                value_roles=value_roles,
+                value_domains=value_domains,
+            )
+            pending.append((table, columns, labels, fk_cols, additive_measures))
+            for col_name, st in (probe.get("columns") or {}).items():
+                id_vals = st.get("identifier_values") or []
+                if id_vals and col_name not in fk_cols:
+                    pattern = _identifier_regex(id_vals)
+                    if pattern:
+                        docs.append(_identifier(table, col_name, pattern))
+            continue
+
+        # 离线兜底路径（或单表 LLM 分类失败时的平滑降级）
         labels, medium_dims, identifiers = _sampled_labels(
             table,
             columns,
@@ -465,18 +725,9 @@ def profile_catalog(
             open_fn,
             max_dim_cardinality=max_dim_card,
         )
-        pks = pks_by_table.get(table.ref, [])
         if pks:
             docs.append(_entity(table, pks[0], columns))
             docs.append(_count_metric(table, pks))
-        all_fks = list(foreign_keys) + _infer_implicit_fks(
-            table, columns, foreign_keys, schemas, pk_by_table, sample_rows, config, open_fn,
-        )
-        for fk in all_fks:
-            docs.append(_link(table, fk, pk_by_table))
-            rev = _reverse_link(table, fk, pk_by_table)
-            if rev is not None:
-                docs.append(rev)
         emitted_dims: set[str] = set()
         for name, values in labels.items():
             doc = _dimension(table, name, values)
@@ -499,19 +750,19 @@ def profile_catalog(
             elif _is_year_column(col_name, col_type):
                 docs.append(_dimension(table, col_name, []))
                 emitted_dims.add(col_name)
-        fk_cols = {str(fk.get("column") or "") for fk in all_fks}
-        pending.append((table, columns, labels, fk_cols))
+        pending.append((table, columns, labels, fk_cols, None))
         for name, values in identifiers.items():
             if name in fk_cols:
                 continue
             pattern = _identifier_regex(values)
             if pattern:
                 docs.append(_identifier(table, name, pattern))
+
     shared = {
         value for value, roles in value_roles.items()
         if len(dict.fromkeys(roles)) > 1
     }
-    for table, columns, labels, fk_cols in pending:
+    for table, columns, labels, fk_cols, llm_measures in pending:
         # 同一个值出现在两列里是角色歧义，不当成指标口径。
         private = {
             name: values for name, values in labels.items()
@@ -524,6 +775,7 @@ def profile_catalog(
             settings["metric_question"],
             fk_cols=fk_cols,
             non_measure_patterns=settings["non_measure_patterns"],
+            approved_measures=llm_measures,
         ))
     for value, roles in value_roles.items():
         unique = list(dict.fromkeys(roles))
@@ -648,6 +900,8 @@ def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"config.ontology_profile.{key} is required")
     sample_rows = int(raw["sample_rows"])
     sample_max = int(raw["sample_rows_max"])
+    profile_sample_rows = int(raw.get("profile_sample_rows", 1000))
+    profile_sample_max = int(raw.get("profile_sample_rows_max", 10000))
     max_labels = int(raw["max_distinct_labels"])
     label_max = int(raw["max_distinct_labels_max"])
     max_dim_card = int(raw.get("max_dimension_cardinality", 500))
@@ -656,6 +910,8 @@ def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
     value_question = str(raw["value_question"] or "").strip()
     if sample_max < 1 or not 1 <= sample_rows <= sample_max:
         raise ValueError("ontology_profile.sample_rows must be between 1 and sample_rows_max")
+    if profile_sample_max < 1 or not 1 <= profile_sample_rows <= profile_sample_max:
+        raise ValueError("ontology_profile.profile_sample_rows must be between 1 and profile_sample_rows_max")
     if label_max < 1 or not 1 <= max_labels <= label_max:
         raise ValueError("ontology_profile.max_distinct_labels must be between 1 and max_distinct_labels_max")
     if max_dim_card_max < max_labels or not max_labels <= max_dim_card <= max_dim_card_max:
@@ -668,17 +924,23 @@ def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
         raw.get("non_dimension_column_patterns"),
         "config.ontology_profile.non_dimension_column_patterns",
     )
+    hard_pii_patterns = _compile_regex_list(
+        raw.get("hard_pii_column_patterns"),
+        "config.ontology_profile.hard_pii_column_patterns",
+    )
     non_measure_patterns = _compile_regex_list(
         raw.get("non_measure_column_patterns"),
         "config.ontology_profile.non_measure_column_patterns",
     )
     return {
         "sample_rows": sample_rows,
+        "profile_sample_rows": profile_sample_rows,
         "max_labels": max_labels,
         "max_dim_cardinality": max_dim_card,
         "metric_question": metric_question,
         "value_question": value_question,
         "non_dim_patterns": non_dim_patterns,
+        "hard_pii_patterns": hard_pii_patterns,
         "non_measure_patterns": non_measure_patterns,
     }
 
@@ -896,7 +1158,14 @@ def _time_dimension(table: Table, column: str) -> dict[str, Any]:
     )
 
 
-def _link(table: Table, fk: dict[str, str], pk_by_table: dict[str, str] | None = None) -> dict[str, Any]:
+def _link(
+    table: Table,
+    fk: dict[str, str],
+    pk_by_table: dict[str, str] | None = None,
+    *,
+    dest_unique: bool | None = None,
+    src_unique: bool | None = None,
+) -> dict[str, Any]:
     dest_table = fk["references_table"]
     if "." not in dest_table:
         dest_table = f"{table.system_id}.{dest_table}"
@@ -910,20 +1179,37 @@ def _link(table: Table, fk: dict[str, str], pk_by_table: dict[str, str] | None =
     }
     if fk.get("inferred"):
         spec["inferred_fk"] = True
-    if pk_by_table and pk_by_table.get(dest_table) == fk["references_column"]:
-        spec["suggested_cardinality"] = "one_to_one" if pk_by_table.get(table.ref) == fk["column"] else "many_to_one"
+    is_dest_uniq = dest_unique if dest_unique is not None else bool(
+        pk_by_table and pk_by_table.get(dest_table) == fk["references_column"]
+    )
+    is_src_uniq = src_unique if src_unique is not None else bool(
+        pk_by_table and pk_by_table.get(table.ref) == fk["column"]
+    )
+    if is_dest_uniq:
+        spec["suggested_cardinality"] = "one_to_one" if is_src_uniq else "many_to_one"
     return _doc("entity_set_link", name, table.system_id, spec)
 
 
 def _reverse_link(
-    table: Table, fk: dict[str, str], pk_by_table: dict[str, str] | None = None,
+    table: Table,
+    fk: dict[str, str],
+    pk_by_table: dict[str, str] | None = None,
+    *,
+    dest_unique: bool | None = None,
+    src_unique: bool | None = None,
 ) -> dict[str, Any] | None:
-    """为指向父表主键的外键补一条父→子候选边（供 master_detail 使用），仍保持 status=candidate。"""
+    """为指向父表唯一键的外键补一条父→子候选边（供 master_detail 使用），仍保持 status=candidate。"""
     dest_table = fk["references_table"]
     if "." not in dest_table:
         dest_table = f"{table.system_id}.{dest_table}"
-    if not pk_by_table or pk_by_table.get(dest_table) != fk["references_column"]:
+    is_dest_uniq = dest_unique if dest_unique is not None else bool(
+        pk_by_table and pk_by_table.get(dest_table) == fk["references_column"]
+    )
+    if not is_dest_uniq:
         return None
+    is_src_uniq = src_unique if src_unique is not None else bool(
+        pk_by_table and pk_by_table.get(table.ref) == fk["column"]
+    )
     parent_short = dest_table.rsplit(".", 1)[-1]
     name = _stem(f"{table.system_id}_{parent_short}_to_{table.name}")
     spec: dict[str, Any] = {
@@ -935,7 +1221,7 @@ def _reverse_link(
     }
     if fk.get("inferred"):
         spec["inferred_fk"] = True
-    if pk_by_table.get(table.ref) == fk["column"]:
+    if is_src_uniq:
         spec["suggested_cardinality"] = "one_to_one"
     return _doc("entity_set_link", name, table.system_id, spec)
 
@@ -1021,33 +1307,37 @@ def _metric_drafts(
     *,
     fk_cols: set[str] | None = None,
     non_measure_patterns: tuple[re.Pattern[str], ...] = (),
+    approved_measures: list[tuple[str, dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """为每个非主键/非外键/非 ID/非序号的数值度量起草无过滤基础 SUM 候选，并按少取值文本列拆出按值候选。"""
+    """为每个核准的可累加数值度量起草无过滤基础 SUM 候选，并按少取值文本列拆出按值候选。"""
     excluded = fk_cols or set()
-    numeric = [
-        name for name, typ, is_pk in columns
-        if not is_pk
-        and not _is_id_column(name, excluded)
-        and _base_type(typ) in _NUMERIC
-        and not _matches_any(name, non_measure_patterns)
-    ]
+    if approved_measures is not None:
+        measure_entries: list[tuple[str, dict[str, Any]]] = list(approved_measures)
+    else:
+        measure_entries = [
+            (name, {})
+            for name, typ, is_pk in columns
+            if not is_pk
+            and not _is_id_column(name, excluded)
+            and _base_type(typ) in _NUMERIC
+            and not _matches_any(name, non_measure_patterns)
+        ]
     drafts: list[dict[str, Any]] = []
-    for measure in numeric:
+    for measure, meta in measure_entries:
         base_name = _stem(f"{table.system_id}_{table.name}_{measure}")
-        drafts.append(_doc(
-            "metric_set",
-            base_name,
-            table.system_id,
-            {
-                "aliases": list(dict.fromkeys([f"{table.name}_{measure}", measure])),
-                "model": table.ref,
-                "measure": measure,
-                "aggregation": "sum",
-                "grain": table.grain or f"one row per {table.name}",
-                "status": "candidate",
-                "source": "ontology_profile",
-            },
-        ))
+        extra_aliases = list(meta.get("aliases") or [])
+        base_spec: dict[str, Any] = {
+            "aliases": list(dict.fromkeys([f"{table.name}_{measure}", measure, *extra_aliases])),
+            "model": table.ref,
+            "measure": measure,
+            "aggregation": "sum",
+            "grain": table.grain or f"one row per {table.name}",
+            "status": "candidate",
+            "source": "ontology_profile",
+        }
+        if meta.get("description"):
+            base_spec["description"] = str(meta["description"])
+        drafts.append(_doc("metric_set", base_name, table.system_id, base_spec))
         grouped: list[tuple[str, str]] = []
         for filter_column, values in labels.items():
             if filter_column == measure:
@@ -1187,14 +1477,25 @@ def enrich_proposals(
     batch_size: int = 6,
     catalog: Catalog | None = None,
     stats: dict[str, int] | None = None,
+    skip_enriched: bool = False,
 ) -> list[dict[str, Any]]:
     """离线分批调用 LLM 为 candidate 指标/维度/实体/关联起草双语业务名词 aliases、display_name、value_labels 与 description。
     绝不修改 status（保持 candidate）、物理列或过滤口径；单批解析/截断失败时自动二分重试，避免静默丢批。"""
-    targets = [
-        doc for doc in docs
-        if doc.get("kind") in {"metric_set", "dimension", "entity_set", "entity_set_link"}
-        and str((doc.get("spec") or {}).get("status") or "").casefold() == "candidate"
-    ]
+    def _needs_enrich(doc: dict[str, Any]) -> bool:
+        if doc.get("kind") not in {"metric_set", "dimension", "entity_set", "entity_set_link"}:
+            return False
+        spec = doc.get("spec") or {}
+        if str(spec.get("status") or "").casefold() != "candidate":
+            return False
+        if not skip_enriched:
+            return True
+        if doc["kind"] == "entity_set":
+            return not (spec.get("display_name") and spec.get("description"))
+        if doc["kind"] == "entity_set_link":
+            return not (spec.get("aliases") and spec.get("description"))
+        return not spec.get("description")
+
+    targets = [doc for doc in docs if _needs_enrich(doc)]
     if stats is not None:
         stats.update({"targets": len(targets), "enriched": 0, "failed_batches": 0})
     if not targets:

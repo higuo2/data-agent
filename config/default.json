@@ -90,6 +90,8 @@
   "ontology_profile": {
     "sample_rows": 20,
     "sample_rows_max": 100,
+    "profile_sample_rows": 1000,
+    "profile_sample_rows_max": 10000,
     "max_distinct_labels": 6,
     "max_distinct_labels_max": 50,
     "max_dimension_cardinality": 500,
@@ -103,11 +105,14 @@
       "(_bak|_tmp|_temp|_backup)$"
     ],
     "non_dimension_column_patterns": [
-      "(^|_)(email|mail|phone|tel|mobile|name|full_name|first_name|last_name|forename|surname|username|password|token|secret|address|street|url|uri|text|note|memo|comment|description)(_|$)"
+      "(^|_)(email|mail|phone|tel|mobile|name|full_name|username|password|token|secret|address|street|url|uri|text|note|memo|comment|description)(_|$)"
+    ],
+    "hard_pii_column_patterns": [
+      "(^|_)(email|mail|phone|tel|mobile|password|passwd|token|secret|ssn|id_card)(_|$)"
     ],
     "non_measure_column_patterns": [
-      "^(year|month|day|week|quarter|lat|latitude|lng|lon|longitude|alt|altitude|rank|grid|position|number|num|lap|stop|round|zip|postal|code|status|type|flag|seq|sequence|index|idx|order|sort|priority|level|version|age)$",
-      "(^|_)(year|month|day|lat|latitude|lng|lon|longitude|alt|altitude|rank|grid|position|number|lap|stop|round|zip|postal|code|flag|seq|sequence|index|idx|order|version)$",
+      "^(year|month|day|week|quarter|lat|latitude|lng|lon|longitude|zip|postal|code|status|type|flag|seq|sequence|index|idx|version)$",
+      "(^|_)(year|month|day|lat|latitude|lng|lon|longitude|zip|postal|code|flag|seq|sequence|index|idx|version)$",
       "^(is|has)_"
     ]
   },

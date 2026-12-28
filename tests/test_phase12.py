@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "enterprise_data_agent"
 
 _PACKAGES = {
-    "catalog": {"__init__.py", "catalog.py", "umodel.py", "ontology_profile.py"},
+    "catalog": {"__init__.py", "catalog.py", "umodel.py", "ontology_profile.py", "semantic_compiler.py"},
     "retrieve": {"__init__.py", "routing.py", "retrieval.py", "linking.py", "ambiguity.py", "preflight.py"},
     "plan": {
         "__init__.py",

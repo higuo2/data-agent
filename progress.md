@@ -30,10 +30,10 @@
 
 ## 二、当前状态（2026-12-28）
 
-- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + Auto-Ontology 4 项通用自动化升级 + Embedding 网关解耦）**。
+- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + 借鉴 NVIDIA Auto-Ontology 的「SQL 客观统计探针 + 按表 LLM 语义分类 + 宽表分片 + 增量编译」+ Embedding 网关解耦）**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **343 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **342 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **344 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **343 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（7 系统：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` MySQL 同目录共存校验全绿，已含 `metric.grain` vs `table.grain` 静态粒度检查）
   - **正式 72 题多引擎 Golden Eval v2 大盘**（`testdata/golden_eval.json`，覆盖 **7 套真实业务系统 / 42 张表** 与 5 个独立能力桶：`retrieval` 8 题 + `answer_accuracy` 35 题 + `advanced_analytics` 9 题 + `multi_turn` 5 组多轮 + `redline_routing` 15 题，含从真库查出的 `expected_values` 数值真值断言，不以金 SQL 字符串匹配为通过条件）：
     - **检索模式（`--mode retrieval`，仅评含真实系统/表标注的 58 题，其余 14 道非检索红线/路由题显式标为 `skipped_in_retrieval`，答题/红线指标为 `N/A`）**：
@@ -62,7 +62,8 @@ src/enterprise_data_agent/
   catalog/
     catalog.py                   # 目录加载、路径边界校验、公共 identifier/采样工具
     umodel.py                    # UModel YAML pack 加载、合并与 pack 合法性校验
-    ontology_profile.py          # 只读扫库反推 catalog 与起草 candidate 候选包
+    ontology_profile.py          # 只读扫库反推 catalog、候选包起草、增量过滤与安全批量 promote
+    semantic_compiler.py         # 借鉴 NVIDIA Auto-Ontology：SQL 客观统计探针（含 PII 样本扣留）+ 按表 LLM 语义分类与宽表按列分片
   retrieve/
     routing.py                   # 规则意图路由（含编号正则识别）
     retrieval.py                 # 三级词法检索（含关系别名 IDF 加权与 source_keys 传播）
@@ -168,9 +169,9 @@ src/enterprise_data_agent/
 
 ### 当前优先级：聚焦 Agent 核心质量（Phase 17 HTTP 服务按用户决定暂缓）
 
-- **已完成**：第一至四刀、组合 A（多轮记忆 + 原生 Function Calling）、彻底单轨化（退役 `lexical_legacy.json` 与 `char_fold`）、组合 B（`HAVING`/`MIN-MAX`/同表多指标 + 溯源/数值落地校验 + 0 行自检/集中度洞察）、通用目录/本体采集升级（`TABLE_COMMENT` + BIRD/通用 CSV `--descriptions` + `--mysql` + `--enrich` + 排除外键垃圾指标 + 截断二分重试）、Auto-Ontology 4 项通用自动化升级（复合主键 `aggregation: count`、无过滤基础 `SUM` + 配置化 `non_measure_column_patterns` + MySQL `bigint`/驼峰 ID 识别、中基数分类维与整数 `year` 分组维、`cli promote --safe-only` 自动跳过无保护 `one_to_many` 边）、Embedding 独立环境变量解耦（`OPENAI_EMBEDDING_BASE_URL` / `OPENAI_EMBEDDING_API_KEY`）、`bird_financial` & `bird_student_club` 官方 BIRD 语义补齐、零证据闸高阈值向量兜底、Golden Eval v2（72 题 × 5 能力桶 + 真值断言）及红队审计收口（诚实 retrieval 评分、非精确问候路由、双 Prompt 瘦身约 60%）。
+- **已完成**：第一至四刀、组合 A（多轮记忆 + 原生 Function Calling）、彻底单轨化（退役 `lexical_legacy.json` 与 `char_fold`）、组合 B（`HAVING`/`MIN-MAX`/同表多指标 + 溯源/数值落地校验 + 0 行自检/集中度洞察）、通用目录/本体采集升级（`TABLE_COMMENT` + BIRD/通用 CSV `--descriptions` + `--mysql` + `--enrich` + 排除外键垃圾指标 + 截断二分重试）、**借鉴 NVIDIA Auto-Ontology 的离线语义编译器**（`semantic_compiler.py`：SQL 客观统计探针 + 硬 PII 样本扣留 + 按表 LLM 语义分类区分可累加/快照/非度量数值/实体维/个人 PII + 宽表按列自动分片 + `--existing-pack` 增量编译 + `cli promote --safe-only`；已清空领域特化正则并冻结离线兜底，在 `bird_formula_1` 13 表 / `bird_california_schools` 49 列宽表 / `rms` 3 个异构真实库上零改代码盲测全绿且 `validate` 0 error）、Embedding 独立环境变量解耦（`OPENAI_EMBEDDING_BASE_URL` / `OPENAI_EMBEDDING_API_KEY`）、`bird_financial` & `bird_student_club` 官方 BIRD 语义补齐、零证据闸高阈值向量兜底、Golden Eval v2（72 题 × 5 能力桶 + 真值断言）及红队审计收口。
 - **紧邻下一步（可按需继续）**：
-  1. 完成第 3 个 BIRD MySQL 库 `bird_formula_1`（13 表 / ~49.3 万行 / 21 外键）的 Step 5 人审升格（`cli promote --accept-suggested --safe-only`）与多库共存联调（当前已在本地验证 `out/profile_bird_formula_1/` 85/85 候选零失败，dry-run `--safe-only` 升格 66/85 且 `validate` 0 error，待用户确认并合入 `models/bird_formula_1/` 与共存目录）。
+  1. 完成第 3 个 BIRD MySQL 库 `bird_formula_1`（13 表 / ~49.3 万行 / 21 外键）的 Step 5 人审升格（`cli promote --accept-suggested --safe-only`）与多库共存联调（当前新语义编译器已产出 `out/profile_bird_formula_1/` 85 份精准候选：`constructors.name`/`circuits.name`/`races.name` 保留为维度、`forename`/`surname` 自动拦截、`driverstandings`/`constructorstandings` 快照自动跳过 `SUM`、dry-run `--safe-only` `validate` 0 error）。
   2. 使用解耦后的 SiliconFlow `BAAI/bge-m3` + Chat 网关跑一轮真 Hybrid + LLM 的 72 题 Golden Eval v2，对比纯词法回退基线（61/72）。
   3. 后续按需推进：真实多库规模扩容（接入更多 BIRD MySQL 库，不靠合成目录）、VQR 动态认证示例库，或重启 Phase 17 HTTP 服务 / Phase 18 企业控制。
 

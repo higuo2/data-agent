@@ -1448,10 +1448,10 @@ def test_golden_eval_v2_expected_values_multi_turn_and_buckets(config):
 
 
 def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(tmp_path):
-    """回归 4 项通用 Auto-Ontology 升级：
+    """回归离线兜底模式 4 项通用升级：
     1) 复合主键表起草 aggregation: count（COUNT(*)），不再用首列 count_distinct 算错行总数；
-    2) 无低基数枚举列的事实表也能自动起草无过滤基础 SUM 候选，且按配置跳过 year/lat/rank/positionOrder/camelCaseId 等非度量列；
-    3) 中基数分类文本列（>max_distinct_labels 且 <=max_dimension_cardinality）与整数 year 列自动起草普通分组维（不灌枚举值进 aliases），且排除数字占比过半的混合列与 forename/surname；
+    2) 无低基数枚举列的事实表也能自动起草无过滤基础 SUM 候选，且按极简通用配置跳过 year/lat/lng/zip/is_active/FK；
+    3) 中基数分类文本列（>max_distinct_labels 且 <=max_dimension_cardinality）与整数 year 列自动起草普通分组维（不灌枚举值进 aliases），且排除数字占比过半的混合列与 url；
     4) cli promote --safe-only 自动跳过无保护的 one_to_many 反向边，升格后 cli validate 直接 0 error。"""
     import sqlite3
     from enterprise_data_agent.catalog import Catalog, profile_catalog, validate_pack
@@ -1467,18 +1467,18 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
                 country TEXT NOT NULL,
                 lat DOUBLE,
                 lng DOUBLE,
+                zip BIGINT,
                 url TEXT
             );
             CREATE TABLE matches (
                 matchId BIGINT PRIMARY KEY,
                 venueId BIGINT NOT NULL REFERENCES venues(venueId),
                 year BIGINT NOT NULL,
-                round BIGINT NOT NULL
+                is_active BIGINT NOT NULL
             );
             CREATE TABLE players (
                 playerId BIGINT PRIMARY KEY,
-                forename TEXT NOT NULL,
-                surname TEXT NOT NULL,
+                name TEXT NOT NULL,
                 nationality TEXT NOT NULL
             );
             CREATE TABLE scores (
@@ -1486,8 +1486,6 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
                 matchId BIGINT NOT NULL REFERENCES matches(matchId),
                 playerId BIGINT NOT NULL REFERENCES players(playerId),
                 points DOUBLE NOT NULL,
-                positionOrder BIGINT NOT NULL,
-                rank BIGINT NOT NULL,
                 positionText TEXT NOT NULL
             );
             CREATE TABLE splits (
@@ -1501,25 +1499,25 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
         )
         countries = ["UK", "Italy", "Spain", "France", "Germany", "Japan", "Brazil", "Canada", "Mexico", "Austria"]
         conn.executemany(
-            "INSERT INTO venues VALUES (?, ?, ?, ?, ?)",
-            [(i + 1, c, 40.0 + i, 10.0 + i, f"https://example.com/{i}") for i, c in enumerate(countries)],
+            "INSERT INTO venues VALUES (?, ?, ?, ?, ?, ?)",
+            [(i + 1, c, 40.0 + i, 10.0 + i, 10000 + i, f"https://example.com/{i}") for i, c in enumerate(countries)],
         )
         conn.executemany(
             "INSERT INTO matches VALUES (?, ?, ?, ?)",
-            [(101, 1, 2023, 1), (102, 2, 2024, 2)],
+            [(101, 1, 2023, 1), (102, 2, 2024, 1)],
         )
         nats = ["British", "Italian", "Spanish", "French", "German", "Japanese", "Brazilian", "Canadian", "Mexican"]
         conn.executemany(
-            "INSERT INTO players VALUES (?, ?, ?, ?)",
-            [(i + 1, f"First{i}", f"Last{i}", n) for i, n in enumerate(nats)],
+            "INSERT INTO players VALUES (?, ?, ?)",
+            [(i + 1, f"Player {i}", n) for i, n in enumerate(nats)],
         )
         conn.executemany(
-            "INSERT INTO scores VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO scores VALUES (?, ?, ?, ?, ?)",
             [
-                (1, 101, 1, 25.0, 1, 1, "1"),
-                (2, 101, 2, 18.0, 2, 2, "2"),
-                (3, 102, 1, 15.0, 3, 3, "3"),
-                (4, 102, 3, 12.0, 4, 4, "R"),
+                (1, 101, 1, 25.0, "1"),
+                (2, 101, 2, 18.0, "2"),
+                (3, 102, 1, 15.0, "3"),
+                (4, 102, 3, 12.0, "R"),
             ],
         )
         # 复合主键 splits：只有 2 个不同 matchId，但有 4 条真实记录
@@ -1549,7 +1547,7 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
     assert metrics_by_name["league_splits_count"]["aggregation"] == "count"
     assert metrics_by_name["league_matches_count"]["aggregation"] == "count_distinct"
 
-    # 2) 无过滤基础 SUM 自动起草 points / milliseconds，并排除 lat/lng/year/round/positionOrder/rank/FK
+    # 2) 无过滤基础 SUM 自动起草 points / milliseconds，并排除 lat/lng/zip/year/is_active/FK
     sum_metrics = {k: v for k, v in metrics_by_name.items() if v.get("aggregation") == "sum"}
     assert "league_scores_points" in sum_metrics
     assert "filters" not in sum_metrics["league_scores_points"]
@@ -1557,14 +1555,13 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
     sum_measures = {v["measure"] for v in sum_metrics.values()}
     assert sum_measures == {"points", "milliseconds"}
 
-    # 3) 中基数分类维 country / nationality 与整数 year 维自动起草（不灌值、非 time_role），且跳过 forename/surname/url/positionText
+    # 3) 中基数分类维 country / nationality 与整数 year 维自动起草（不灌值、非 time_role），且跳过 name/url/positionText
     dims_by_field = {d["spec"]["field"]: d["spec"] for d in docs if d["kind"] == "dimension"}
     assert dims_by_field["league.venues.country"]["aliases"] == ["country"]
     assert dims_by_field["league.players.nationality"]["aliases"] == ["nationality"]
     assert dims_by_field["league.matches.year"]["aliases"] == ["year"]
     assert not dims_by_field["league.matches.year"].get("time_role")
-    assert "league.players.forename" not in dims_by_field
-    assert "league.players.surname" not in dims_by_field
+    assert "league.players.name" not in dims_by_field
     assert "league.venues.url" not in dims_by_field
     assert "league.scores.positionText" not in dims_by_field
 
@@ -1602,4 +1599,182 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
     )
     assert res_sum.decision == "execute"
     assert dict((row[1], row[0]) for row in res_sum.execution["rows"]) == {2023: 43.0, 2024: 27.0}
+
+
+def test_nvidia_style_semantic_compiler_pii_snapshot_entity_name_and_incremental(tmp_path):
+    """验证借鉴 NVIDIA Auto-Ontology 的「SQL 客观统计探针 + 按表 LLM 语义分类 + 增量编译」：
+    1) 硬 PII（email）样本值绝不发给 LLM，也绝不入 YAML；
+    2) 无需任何行业正则：LLM 精准保留实体名（teams.name）作维度、屏蔽人名（patients.name/forename）、跳过 bed_no/grid 非度量列、屏蔽累计快照表（standings.points）SUM；
+    3) 代码层白名单/类型/快照守卫拦截模型幻觉列、把文本列错标 additive_measure、或在 snapshot 表上强标 additive_measure；
+    4) existing_pack 增量编译跳过已 certified 表，只对新表起草候选。"""
+    import sqlite3
+    from enterprise_data_agent.catalog import Catalog, profile_catalog, promote_directory, validate_pack, write_proposals
+    from enterprise_data_agent.cli import main as cli_main
+
+    db = tmp_path / "mixed.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE teams (
+                teamId BIGINT PRIMARY KEY,
+                name TEXT NOT NULL,
+                country TEXT NOT NULL
+            );
+            CREATE TABLE patients (
+                patientId BIGINT PRIMARY KEY,
+                name TEXT NOT NULL,
+                forename TEXT NOT NULL,
+                email TEXT NOT NULL,
+                bed_no BIGINT NOT NULL,
+                bill_amount DOUBLE NOT NULL
+            );
+            CREATE TABLE standings (
+                standingId BIGINT PRIMARY KEY,
+                teamId BIGINT NOT NULL REFERENCES teams(teamId),
+                points DOUBLE NOT NULL
+            );
+            INSERT INTO teams VALUES (1, 'Ferrari', 'Italy'), (2, 'McLaren', 'UK');
+            INSERT INTO patients VALUES
+                (1, '张伟', 'Wei', 'wei@hospital.org', 101, 500.0),
+                (2, '李娜', 'Na', 'na@hospital.org', 102, 800.0);
+            INSERT INTO standings VALUES (1, 1, 120.0), (2, 1, 145.0), (3, 2, 98.0);
+            """
+        )
+
+    cfg_path = ROOT / "config" / "default.json"
+    cat_path = tmp_path / "catalog.json"
+    assert cli_main(["catalog", "--config", str(cfg_path), "--out", str(cat_path), "--system", f"mixed={db}"]) == 0
+    config = json.loads(cfg_path.read_text(encoding="utf-8"))
+    catalog = Catalog.load(cat_path, require_ontology=False)
+
+    sent_payloads: list[str] = []
+
+    def fake_classifier(messages):
+        user_text = messages[1]["content"]
+        sent_payloads.append(user_text)
+        items = json.loads(user_text)
+        # 验证批量失败时自动二分重试
+        if len(items) > 1:
+            raise ValueError("simulated_truncation")
+        tbl = items[0]["table_ref"]
+        if tbl == "mixed.teams":
+            return {
+                "mixed.teams": {
+                    "entity_display_name": "车队",
+                    "table_kind": "entity_dimension",
+                    "description": "车队主表 | Racing teams",
+                    "count_metric_aliases": ["车队数", "team count"],
+                    "columns": {
+                        "name": {"role": "dimension", "aliases": ["车队名称", "team name"], "description": "车队全称"},
+                        "country": {"role": "dimension", "aliases": ["国家", "country"], "description": "所属国家"},
+                        "ghost_col": {"role": "additive_measure", "aliases": ["幻觉列"]},
+                    },
+                }
+            }
+        if tbl == "mixed.patients":
+            return {
+                "mixed.patients": {
+                    "entity_display_name": "患者",
+                    "table_kind": "event_fact",
+                    "description": "患者账单 | Patient records",
+                    "count_metric_aliases": ["患者数"],
+                    "columns": {
+                        "name": {"role": "pii_personal", "aliases": ["姓名"]},
+                        "forename": {"role": "pii_personal", "aliases": ["名"]},
+                        "email": {"role": "dimension", "aliases": ["邮箱"]},  # 故意模拟模型错判，测代码层硬 PII 守卫
+                        "bed_no": {"role": "non_measure_numeric", "aliases": ["床位号"]},
+                        "bill_amount": {"role": "additive_measure", "aliases": ["账单金额", "bill amount"], "description": "单次账单金额"},
+                    },
+                }
+            }
+        if tbl == "mixed.standings":
+            return {
+                "mixed.standings": {
+                    "entity_display_name": "积分榜",
+                    "table_kind": "snapshot_or_cumulative",
+                    "description": "累计积分快照 | Cumulative standings",
+                    "count_metric_aliases": ["积分榜记录数"],
+                    "columns": {
+                        # 故意标 additive_measure，测代码层 snapshot_or_cumulative 守卫强制拦截跨行 SUM
+                        "points": {"role": "additive_measure", "aliases": ["累计积分"]},
+                    },
+                }
+            }
+        return {}
+
+    stats: dict[str, int] = {}
+    docs = profile_catalog(catalog, config, complete_fn=fake_classifier, classify_stats=stats)
+    assert stats == {"tables": 3, "classified": 3, "failed_batches": 0}
+    assert all(d["spec"]["status"] == "candidate" for d in docs)
+
+    # 1) 硬 PII 样本值（email）绝不发给 LLM
+    joined_sent = "\n".join(sent_payloads)
+    assert "wei@hospital.org" not in joined_sent
+    assert "na@hospital.org" not in joined_sent
+
+    # 2) 实体名 teams.name 保留为维度且带双语别名；个人 PII（patients.name/forename/email）全部拦截
+    dims = {d["spec"]["field"]: d["spec"] for d in docs if d["kind"] == "dimension"}
+    assert "mixed.teams.name" in dims
+    assert "车队名称" in dims["mixed.teams.name"]["aliases"]
+    assert "mixed.patients.name" not in dims
+    assert "mixed.patients.forename" not in dims
+    assert "mixed.patients.email" not in dims
+
+    # 3) 仅 bill_amount 生成 SUM；bed_no、幻觉列 ghost_col、以及累计快照表 standings.points 全部被拦截
+    sum_metrics = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "metric_set" and d["spec"].get("aggregation") == "sum"}
+    assert set(sum_metrics.keys()) == {"mixed_patients_bill_amount"}
+    assert "账单金额" in sum_metrics["mixed_patients_bill_amount"]["aliases"]
+
+    # 4) 写出并安全升格后，再用 existing_pack 增量重扫：已认证表全部跳过（0 候选）
+    prop_dir = tmp_path / "proposals"
+    pack_dir = tmp_path / "pack"
+    write_proposals(docs, prop_dir)
+    promote_directory(prop_dir / "mixed", "qa", accept_suggested=True, safe_only=True, dest=pack_dir)
+    assert validate_pack(pack_dir, cat_path) == []
+
+    inc_docs = profile_catalog(catalog, config, complete_fn=fake_classifier, existing_pack=pack_dir)
+    assert inc_docs == []
+
+    # 5) 宽表按列自动分片（>15 列拆片调用并合并列分类结果，防 JSON 截断）
+    from enterprise_data_agent.catalog import classify_table_semantics
+    from enterprise_data_agent.catalog.catalog import Column, Table
+
+    wide_cols = [("id", "BIGINT", True)] + [(f"metric_{i}", "DOUBLE", False) for i in range(18)]
+    wide_tbl = Table(
+        system_id="wide",
+        name="big_fact",
+        description="宽表测试",
+        grain="one row per item",
+        database_file=tmp_path / "unused.sqlite",
+        columns=tuple(Column(name=n, data_type=t, primary_key=pk) for n, t, pk in wide_cols),
+        foreign_keys=(),
+    )
+    chunk_sizes: list[int] = []
+
+    def _wide_complete(messages):
+        item = json.loads(messages[1]["content"])[0]
+        cols = item["columns"]
+        chunk_sizes.append(len(cols))
+        return {
+            item["table_ref"]: {
+                "entity_display_name": "宽事实",
+                "table_kind": "event_fact",
+                "description": "宽事实表",
+                "count_metric_aliases": ["记录数"],
+                "columns": {c["name"]: {"role": "additive_measure", "aliases": [c["name"]]} for c in cols},
+            }
+        }
+
+    wstats: dict[str, int] = {}
+    wres = classify_table_semantics(
+        [(wide_tbl, wide_cols, set(), {"table": wide_tbl.ref, "columns": {}}, "wide sys")],
+        _wide_complete,
+        max_cols_per_call=10,
+        stats=wstats,
+    )
+    assert chunk_sizes == [10, 8]
+    assert wstats == {"tables": 1, "classified": 1, "failed_batches": 0}
+    assert len(wres["wide.big_fact"]["columns"]) == 18
+
+
 
