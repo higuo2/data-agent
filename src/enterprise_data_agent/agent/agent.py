@@ -625,8 +625,14 @@ class DataAgent:
                     "category must be one of smalltalk/unsupported/unsafe/denied and message must be non-empty",
                 )
                 return None
+            if category != "unsafe" and self._session.pending_clarification:
+                self._record_not_accepted(
+                    "respond_non_data", arguments,
+                    "pending clarification is active; call submit_semantic_query(question=...) with the user's answer instead of respond_non_data.",
+                )
+                return None
             if category != "unsafe" and any(
-                step["tool"] in {"discover_schema", "submit_semantic_query"} for step in self.steps
+                step["tool"] in {"search_systems", "discover_schema", "submit_semantic_query"} for step in self.steps
             ):
                 self._record_not_accepted(
                     "respond_non_data", arguments,

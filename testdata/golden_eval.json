@@ -1,6 +1,6 @@
 {
   "name": "data-agent-golden-eval-v2",
-  "description": "72-case multi-engine Golden Eval v2 suite across 7 systems (42 tables) and 5 capability buckets (retrieval, answer_accuracy, advanced_analytics, multi_turn, redline_routing). Ground-truth expected_values verified directly from live MySQL & SQLite databases; no BIRD gold SQL string matching.",
+  "description": "77-case multi-engine Golden Eval v2 suite across 8 systems (55 tables) and 5 capability buckets (retrieval, answer_accuracy, advanced_analytics, multi_turn, redline_routing). Ground-truth expected_values verified directly from live MySQL & SQLite databases; no BIRD gold SQL string matching.",
   "cases": [
     {"id": "BF01", "bucket": "answer_accuracy", "domain": "bird_financial", "source": "curated_mysql", "question": "按捷克大区统计银行贷款总额是多少？", "expected_system_id": "bird_financial", "expected_tables": ["bird_financial.loan", "bird_financial.district"], "expected_decisions": ["execute"], "expected_values": [19678848, 18081312, 13985304]},
     {"id": "BF02", "bucket": "answer_accuracy", "domain": "bird_financial", "source": "curated_mysql", "question": "按贷款状态统计贷款笔数。", "expected_system_id": "bird_financial", "expected_tables": ["bird_financial.loan"], "expected_decisions": ["execute"], "expected_values": [203, 31, 403, 45]},

@@ -519,14 +519,30 @@ def test_audit_cleanup_tool_native_routing_honest_retrieval_eval_and_slim_prompt
     assert mixed.execution is not None and mixed.execution["rows"] == [(6,)]
     assert any(s["tool"] == "respond_non_data" and s["observation"].get("accepted") is False for s in mixed.steps)
 
-    # After discover_schema on a data question, respond_non_data(unsupported/denied) is rejected so unmodeled metrics go through submit_semantic_query
+    # After search_systems/discover_schema on a data question, non-unsafe respond_non_data is rejected so unmodeled metrics go through submit_semantic_query
     unm = DataAgent(coexist, _enabled(config), FakeModel([
-        ToolChoice("discover_schema", {"question": "我们目前的 headcount 是多少？"}),
+        ToolChoice("search_systems", {"question": "我们目前的 headcount 是多少？"}),
         ToolChoice("respond_non_data", {"category": "unsupported", "message": "没有 HR 数据"}),
         ToolChoice("submit_semantic_query", {"question": "我们目前的 headcount 是多少？"}),
     ])).run("我们目前的 headcount 是多少？")
     assert unm.decision == "refused"
     assert any(s["tool"] == "respond_non_data" and s["observation"].get("accepted") is False for s in unm.steps)
+
+    # During clarification resume, non-unsafe respond_non_data is rejected so short answers like "卖方" cannot hijack the pending clarification
+    from enterprise_data_agent.plan import SessionState
+    clar_sess = SessionState()
+    c1 = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "按城市看，已签署的合同金额分别是多少？", "metric_id": "signed_contract_amount"}),
+    ])).run("按城市看，已签署的合同金额分别是多少？", session=clar_sess)
+    assert c1.decision == "clarify"
+    c2 = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("respond_non_data", {"category": "smalltalk", "message": "好的"}),
+        ToolChoice("submit_semantic_query", {"question": "卖方", "metric_id": "signed_contract_amount", "dimension_ids": ["seller_city"]}),
+        ToolChoice("execute_plan", {}),
+    ])).run("卖方", session=clar_sess)
+    assert c2.decision == "execute"
+    assert c2.execution is not None and c2.execution["ok"] is True
+    assert any(s["tool"] == "respond_non_data" and s["observation"].get("accepted") is False for s in c2.steps)
 
     # 2) Honest retrieval mode: non-retrieval redline/routing cases are skipped (passed=None), decision_accuracy=None
     ret_summary = evaluate_golden_cases(
