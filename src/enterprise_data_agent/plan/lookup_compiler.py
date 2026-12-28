@@ -13,7 +13,7 @@ from .aggregate_compiler import AggregatePlanCompiler
 from .plan_types import QueryPlan, QueryPlanValidation
 from .semantic import SemanticRequest
 from .slots import (
-    SessionState, _is_candidate, bind_in_values_dimension,
+    SessionState, _is_candidate,
     build_dimension_filter_clause, check_unknown_value_filters,
     dimension_evidence_score,
 )
@@ -171,7 +171,7 @@ class LookupPlanCompiler:
             "dimensions": [],
             "filters": filters,
             "time": None,
-            "currency_policy": self._agg._currency_or_none(question, fact),
+            "currency_policy": self._agg._currency_or_none(fact),
             "resolved_slots": {},
             "ambiguity_status": "not_applicable",
             "limit": eff_limit,
@@ -342,13 +342,7 @@ class LookupPlanCompiler:
                 return self._distinct_values_plan(fact, proj_dims, built_filters), "ready"
             return self._build_row_sample_plan(fact, built_filters, question=question, limit=slots.top_n), "ready"
         if slots.in_values:
-            if slots.source == "model":
-                return None, "dimension_filter_required"
-            bound_dim, vals = bind_in_values_dimension(proj_dims, slots.in_values, self._value_lookup, self._row_sample["limit"], self.config)
-            if bound_dim is None or not vals:
-                return None, "insufficient_evidence"
-            flt = {"field_id": str(bound_dim["field"]), "op": "eq" if len(vals) == 1 else "in", "value": vals[0] if len(vals) == 1 else vals}
-            return self._build_row_sample_plan(fact, [flt], question=question), "ready"
+            return None, "dimension_filter_required"
         if slots.source == "model":
             if not any(
                 dimension_evidence_score(question, d, self.catalog.ontology, self.metrics_by_id, (), self.config) > 0.0
@@ -375,10 +369,7 @@ class LookupPlanCompiler:
         *,
         active_request: SemanticRequest | None = None,
     ) -> tuple[QueryPlan | None, str]:
-        """恰好一个已解析实体、且列是认证键 → 点查。无 JOIN。
-
-        问句点到实体上声明的属性时只投影那些列。映射表按 valid_from/valid_to 和 as_of 取当前行。
-        """
+        """恰好一个已解析实体、且列是认证键 → 点查。无 JOIN；映射表按 valid_from/valid_to 和 as_of 取当前行。"""
         entities = [e for e in inspected.get("resolved_entities") or [] if int(e.get("rows") or 0) >= 1]
         if len(entities) == 2:
             mapped = [e for e in entities if self._agg._canonical_entity(str(e.get("table") or ""), mapping_only=True)]
@@ -407,7 +398,7 @@ class LookupPlanCompiler:
             validity, label = self._mapping_validity_and_label(canonical, fact, projection)
             if len(values) > 1 and col and col not in projection:
                 projection.insert(0, col)
-        currency, _ = self._agg._currency("", fact)
+        currency, _ = self._agg._currency(fact)
         cap = int(self.pcfg.get("identity_lookup_limit") or self.pcfg["point_lookup_limit"])
         flt = (
             {"field_id": f"{fact.ref}.{col}", "op": "in", "value": values}
@@ -577,7 +568,7 @@ class LookupPlanCompiler:
                 "resolution": "explicit_question",
                 "evidence_id": f"metric:{metric.get('id')}",
             }
-        currency, _ = self._agg._currency("", fact)
+        currency, _ = self._agg._currency(fact)
         return QueryPlan.from_json({
             "version": int(self.config.get("query_plan", {}).get("schema_version", 1)),
             "source_id": fact.system_id,

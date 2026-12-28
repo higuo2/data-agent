@@ -85,7 +85,6 @@ class QueryPlanner:
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
-        ignore_question_time: bool = False,
     ) -> PlanningResult:
         # 有未完成澄清则先吃用户回答；否则当新问题，清掉会话选择与上一问的语义请求。
         if session is None:
@@ -109,7 +108,6 @@ class QueryPlanner:
             cached_systems=cached_systems,
             cached_candidates=cached_candidates,
             cached_matches=cached_matches,
-            ignore_question_time=ignore_question_time,
         )
 
     def _resume(
@@ -158,7 +156,6 @@ class QueryPlanner:
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
-        ignore_question_time: bool = False,
     ) -> PlanningResult:
         # 路由 → 语义请求准入 → 澄清/红线 → 组计划 → 校验（可选执行）。单轨模型路径，无词法猜槽。
         if request is not None:
@@ -185,7 +182,7 @@ class QueryPlanner:
                 question, inspected, "refused", "dimension_filter_required",
                 session=session, request=active_request,
             )
-        # 财务汇率红线：要求折算/兑换币种且无汇率口径时必须澄清，不得静默换算。
+        # 财务汇率安全红线闸（非业务路由）：要求折算/兑换币种且无汇率口径时强制反问，绝不静默换算。
         if question_has_phrase(question, self.config, "fx_phrases"):
             text = str(self.pcfg.get("fx_question") or "").strip()
             if not text:
@@ -233,7 +230,6 @@ class QueryPlanner:
         built, reason = self._build(
             question, inspected, proposal, session,
             active_request=active_request, model_metric_dropped=model_metric_dropped,
-            ignore_question_time=ignore_question_time,
         )
         if built is None and reason == "insufficient_evidence":
             guided = self._postbuild_clarify(
@@ -470,7 +466,6 @@ class QueryPlanner:
         *,
         active_request: SemanticRequest | None = None,
         model_metric_dropped: str | None = None,
-        ignore_question_time: bool = False,
     ) -> tuple[QueryPlan | None, str]:
         # 单个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
         # 同表同过滤多指标：合并单条 _aggregate_plan；异表或异过滤则拒绝，绝不静默丢口径。
@@ -488,8 +483,8 @@ class QueryPlanner:
                     return self._agg._composite_plan(question, inspected, primary, slots)
                 if self._lookup._should_route_metric_to_master_detail(question, inspected, primary, slots):
                     return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
-                return self._agg._aggregate_plan(question, inspected, primary, slots, ignore_question_time=ignore_question_time)
-            return self._agg._aggregate_plan(question, inspected, primary, slots, extra_metrics=metrics[1:], ignore_question_time=ignore_question_time)
+                return self._agg._aggregate_plan(question, inspected, primary, slots)
+            return self._agg._aggregate_plan(question, inspected, primary, slots, extra_metrics=metrics[1:])
         if self._lookup._wants_row_sample(question, slots):
             return self._lookup._row_sample_plan(question, inspected, slots, active_request=active_request)
         if model_metric_dropped:

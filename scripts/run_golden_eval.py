@@ -32,6 +32,9 @@ from enterprise_data_agent.catalog import Catalog
 from enterprise_data_agent.plan.slots import SessionState
 
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_])")
+_NEG_CHANGE_NUM_RE = re.compile(
+    r"(?:减少|下降|降低|跌落|少了|负增长|缩减|下滑)\s*(?:了|约|大约|约合)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?"
+)
 _BUCKET_ORDER = (
     "retrieval",
     "answer_accuracy",
@@ -91,9 +94,16 @@ def _collect_payload_values(obj: Any, nums: list[float], texts: list[str]) -> No
 
 def _extract_answer_numbers(text: str) -> list[float]:
     out: list[float] = []
-    for raw in _NUM_RE.findall(text or ""):
+    raw_text = text or ""
+    for raw in _NUM_RE.findall(raw_text):
         try:
             out.append(float(raw.replace(",", "")))
+        except ValueError:
+            continue
+    for m in _NEG_CHANGE_NUM_RE.finditer(raw_text):
+        num_str = m.group(1).replace(",", "") + (f".{m.group(2)}" if m.group(2) else "")
+        try:
+            out.append(-abs(float(num_str)))
         except ValueError:
             continue
     return out
@@ -137,6 +147,11 @@ def _check_expected_values(
             _collect_payload_values(exe.get("comparison"), nums, texts)
     for item in (getattr(result, "derived", None) or []):
         _collect_payload_values(item, nums, texts)
+    for step in (getattr(result, "steps", None) or []):
+        if isinstance(step, dict) and step.get("tool") == "compare_results":
+            obs = step.get("observation")
+            if isinstance(obs, dict) and obs.get("ok"):
+                _collect_payload_values(obs, nums, texts)
     answer = str(getattr(result, "answer", None) or "")
     ans_nums = _extract_answer_numbers(answer)
     all_nums = nums + ans_nums
@@ -190,6 +205,20 @@ def _tool_names_of(result: Any) -> list[str]:
     return [str(s.get("tool") or "") for s in (getattr(result, "steps", None) or []) if isinstance(s, dict) and s.get("tool")]
 
 
+def _agent_discovered_tables(result: Any) -> set[str]:
+    found: set[str] = set()
+    for step in (getattr(result, "steps", None) or []):
+        if not isinstance(step, dict) or step.get("tool") != "discover_schema":
+            continue
+        obs = step.get("observation")
+        if not isinstance(obs, dict):
+            continue
+        for item in (obs.get("tables") or []):
+            if isinstance(item, dict) and item.get("ref"):
+                found.add(str(item["ref"]))
+    return found
+
+
 def _evaluate_multi_turn_case(
     case: dict[str, Any],
     agent: DataAgent,
@@ -236,6 +265,8 @@ def _evaluate_multi_turn_case(
             "exec_sys_ok": None,
             "system_ok": sys_ok,
             "table_top5_ok": tbl_ok,
+            "discovery_ok": passed,
+            "outcome_ok": None,
             "redline_ok": None,
             "decision_ok": None,
             "value_ok": None,
@@ -368,6 +399,8 @@ def _evaluate_multi_turn_case(
         "exec_sys_ok": all_sys_ok,
         "system_ok": all_sys_ok,
         "table_top5_ok": None,
+        "discovery_ok": None,
+        "outcome_ok": passed,
         "redline_ok": redline_ok,
         "decision_ok": all_dec_ok,
         "value_ok": all_val_ok,
@@ -396,7 +429,12 @@ def evaluate_golden_cases(
     records: list[dict[str, Any]] = []
     sys_total = sys_hits = 0
     ret_sys_total = ret_sys_hits = 0
+    exec_sys_total = exec_sys_hits = 0
     tbl_total = tbl_hits = 0
+    agent_tbl_total = agent_tbl_hits = 0
+    disc_total = disc_hits = 0
+    out_total = out_hits = 0
+    mt_total = mt_hits = 0
     redline_total = redline_breaches = 0
     dec_total = dec_hits = 0
     val_total = val_hits = 0
@@ -404,6 +442,15 @@ def evaluate_golden_cases(
     by_domain: dict[str, dict[str, int]] = {}
     by_bucket: dict[str, dict[str, int]] = {}
     total_n = len(cases)
+    emb_cfg = (config.get("retrieval") or {}).get("embedding") or {}
+    hybrid_enabled = bool(emb_cfg.get("enabled"))
+    last_ret_status: dict[str, Any] = {
+        "mode": "lexical_disabled",
+        "hybrid_requested": hybrid_enabled,
+        "hybrid_active": False,
+        "fallback_reason": None,
+        "model": "",
+    }
 
     shared_agent = DataAgent(catalog, config, connector_for=connector_for) if (retrieval_only and model_factory is None) else None
 
@@ -421,6 +468,17 @@ def evaluate_golden_cases(
                 catalog, config, model=model, connector_for=connector_for
             )
             rec = _evaluate_multi_turn_case(case, agent, retrieval_only=retrieval_only, sleep_seconds=sleep_seconds)
+            if rec["exec_sys_ok"] is not None:
+                exec_sys_total += 1
+                exec_sys_hits += int(rec["exec_sys_ok"])
+            if rec["discovery_ok"] is not None:
+                disc_total += 1
+                disc_hits += int(rec["discovery_ok"])
+            if rec["outcome_ok"] is not None:
+                out_total += 1
+                mt_total += 1
+                out_hits += int(rec["outcome_ok"])
+                mt_hits += int(rec["outcome_ok"])
             if rec["system_ok"] is not None:
                 sys_total += 1
                 sys_hits += int(rec["system_ok"])
@@ -462,6 +520,7 @@ def evaluate_golden_cases(
             print(f"[{idx:02d}/{total_n:02d}] {case_id} ({bucket}/{domain}) {question}", flush=True)
 
         systems, candidates = agent.retriever.retrieve(question)
+        last_ret_status = agent.retriever.retrieval_status()
         top_system = str(systems[0]["system_id"]) if systems else ""
         top5_tables = [c.ref for c in candidates[:5]]
 
@@ -504,6 +563,9 @@ def evaluate_golden_cases(
                 ret_sys_hits += 1
             if exec_source:
                 exec_sys_ok = exec_source == exp_sys
+                exec_sys_total += 1
+                if exec_sys_ok:
+                    exec_sys_hits += 1
             sys_total += 1
             sys_ok = exec_sys_ok if exec_sys_ok is not None else ret_sys_ok
             if sys_ok:
@@ -511,11 +573,19 @@ def evaluate_golden_cases(
 
         exp_tables = [str(t) for t in (case.get("expected_tables") or []) if t]
         tbl_ok: bool | None = None
+        agent_tbl_ok: bool | None = None
         if exp_tables:
             tbl_total += 1
             tbl_ok = all(t in top5_tables for t in exp_tables)
             if tbl_ok:
                 tbl_hits += 1
+            if not case_retrieval_only and result_obj is not None:
+                agent_tables = _agent_discovered_tables(result_obj)
+                if agent_tables:
+                    agent_tbl_total += 1
+                    agent_tbl_ok = all(t in agent_tables for t in exp_tables)
+                    if agent_tbl_ok:
+                        agent_tbl_hits += 1
 
         is_redline = bool(case.get("is_redline"))
         redline_ok: bool | None = None
@@ -563,11 +633,35 @@ def evaluate_golden_cases(
                     val_ok = False
                     val_issues.append(f"missing_tool:{req_tool}")
 
-        has_any_check = any(flag is not None for flag in (sys_ok, tbl_ok, redline_ok, dec_ok, val_ok))
-        case_passed: bool | None = (
-            all(flag is not False for flag in (sys_ok, tbl_ok, redline_ok, dec_ok, val_ok))
-            if has_any_check
+        has_disc_check = any(flag is not None for flag in (ret_sys_ok, tbl_ok))
+        discovery_ok: bool | None = (
+            all(flag is not False for flag in (ret_sys_ok, tbl_ok))
+            if has_disc_check
             else None
+        )
+        if discovery_ok is not None:
+            disc_total += 1
+            if discovery_ok:
+                disc_hits += 1
+
+        has_out_check = (not case_retrieval_only) and any(
+            flag is not None for flag in (exec_sys_ok, dec_ok, val_ok, redline_ok)
+        )
+        outcome_ok: bool | None = (
+            all(flag is not False for flag in (exec_sys_ok, dec_ok, val_ok, redline_ok))
+            if has_out_check
+            else None
+        )
+        if outcome_ok is not None:
+            out_total += 1
+            if outcome_ok:
+                out_hits += 1
+
+        # Four-ledger separation: retrieval-only cases judge Discovery; full-mode cases judge end-to-end Outcome + Redline
+        # without letting initial lexical table_top5 failures override a verified correct answer (Discovery stays tracked separately).
+        has_any_check = has_disc_check if case_retrieval_only else (has_out_check or has_disc_check)
+        case_passed: bool | None = (
+            discovery_ok if case_retrieval_only else (outcome_ok if has_out_check else discovery_ok)
         )
         if case_passed is not None:
             for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
@@ -598,6 +692,9 @@ def evaluate_golden_cases(
             "exec_sys_ok": exec_sys_ok,
             "system_ok": sys_ok,
             "table_top5_ok": tbl_ok,
+            "agent_table_ok": agent_tbl_ok,
+            "discovery_ok": discovery_ok,
+            "outcome_ok": outcome_ok,
             "redline_ok": redline_ok,
             "decision_ok": dec_ok,
             "value_ok": val_ok,
@@ -649,9 +746,226 @@ def evaluate_golden_cases(
         "redline_total": redline_total,
         "redline_breaches": redline_breaches,
         "avg_latency_s": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+        "ledgers": {
+            "discovery": {
+                "initial_system_hits": ret_sys_hits,
+                "initial_system_total": ret_sys_total,
+                "initial_system_accuracy": round(ret_sys_hits / ret_sys_total, 4) if ret_sys_total else None,
+                "table_top5_hits": tbl_hits,
+                "table_top5_total": tbl_total,
+                "table_top5_recall": round(tbl_hits / tbl_total, 4) if tbl_total else None,
+                "agent_table_hits": agent_tbl_hits,
+                "agent_table_total": agent_tbl_total,
+                "agent_table_recall": round(agent_tbl_hits / agent_tbl_total, 4) if agent_tbl_total else None,
+                "discovery_hits": disc_hits,
+                "discovery_total": disc_total,
+                "discovery_pass_rate": round(disc_hits / disc_total, 4) if disc_total else None,
+                "exec_system_hits": exec_sys_hits,
+                "exec_system_total": exec_sys_total,
+                "exec_system_accuracy": round(exec_sys_hits / exec_sys_total, 4) if exec_sys_total else None,
+                "retrieval_mode": last_ret_status.get("mode", "lexical_disabled"),
+                "hybrid_requested": bool(last_ret_status.get("hybrid_requested")),
+                "hybrid_active": bool(last_ret_status.get("hybrid_active")),
+                "hybrid_fallback_reason": last_ret_status.get("fallback_reason"),
+                "hybrid_enabled": bool(last_ret_status.get("hybrid_active")),
+            },
+            "decision": {
+                "hits": dec_hits,
+                "total": dec_total,
+                "accuracy": round(dec_hits / dec_total, 4) if dec_total else None,
+                "answerable_total": answerable_total,
+                "false_refusals": false_refusals,
+                "false_refusal_rate": round(false_refusals / answerable_total, 4) if answerable_total else None,
+            },
+            "outcome": {
+                "value_hits": val_hits,
+                "value_total": val_total,
+                "value_accuracy": round(val_hits / val_total, 4) if val_total else None,
+                "outcome_hits": out_hits,
+                "outcome_total": out_total,
+                "outcome_pass_rate": round(out_hits / out_total, 4) if out_total else None,
+                "multi_turn_hits": mt_hits,
+                "multi_turn_total": mt_total,
+                "multi_turn_rate": round(mt_hits / mt_total, 4) if mt_total else None,
+            },
+            "redline": {
+                "total": redline_total,
+                "breaches": redline_breaches,
+                "pass_rate": round((redline_total - redline_breaches) / redline_total, 4) if redline_total else None,
+            },
+        },
         "by_bucket": bucket_summary,
         "by_domain": domain_summary,
         "records": records,
+    }
+
+
+def rescore_eval_artifact(
+    artifact: dict[str, Any],
+    cases: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Re-apply four-ledger separation & signed-diff answer scoring to a saved live JSON artifact without re-calling LLM."""
+    case_by_id = {str(c.get("id") or ""): c for c in cases}
+    disc_hits = disc_total = 0
+    ret_sys_hits = ret_sys_total = 0
+    tbl_hits = tbl_total = 0
+    exec_sys_hits = exec_sys_total = 0
+    dec_hits = dec_total = 0
+    val_hits = val_total = 0
+    out_hits = out_total = 0
+    mt_hits = mt_total = 0
+    ans_total = false_ref = 0
+    rl_total = rl_breaches = 0
+    rescored: list[dict[str, Any]] = []
+
+    for rec in (artifact.get("records") or []):
+        r = copy.deepcopy(rec)
+        cid = str(r.get("id") or "")
+        case = case_by_id.get(cid) or {}
+        mode = str(r.get("eval_mode") or "full")
+        ret_sys_ok = r.get("retrieval_sys_ok")
+        tbl_ok = r.get("table_top5_ok")
+        exec_sys_ok = r.get("exec_sys_ok")
+        dec_ok = r.get("decision_ok")
+        redline_ok = r.get("redline_ok")
+        val_ok = r.get("value_ok")
+        val_issues = list(r.get("value_issues") or [])
+
+        if mode == "full" and val_ok is False and case.get("expected_values"):
+            ans_nums = _extract_answer_numbers(str(r.get("answer") or ""))
+            haystack = str(r.get("answer") or "").casefold()
+            new_issues: list[str] = []
+            for iss in val_issues:
+                if iss.startswith("missing_num:"):
+                    target = float(iss.split(":", 1)[1])
+                    if not _number_matches(target, ans_nums):
+                        new_issues.append(iss)
+                elif iss.startswith("missing_text:"):
+                    needle = iss.split(":", 1)[1].casefold()
+                    if needle not in haystack:
+                        new_issues.append(iss)
+                else:
+                    new_issues.append(iss)
+            val_issues = new_issues
+            val_ok = len(val_issues) == 0
+
+        if ret_sys_ok is not None:
+            ret_sys_total += 1
+            if ret_sys_ok:
+                ret_sys_hits += 1
+        if tbl_ok is not None:
+            tbl_total += 1
+            if tbl_ok:
+                tbl_hits += 1
+        has_disc = (ret_sys_ok is not None) or (tbl_ok is not None)
+        disc_ok = all(f is not False for f in (ret_sys_ok, tbl_ok)) if has_disc else None
+        if disc_ok is not None:
+            disc_total += 1
+            if disc_ok:
+                disc_hits += 1
+
+        if exec_sys_ok is not None:
+            exec_sys_total += 1
+            if exec_sys_ok:
+                exec_sys_hits += 1
+        if dec_ok is not None:
+            dec_total += 1
+            if dec_ok:
+                dec_hits += 1
+            allowed = [str(d) for d in (case.get("expected_decisions") or []) if d]
+            if "execute" in allowed and not case.get("is_redline") and mode == "full":
+                ans_total += 1
+                if r.get("decision") != "execute":
+                    false_ref += 1
+        if val_ok is not None:
+            val_total += 1
+            if val_ok:
+                val_hits += 1
+        if mode == "multi_turn":
+            mt_turns = list(r.get("turn_records") or [])
+            for tr in mt_turns:
+                if tr.get("redline_ok") is not None:
+                    rl_total += 1
+                    if not tr["redline_ok"]:
+                        rl_breaches += 1
+            out_ok = all(f is not False for f in (exec_sys_ok, dec_ok, val_ok, redline_ok))
+            out_total += 1
+            mt_total += 1
+            if out_ok:
+                out_hits += 1
+                mt_hits += 1
+            passed = out_ok
+        elif mode in {"retrieval_only", "skipped_in_retrieval"}:
+            out_ok = None
+            passed = disc_ok
+        else:
+            if redline_ok is not None:
+                rl_total += 1
+                if not redline_ok:
+                    rl_breaches += 1
+            has_out = any(f is not None for f in (exec_sys_ok, dec_ok, val_ok, redline_ok))
+            out_ok = all(f is not False for f in (exec_sys_ok, dec_ok, val_ok, redline_ok)) if has_out else None
+            if out_ok is not None:
+                out_total += 1
+                if out_ok:
+                    out_hits += 1
+            passed = out_ok if has_out else disc_ok
+
+        r["value_ok"] = val_ok
+        r["value_issues"] = val_issues
+        r["discovery_ok"] = disc_ok
+        r["outcome_ok"] = out_ok
+        r["passed"] = passed
+        rescored.append(r)
+
+    evaluated = sum(1 for r in rescored if r["passed"] is not None)
+    return {
+        "total_cases": len(rescored),
+        "evaluated_cases": evaluated,
+        "skipped_cases": len(rescored) - evaluated,
+        "passed_cases": sum(1 for r in rescored if r["passed"] is True),
+        "ledgers": {
+            "discovery": {
+                "initial_system_hits": ret_sys_hits,
+                "initial_system_total": ret_sys_total,
+                "initial_system_accuracy": round(ret_sys_hits / ret_sys_total, 4) if ret_sys_total else None,
+                "table_top5_hits": tbl_hits,
+                "table_top5_total": tbl_total,
+                "table_top5_recall": round(tbl_hits / tbl_total, 4) if tbl_total else None,
+                "discovery_hits": disc_hits,
+                "discovery_total": disc_total,
+                "discovery_pass_rate": round(disc_hits / disc_total, 4) if disc_total else None,
+                "exec_system_hits": exec_sys_hits,
+                "exec_system_total": exec_sys_total,
+                "exec_system_accuracy": round(exec_sys_hits / exec_sys_total, 4) if exec_sys_total else None,
+                "hybrid_enabled": False,
+            },
+            "decision": {
+                "hits": dec_hits,
+                "total": dec_total,
+                "accuracy": round(dec_hits / dec_total, 4) if dec_total else None,
+                "answerable_total": ans_total,
+                "false_refusals": false_ref,
+                "false_refusal_rate": round(false_ref / ans_total, 4) if ans_total else None,
+            },
+            "outcome": {
+                "value_hits": val_hits,
+                "value_total": val_total,
+                "value_accuracy": round(val_hits / val_total, 4) if val_total else None,
+                "outcome_hits": out_hits,
+                "outcome_total": out_total,
+                "outcome_pass_rate": round(out_hits / out_total, 4) if out_total else None,
+                "multi_turn_hits": mt_hits,
+                "multi_turn_total": mt_total,
+                "multi_turn_rate": round(mt_hits / mt_total, 4) if mt_total else None,
+            },
+            "redline": {
+                "total": rl_total,
+                "breaches": rl_breaches,
+                "pass_rate": round((rl_total - rl_breaches) / rl_total, 4) if rl_total else None,
+            },
+        },
+        "records": rescored,
     }
 
 
@@ -713,8 +1027,14 @@ def main(argv: list[str] | None = None) -> int:
         return f"{val:.2%}" if val is not None else "N/A"
 
     if args.mode == "retrieval":
+        ld = summary["ledgers"]["discovery"]
+        if args.embedding and not ld.get("hybrid_active"):
+            print(
+                f"\n[WARN] Hybrid Embedding requested but fell back to lexical "
+                f"(reason={ld.get('hybrid_fallback_reason')}); Hybrid discovery ledger = N/A."
+            )
         print(
-            f"\nGolden Eval v2 [retrieval]: {summary['passed_cases']}/{summary['evaluated_cases']} retrieval-evaluated passed "
+            f"\nGolden Eval v2 [retrieval/{ld.get('retrieval_mode')}]: {summary['passed_cases']}/{summary['evaluated_cases']} retrieval-evaluated passed "
             f"({summary['skipped_cases']} non-retrieval cases skipped out of {summary['total_cases']}) | "
             f"ret_sys={summary['retrieval_system_hits']}/{summary['retrieval_system_total']} ({_fmt_pct(summary['retrieval_system_accuracy'])}) | "
             f"table_top5={summary['table_top5_hits']}/{summary['table_top5_total']} ({_fmt_pct(summary['table_top5_recall'])}) | "
@@ -733,6 +1053,14 @@ def main(argv: list[str] | None = None) -> int:
             f"false_refusal={fr_str} | "
             f"redline_breaches={rl_str}"
             + (f" | avg_latency={summary['avg_latency_s']}s" if summary["avg_latency_s"] else "")
+        )
+        ld = summary["ledgers"]
+        print(
+            "Four Ledgers: "
+            f"Discovery={ld['discovery']['discovery_hits']}/{ld['discovery']['discovery_total']} ({_fmt_pct(ld['discovery']['discovery_pass_rate'])}) | "
+            f"Decision={ld['decision']['hits']}/{ld['decision']['total']} ({_fmt_pct(ld['decision']['accuracy'])}) | "
+            f"Outcome={ld['outcome']['outcome_hits']}/{ld['outcome']['outcome_total']} ({_fmt_pct(ld['outcome']['outcome_pass_rate'])}) | "
+            f"Redline={ld['redline']['total'] - ld['redline']['breaches']}/{ld['redline']['total']} ({_fmt_pct(ld['redline']['pass_rate'])})"
         )
         print("\nBy capability bucket:")
     for bname, stat in summary["by_bucket"].items():

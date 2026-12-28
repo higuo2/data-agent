@@ -53,7 +53,6 @@ class AggregatePlanCompiler:
         slots: SemanticRequest,
         *,
         extra_metrics: list[dict[str, Any]] | None = None,
-        ignore_question_time: bool = False,
     ) -> tuple[QueryPlan | None, str]:
         # 认证指标 → 事实表；维/实体不在事实表上则 generator 补 JOIN。
         # 支持同事实表、同认证过滤条件的多指标单 SQL 合并查询，以及 HAVING 聚合过滤与 sort_by。
@@ -97,10 +96,11 @@ class AggregatePlanCompiler:
         )
         if join_reason:
             return None, join_reason
+        if (slots.time_bucket_grain or dim_grain) and self._pins_single_fact_entity(inspected, fact):
+            return None, "single_entity_granularity_conflict"
         window, bucket, currency, policy_reason = self._resolve_time_and_currency(
-            question, fact, metric, slots, dim_grain, snapshot, currency_field, filters,
+            fact, metric, slots, dim_grain, snapshot, currency_field, filters,
             all_metrics=all_metrics,
-            ignore_question_time=ignore_question_time,
         )
         if policy_reason:
             return None, policy_reason
@@ -190,7 +190,7 @@ class AggregatePlanCompiler:
             for df in slots.dimension_filters:
                 if str(df.get("dimension_id") or "") == required_dim:
                     snap_phrases.extend(str(v) for v in (df.get("values") or []) if str(v).strip())
-        snapshot, snapshot_reason = self._snapshot_filter(question, metric, fact, tuple(snap_phrases))
+        snapshot, snapshot_reason = self._snapshot_filter(metric, fact, tuple(snap_phrases))
         if snapshot_reason:
             return "", [], None, snapshot_reason
         if snapshot:
@@ -253,17 +253,26 @@ class AggregatePlanCompiler:
                 return [], [], None, None, fpath_reason
             filters.append(build_dimension_filter_clause(fdim, df))
         if slots.in_values:
-            if slots.source == "model":
-                return [], [], None, None, "dimension_filter_required"
-            snap_val = str(snapshot.get("value") or "") if snapshot else ""
-            snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
-            if snap_val and snap_pat and not dimensions and all(re.findall(snap_pat, str(v)) == [snap_val] for v in slots.in_values):
-                return dimensions, joins, dim_grain, canonical_filter, None
-            if not dimensions:
-                return [], [], None, None, "unresolved_ambiguity"
-            values = list(slots.in_values)
-            filters.append({"field_id": dimensions[0]["field_id"], "op": "eq" if len(values) == 1 else "in", "value": values[0] if len(values) == 1 else values})
+            return [], [], None, None, "dimension_filter_required"
         return dimensions, joins, dim_grain, canonical_filter, None
+
+    def _pins_single_fact_entity(self, inspected: dict[str, Any], fact: Table) -> bool:
+        """判断当前已解析实体是否直接精确命中事实表自身的唯一单行键（主键或实体 canonical_key/business_identifier）。"""
+        fact_matches = [
+            e for e in (inspected.get("resolved_entities") or [])
+            if str(e.get("table") or "") == fact.ref and int(e.get("rows") or 0) == 1 and str(e.get("column") or "")
+        ]
+        if len(fact_matches) != 1:
+            return False
+        match = fact_matches[0]
+        col_name = str(match["column"])
+        field_ref = f"{fact.ref}.{col_name}"
+        if any(c.name == col_name and c.primary_key for c in fact.columns):
+            return True
+        for entity in self.catalog.ontology.get("canonical_entities", []):
+            if str(entity.get("canonical_key") or "") == field_ref or str(entity.get("business_identifier") or "") == field_ref:
+                return True
+        return False
 
     @staticmethod
     def _metric_needs_currency(metric: dict[str, Any], fact: Table) -> bool:
@@ -280,7 +289,6 @@ class AggregatePlanCompiler:
 
     def _resolve_time_and_currency(
         self,
-        question: str,
         fact: Table,
         metric: dict[str, Any],
         slots: SemanticRequest,
@@ -290,12 +298,10 @@ class AggregatePlanCompiler:
         filters: list[dict[str, Any]],
         *,
         all_metrics: list[dict[str, Any]] | None = None,
-        ignore_question_time: bool = False,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, str | None]:
         grain = slots.time_bucket_grain or dim_grain
-        time_question = "" if ((ignore_question_time or grain == "year") and not slots.time_phrases) else question
         window, time_reason = self._time_window(
-            time_question, fact.ref, slots.time_phrases,
+            fact.ref, slots.time_phrases,
             snapshot_date=str(snapshot.get("value") or "") if snapshot else None,
         )
         if time_reason:
@@ -308,7 +314,7 @@ class AggregatePlanCompiler:
         checked = all_metrics or [metric]
         if not any(self._metric_needs_currency(m, fact) for m in checked):
             return window, bucket, {"mode": "none"}, None
-        currency, currency_filter = self._currency(question, fact, currency_field or None, slots.currency_codes)
+        currency, currency_filter = self._currency(fact, currency_field or None, slots.currency_codes)
         if currency_filter:
             filters.append(currency_filter)
         if currency is None and (any(c.name.casefold() == "currency" for c in fact.columns) or currency_field):
@@ -463,7 +469,6 @@ class AggregatePlanCompiler:
 
     def _snapshot_filter(
         self,
-        question: str,
         metric: dict[str, Any],
         fact: Table,
         time_phrases: tuple[str, ...] = (),
@@ -696,7 +701,6 @@ class AggregatePlanCompiler:
 
     def _time_window(
         self,
-        question: str,
         fact_ref: str,
         phrases: tuple[str, ...] = (),
         *,
@@ -843,7 +847,6 @@ class AggregatePlanCompiler:
 
     def _currency(
         self,
-        question: str,
         fact: Table,
         currency_field: str | None = None,
         codes: tuple[str, ...] = (),
@@ -865,8 +868,8 @@ class AggregatePlanCompiler:
             )
         return {"mode": "group_by_currency", "currency_field_id": field_id}, None
 
-    def _currency_or_none(self, question: str, fact: Table) -> dict[str, Any] | None:
-        currency, _filter = self._currency(question, fact)
+    def _currency_or_none(self, fact: Table) -> dict[str, Any] | None:
+        currency, _filter = self._currency(fact)
         if currency is None and any(c.name.casefold() == "currency" for c in fact.columns):
             return {"mode": "none"}
         return currency

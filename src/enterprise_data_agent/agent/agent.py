@@ -226,7 +226,7 @@ class DataAgent:
                     "type": "object",
                     "properties": {
                         "question": {"type": "string", "description": "Original verbatim user question."},
-                        "metric_id": {"type": "string", "description": "Exact certified English metric_id from discover_schema (omit for entity lookup, row_sample, distinct_values, or vague multi-metric clarification)."},
+                        "metric_id": {"type": "string", "description": "Exact certified English metric_id from discover_schema ONLY for totals/counts/averages/rankings. MUST OMIT metric_id when asking for a specific record's exact fields/dates (pass entity_values), listing matching records/names/profiles (pass dimension_filters and/or top_n), distinct_values, or vague multi-metric clarification."},
                         "metric_ids": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -237,7 +237,7 @@ class DataAgent:
                         "dimension_ids": {"type": "array", "items": {"type": "string"}, "description": "Exact English dimension_ids to group by or list distinct values."},
                         "dimension_filters": {
                             "type": "array",
-                            "description": "Structured filters on non-time dimensions. Never put time_role dimensions here (use time_phrases instead).",
+                            "description": "Structured filters on non-time dimensions. Never put time_role dimensions here (use time_phrases instead). Passing dimension_filters WITHOUT metric_id returns matching entity rows (including names/attributes listed in entity_sets.attributes).",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -279,10 +279,10 @@ class DataAgent:
                                 "additionalProperties": False,
                             },
                         },
-                        "top_n": {"type": "integer", "minimum": 1, "description": "Positive integer limit for Top-N ranking or bounded unfiltered row_sample."},
+                        "top_n": {"type": "integer", "minimum": 1, "description": "Positive integer limit for Top-N ranking (with metric_id) OR listing bounded entity rows/profiles (WITHOUT metric_id)."},
                         "sort_order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction by metric when ranking with top_n or sort_by."},
                         "sort_by": {"type": "string", "description": "Optional certified metric_id to sort by when querying multiple metrics."},
-                        "entity_values": {"type": "array", "items": {"type": "string"}, "description": "Exact real entity identifier values from the question (never modifiers)."},
+                        "entity_values": {"type": "array", "items": {"type": "string"}, "description": "Exact real entity identifier values from the question (never modifiers). Pass entity_values WITHOUT metric_id (and without time_bucket_grain) to fetch exact record fields and dates via point_lookup."},
                         "include_mapping": {"type": "boolean", "description": "Set true (with entity_values and NO metric_id) when asking for a canonical entity's cross-system source IDs / mappings (entities marked supports_mapping_lookup=true)."},
                         "include_details": {"type": "boolean", "description": "Set true (with entity_values and NO metric_id) when asking for a parent entity's child line-item details (entities marked supports_detail_lookup=true)."},
                         "system_id": {"type": "string", "description": "Optional exact top-level system_id (never a table ref like 'sys.table'); omit for cross-system queries or after system_mismatch."},
@@ -1123,11 +1123,6 @@ class DataAgent:
             request, bool(self._turn.executions), self.planner.metrics_by_id, self.planner.dimensions_by_id,
         )
         use_located = self._turn.discovered_question == question and self._turn.located_question == question
-        drop_q_time = (
-            self._turn.empty_diagnoses > 0
-            and request is not None
-            and not request.time_phrases
-        )
         result: PlanningResult = self.planner.plan(
             question,
             execute=False,
@@ -1136,7 +1131,6 @@ class DataAgent:
             cached_systems=self._turn.discovered_systems if use_discovered else None,
             cached_candidates=self._turn.discovered_candidates if use_discovered else None,
             cached_matches=self._turn.located_matches if use_located else None,
-            ignore_question_time=drop_q_time,
         )
         self._session = result.session or self._session
         if request is not None and self._session.semantic_request is None:

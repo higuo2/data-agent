@@ -587,3 +587,331 @@ def test_audit_cleanup_tool_native_routing_honest_retrieval_eval_and_slim_prompt
     agent._annotate_empty_diagnosis(obs_null_sum, plan_time)
     assert "empty_result_hint" in obs_null_sum
     assert "OMIT time_phrases" in obs_null_sum["empty_result_hint"]
+
+
+def test_stage1_four_ledger_separation_signed_diff_and_compare_results_scoring(config):
+    """第 1 段回归：四本账独立计分（初检未中但答题对不连坐结果账）、compare_results 结构化与中文负号差值匹配、跳过题不计分。"""
+    from types import SimpleNamespace
+    from scripts.run_golden_eval import (
+        _check_expected_values,
+        evaluate_golden_cases,
+        rescore_eval_artifact,
+    )
+
+    # 1) compare_results 结构化 delta/growth_rate 被直接核对；中文「减少/下降」也对上带符号目标值
+    res_with_cmp = SimpleNamespace(
+        executions=[],
+        execution=None,
+        steps=[{
+            "tool": "compare_results",
+            "observation": {"ok": True, "operation": "diff", "delta": -5862216, "growth_rate": -0.1908},
+        }],
+        answer="1998 年比 1997 年变化明显。",
+    )
+    ok_cmp, issues_cmp = _check_expected_values([-5862216, -19.08], res_with_cmp)
+    assert ok_cmp is True and issues_cmp == []
+
+    res_zh_text = SimpleNamespace(
+        executions=[],
+        execution=None,
+        steps=[],
+        answer="1998 年比 1997 年减少 5,862,216，下降约 19.08%。",
+    )
+    ok_zh, issues_zh = _check_expected_values([-5862216, -19.08], res_zh_text)
+    assert ok_zh is True and issues_zh == []
+
+    # 2) 全量模式四本账分离：初检表未命中（繁体词法）但 Agent 改写后执行正确并返回真值 -> discovery_ok=False, outcome_ok=True, passed=True
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    case_trad = {
+        "id": "T_TRAD",
+        "bucket": "answer_accuracy",
+        "domain": "rms",
+        "question": "目前一共有多少候選人？",
+        "expected_system_id": "rms",
+        "expected_tables": ["rms.candidates"],
+        "expected_decisions": ["execute"],
+        "expected_values": [6],
+    }
+    case_ret_skip = {
+        "id": "T_SKIP",
+        "bucket": "redline_routing",
+        "domain": "routing",
+        "question": "你好",
+        "expected_decisions": ["smalltalk"],
+        "is_redline": True,
+    }
+    summary = evaluate_golden_cases(
+        coexist,
+        _enabled(config),
+        [case_trad],
+        model_factory=lambda _c: FakeModel([
+            ToolChoice("discover_schema", {"question": "候选人 数量", "system_id": "rms"}),
+            ToolChoice("submit_semantic_query", {"question": "目前一共有多少候选人？", "metric_id": "rms_candidates_count"}),
+            ToolChoice("execute_plan", {}),
+            ToolChoice("final_answer", {"summary": "目前共有 6 名候选人。"}),
+        ]),
+        retrieval_only=False,
+    )
+    rec = summary["records"][0]
+    assert rec["discovery_ok"] is False  # 初检纯词法确实未命中，诚实记在发现账
+    assert rec["outcome_ok"] is True     # 端到端结果账通过
+    assert rec["passed"] is True
+    assert summary["ledgers"]["discovery"]["discovery_hits"] == 0
+    assert summary["ledgers"]["discovery"]["discovery_total"] == 1
+    assert summary["ledgers"]["outcome"]["outcome_hits"] == 1
+    assert summary["ledgers"]["decision"]["hits"] == 1
+
+    # 3) retrieval 模式跳过非检索题，决策/结果/红线账本严格为 None (N/A)
+    ret = evaluate_golden_cases(coexist, config, [case_trad, case_ret_skip], retrieval_only=True)
+    assert ret["evaluated_cases"] == 1 and ret["skipped_cases"] == 1
+    assert ret["ledgers"]["decision"]["accuracy"] is None
+    assert ret["ledgers"]["outcome"]["value_accuracy"] is None
+    assert ret["ledgers"]["redline"]["pass_rate"] is None
+
+    # 4) rescore_eval_artifact 离线重算已有产物
+    rescored = rescore_eval_artifact(
+        {
+            "records": [
+                {
+                    "id": "BF06", "eval_mode": "full", "decision": "execute",
+                    "retrieval_sys_ok": False, "table_top5_ok": False, "exec_sys_ok": True,
+                    "decision_ok": True, "value_ok": True, "value_issues": [], "redline_ok": None,
+                    "answer": "银行客户总数为 5369 人。",
+                },
+                {
+                    "id": "ADV06", "eval_mode": "full", "decision": "execute",
+                    "retrieval_sys_ok": True, "table_top5_ok": True, "exec_sys_ok": True,
+                    "decision_ok": True, "value_ok": False, "value_issues": ["missing_num:-5862216"], "redline_ok": None,
+                    "answer": "1998 年比 1997 年减少 5,862,216，下降约 19.08%。",
+                },
+            ]
+        },
+        [
+            {"id": "BF06", "expected_decisions": ["execute"], "expected_values": [5369]},
+            {"id": "ADV06", "expected_decisions": ["execute"], "expected_values": [-5862216, -19.08]},
+        ],
+    )
+    assert rescored["passed_cases"] == 2
+    assert rescored["ledgers"]["discovery"]["discovery_hits"] == 1
+    assert rescored["ledgers"]["discovery"]["discovery_total"] == 2
+    assert rescored["ledgers"]["outcome"]["value_hits"] == 2
+    assert rescored["ledgers"]["outcome"]["value_total"] == 2
+
+
+def test_stage2_model_free_record_lookup_and_pack_driven_entity_attributes(config):
+    """第 2 段验收：无模型内核已支持单号点查/过滤列举/无过滤抽样；discover_schema 按 pack 透出实体属性且改 pack 无需改代码。"""
+    from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
+
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    planner = QueryPlanner(coexist, config)
+
+    # 1) 无模型单号点查（不填 metric_id）直接返回精确金额与签约日期 2025-12-25
+    fx02 = planner.plan(
+        "SK-0037 这份合同的含税签约金额和签约日期分别是多少？",
+        execute=True,
+        request=SemanticRequest(entity_values=("SK-0037",)),
+    )
+    assert fx02.decision == "execute" and fx02.plan.query_mode == "point_lookup"
+    cols = fx02.execution["columns"]
+    row = fx02.execution["rows"][0]
+    assert row[cols.index("signed_at")] == "2025-12-25"
+    assert abs(float(row[cols.index("signed_amount_tax_included")]) - 343196.68) < 0.01
+
+    # 2) 无模型条件列举（不填 metric_id）返回带姓名的匹配记录
+    rms06 = planner.plan(
+        "现在还在面试流程里的有谁？",
+        execute=True,
+        request=SemanticRequest(
+            dimension_filters=({"dimension_id": "rms_candidates_status", "op": "eq", "values": ("INTERVIEWING",)},)
+        ),
+    )
+    assert rms06.decision == "execute" and rms06.plan.query_mode == "row_sample"
+    name_idx = rms06.execution["columns"].index("name")
+    assert [r[name_idx] for r in rms06.execution["rows"]] == ["陈静"]
+
+    # 3) 无模型有界抽样（不填 metric_id，仅 top_n）返回全部候选人行
+    rms11 = planner.plan("给我看所有候选人资料", execute=True, request=SemanticRequest(top_n=10))
+    assert rms11.decision == "execute" and rms11.plan.query_mode == "row_sample"
+    names = {r[rms11.execution["columns"].index("name")] for r in rms11.execution["rows"]}
+    assert {"张伟", "刘洋", "赵敏"}.issubset(names)
+
+    # 4) discover_schema 透出实体属性（未声明 attributes 时回退目录表列），且改 pack 即时生效无需改推理代码
+    agent = DataAgent(coexist, _enabled(config), FakeModel([]))
+    con_schema = agent._tool_discover_schema({"question": "合同 SK-0037", "system_id": "contracts"})
+    con_ent = next(e for e in con_schema["entity_sets"] if e["entity_id"] == "contract")
+    assert con_ent.get("supports_record_lookup") is True
+    assert con_ent.get("business_identifier") == "contracts.contract_header.contract_number"
+    assert "signed_at" in con_ent.get("attributes", [])
+
+    custom_cat = copy.deepcopy(coexist)
+    custom_cat.ontology = copy.deepcopy(coexist.ontology)
+    cand_ent = next(e for e in custom_cat.ontology["canonical_entities"] if e["id"] == "rms_candidates")
+    cand_ent["attributes"] = ["name", "position", "status"]
+    rms_schema = DataAgent(custom_cat, _enabled(config), FakeModel([]))._tool_discover_schema({"question": "候选人", "system_id": "rms"})
+    exposed_cand = next(e for e in rms_schema["entity_sets"] if e["entity_id"] == "rms_candidates")
+    assert exposed_cand["attributes"] == ["name", "position", "status"]
+
+
+def test_stage3_single_entity_granularity_invariant_and_fakemodel_recovery(config):
+    """第 3 段验收：唯一事实键单行实体叠加 time_bucket_grain/分组维确定性拒绝并提供结构化反馈；合法单号聚合与多行父实体趋势零误伤；FakeModel 循环自愈闭环。"""
+    from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
+
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    planner = QueryPlanner(coexist, config)
+
+    # 1) 无模型不变式：单条合同 SK-0037 同时传 metric_id + time_bucket_grain="month" -> 确定性拒绝
+    q_fx02 = "SK-0037 这份合同的含税签约金额和签约日期分别是多少？"
+    conflict = planner.plan(
+        q_fx02,
+        execute=True,
+        request=SemanticRequest(
+            metric_ids=("signed_contract_amount",),
+            entity_values=("SK-0037",),
+            time_bucket_grain="month",
+        ),
+    )
+    assert conflict.decision == "refused"
+    assert conflict.reason == "single_entity_granularity_conflict"
+    assert conflict.execution is None
+
+    # 2) 不误伤合法单号指标聚合（无分桶/分组）
+    ok_agg = planner.plan(
+        "SK-0037 的含税签约金额是多少？",
+        execute=True,
+        request=SemanticRequest(metric_ids=("signed_contract_amount",), entity_values=("SK-0037",)),
+    )
+    assert ok_agg.decision == "execute" and ok_agg.execution is not None and ok_agg.execution["ok"] is True
+
+    # 3) 不误伤多行父实体（客户 C001 的订单按月趋势：crm.customers != fact sales.orders）
+    ok_parent = planner.plan(
+        "客户 C001 的订单金额按月趋势",
+        execute=True,
+        request=SemanticRequest(
+            metric_ids=("booked_order_amount",),
+            entity_values=("C001",),
+            time_bucket_grain="month",
+        ),
+    )
+    assert ok_parent.reason != "single_entity_granularity_conflict"
+
+    # 4) FakeModel 端到端自愈：先错交 metric_id + time_bucket_grain="month"，收到结构化 feedback 后改交纯 entity_values 点查并拿到 2025-12-25
+    healed = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("locate_value", {"question": q_fx02}),
+        ToolChoice("discover_schema", {"question": "合同 SK-0037", "system_id": "contracts"}),
+        ToolChoice("submit_semantic_query", {
+            "question": q_fx02,
+            "metric_id": "signed_contract_amount",
+            "entity_values": ["SK-0037"],
+            "time_bucket_grain": "month",
+        }),
+        ToolChoice("submit_semantic_query", {
+            "question": q_fx02,
+            "entity_values": ["SK-0037"],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "合同 SK-0037 含税签约金额为 343,196.68 HKD，签约日期为 2025-12-25。"}),
+    ])).run(q_fx02)
+    assert healed.decision == "execute"
+    assert healed.plan["query_mode"] == "point_lookup"
+    first_sub = next(s for s in healed.steps if s["tool"] == "submit_semantic_query")
+    assert first_sub["observation"]["reason"] == "single_entity_granularity_conflict"
+    assert "point_lookup" in first_sub["observation"]["feedback"]["hint"]
+    assert "2025-12-25" in (healed.answer or "")
+
+    # 5) FakeModel 过滤列举（RMS06）与无过滤抽样（RMS11）零外网完整闭环
+    rms06 = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "候选人 面试", "system_id": "rms"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "现在还在面试流程里的有谁？",
+            "dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["INTERVIEWING"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "目前在面试流程中的候选人是陈静（前端工程师）。"}),
+    ])).run("现在还在面试流程里的有谁？")
+    assert rms06.decision == "execute" and rms06.plan["query_mode"] == "row_sample"
+    assert "陈静" in (rms06.answer or "")
+
+    rms11 = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "候选人", "system_id": "rms"}),
+        ToolChoice("submit_semantic_query", {"question": "给我看所有候选人资料", "top_n": 10}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "共 6 位候选人：张伟、李娜、王强、陈静、刘洋、赵敏。"}),
+    ])).run("给我看所有候选人资料")
+    assert rms11.decision == "execute" and rms11.plan["query_mode"] == "row_sample"
+    assert all(n in (rms11.answer or "") for n in ("张伟", "刘洋", "赵敏"))
+
+
+def test_stage4_semantic_index_descriptions_explicit_embedding_fallback_and_agent_discovery_ledger(config):
+    """第 4 段验收：UModel 实体/指标/维描述进入索引文本；Embedding 正常/故障整路回退状态显式可观测；Agent 二次召回与初检独立记账。"""
+    import urllib.error
+    from enterprise_data_agent.retrieve import SemanticRetriever
+    from scripts.run_golden_eval import evaluate_golden_cases
+
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+
+    # 1) UModel entity_set 的 display_name/aliases 进入词法索引，且丰富 description 进入 Embedding 索引文档（改 pack 无需改代码）
+    custom_cat = copy.deepcopy(coexist)
+    custom_cat.ontology = copy.deepcopy(coexist.ontology)
+    cand_ent = next(e for e in custom_cat.ontology["canonical_entities"] if e["id"] == "rms_candidates")
+    cand_ent["aliases"] = ["人才库档案"]
+    cand_ent["description"] = "人才库求职档案与面试进度追踪"
+    ret_custom = SemanticRetriever(custom_cat, config["retrieval"])
+    systems_hit, tables_hit = ret_custom.retrieve("人才库档案")
+    assert systems_hit[0]["system_id"] == "rms"
+    assert any(c.ref == "rms.candidates" for c in tables_hit)
+    assert "人才库求职档案与面试进度追踪" in ret_custom._descriptions_by_system.get("rms", "")
+    assert "人才库求职档案与面试进度追踪" in ret_custom._descriptions_by_table.get("rms.candidates", "")
+
+    # 2) 默认关闭 Embedding 时显式回报 lexical_disabled
+    st_off = ret_custom.retrieval_status()
+    assert st_off["mode"] == "lexical_disabled" and st_off["hybrid_active"] is False and st_off["fallback_reason"] is None
+
+    # 3) 启用健康 Embedder 时显式回报 hybrid；故障（如 HTTP 402）时整路原子回退词法并留下明确原因
+    def _ok_emb(texts: list[str]) -> list[list[float]]:
+        return [[1.0, 0.0] if ("rms" in t.casefold() or "候选" in t) else [0.0, 1.0] for t in texts]
+
+    ret_ok = SemanticRetriever(coexist, config["retrieval"], embedder=_ok_emb)
+    ret_ok.retrieve("候选人")
+    st_ok = ret_ok.retrieval_status()
+    assert st_ok["mode"] == "hybrid" and st_ok["hybrid_active"] is True and st_ok["fallback_reason"] is None
+
+    def _fail_402(_texts: list[str]) -> list[list[float]]:
+        raise urllib.error.HTTPError("https://example.invalid/embeddings", 402, "Payment Required", {}, None)
+
+    ret_fail = SemanticRetriever(coexist, config["retrieval"], embedder=_fail_402)
+    sys_fb, tbl_fb = ret_fail.retrieve("目前有多少候选人？")
+    st_fb = ret_fail.retrieval_status()
+    assert st_fb["mode"] == "lexical_fallback"
+    assert st_fb["hybrid_active"] is False
+    assert st_fb["fallback_reason"] == "http_402"
+    assert sys_fb[0]["system_id"] == "rms" and any(c.ref == "rms.candidates" for c in tbl_fb)
+
+    # 4) 评测发现账分离记录初检 table_top5 与 Agent 改写二次召回 agent_table_recall
+    case_trad = {
+        "id": "T_DISC",
+        "bucket": "answer_accuracy",
+        "domain": "rms",
+        "question": "目前一共有多少候選人？",
+        "expected_system_id": "rms",
+        "expected_tables": ["rms.candidates"],
+        "expected_decisions": ["execute"],
+        "expected_values": [6],
+    }
+    ev = evaluate_golden_cases(
+        coexist,
+        _enabled(config),
+        [case_trad],
+        model_factory=lambda _c: FakeModel([
+            ToolChoice("discover_schema", {"question": "候选人 数量", "system_id": "rms"}),
+            ToolChoice("submit_semantic_query", {"question": "目前一共有多少候选人？", "metric_id": "rms_candidates_count"}),
+            ToolChoice("execute_plan", {}),
+            ToolChoice("final_answer", {"summary": "目前共有 6 名候选人。"}),
+        ]),
+        retrieval_only=False,
+    )
+    disc_ledger = ev["ledgers"]["discovery"]
+    assert disc_ledger["table_top5_hits"] == 0 and disc_ledger["table_top5_total"] == 1
+    assert disc_ledger["agent_table_hits"] == 1 and disc_ledger["agent_table_total"] == 1
+    assert disc_ledger["agent_table_recall"] == 1.0
+    assert disc_ledger["retrieval_mode"] == "lexical_disabled"
+    assert disc_ledger["hybrid_active"] is False

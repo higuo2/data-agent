@@ -166,6 +166,7 @@ def build_schema_payload(
         if dim.get("snapshot_role"):
             dim_entry["snapshot_role"] = True
         dimensions.append(dim_entry)
+    tables_by_ref = {t.ref: t for t in catalog.tables}
     entity_sets = []
     for entity in catalog.ontology.get("canonical_entities", []):
         tables_for_entity = _entity_tables(entity)
@@ -185,11 +186,15 @@ def build_schema_payload(
                 "target_table": str(rel.get("to") or "").rpartition(".")[0],
                 "aliases": [str(a) for a in rel.get("aliases") or [] if a],
             })
+        canonical_key = str(entity.get("canonical_key") or "")
+        canonical_table_ref = canonical_key.rpartition(".")[0].strip()
         item: dict[str, Any] = {
             "entity_id": str(entity["id"]),
             "display_name": str(entity.get("display_name") or ""),
-            "canonical_key": str(entity.get("canonical_key") or ""),
+            "canonical_key": canonical_key,
         }
+        if entity.get("business_identifier"):
+            item["business_identifier"] = str(entity["business_identifier"])
         if entity.get("mapping_table"):
             item["mapping_table"] = str(entity["mapping_table"])
             item["supports_mapping_lookup"] = True
@@ -197,6 +202,10 @@ def build_schema_payload(
             item["source_keys"] = list(entity["source_keys"])
         if entity.get("attributes"):
             item["attributes"] = list(entity["attributes"])
+        elif canonical_table_ref in tables_by_ref:
+            item["attributes"] = [c.name for c in tables_by_ref[canonical_table_ref].columns]
+        if canonical_table_ref and canonical_table_ref in refs:
+            item["supports_record_lookup"] = True
         if detail_links:
             item["detail_links"] = detail_links
             if any(link.get("aliases") for link in detail_links):
@@ -313,6 +322,18 @@ def build_actionable_feedback(
         return {
             "expected_system_ids": expected,
             "hint": "Remove system_id or use one of expected_system_ids.",
+        }
+    if reason == "single_entity_granularity_conflict":
+        vals = [str(v) for v in (req.get("entity_values") or []) if str(v).strip()]
+        if not vals and isinstance(inspected, dict):
+            vals = [str(e.get("value") or "") for e in (inspected.get("resolved_entities") or []) if e.get("value")]
+        return {
+            "resolved_entities": vals,
+            "hint": (
+                f"Entity {vals} uniquely identifies a single record; time_bucket_grain truncates its exact date. "
+                "For exact fields and dates, resubmit with ONLY entity_values (omit metric_id and time_bucket_grain) "
+                "to run point_lookup; or omit time_bucket_grain if you only need the certified aggregate metric."
+            ),
         }
     if reason == "metric_filter_mismatch":
         return {

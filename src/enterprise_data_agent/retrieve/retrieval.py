@@ -108,8 +108,20 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _embedding_missing_reason(ecfg: dict[str, Any]) -> str | None:
+    if not ecfg.get("enabled"):
+        return None
+    if not ecfg.get("base_url"):
+        return "embedding_base_url_missing"
+    if not ecfg.get("model"):
+        return "embedding_model_missing"
+    if not ecfg.get("api_key"):
+        return "embedding_api_key_missing"
+    return None
+
+
 def _http_embedder(ecfg: dict[str, Any]) -> Callable[[list[str]], list[list[float]]] | None:
-    if not (ecfg.get("enabled") and ecfg.get("base_url") and ecfg.get("model") and ecfg.get("api_key")):
+    if _embedding_missing_reason(ecfg) is not None or not ecfg.get("enabled"):
         return None
     url = ecfg["base_url"] + ecfg["embeddings_path"]
     headers = {"Authorization": f"Bearer {ecfg['api_key']}", "Content-Type": "application/json"}
@@ -147,8 +159,14 @@ def _http_embedder(ecfg: dict[str, Any]) -> Callable[[list[str]], list[list[floa
     return _call
 
 
+def _format_emb_error(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"http_{exc.code}"
+    return type(exc).__name__
+
+
 class _EmbeddingIndex:
-    """轻量内存+本地磁盘缓存向量索引：只加速语义召回，失败时静默退回纯词法，不阻塞问数。"""
+    """轻量内存+本地磁盘缓存向量索引：加速语义召回，失败时整路原子回退纯词法并留下显式原因。"""
 
     def __init__(
         self,
@@ -158,18 +176,40 @@ class _EmbeddingIndex:
         cache_path: str = "",
         batch_size: int = 32,
         max_chars: int = 1500,
+        requested: bool = False,
+        disabled_reason: str | None = None,
     ):
         self._embedder = embedder
         self._model_key = model_key or "custom"
         self._cache_path = Path(cache_path) if cache_path else None
         self._batch_size = max(1, int(batch_size))
         self._max_chars = max(100, int(max_chars))
+        self._requested = bool(requested or embedder is not None)
         self._vectors: dict[str, list[float]] = {}
         self._doc_vectors: dict[str, list[float]] = {}
         self._loaded = False
+        self.last_error: str | None = disabled_reason
+        if embedder is not None:
+            self.last_mode = "hybrid"
+            self.fallback_reason: str | None = None
+        elif self._requested:
+            self.last_mode = "lexical_fallback"
+            self.fallback_reason = disabled_reason or "embedding_unavailable"
+        else:
+            self.last_mode = "lexical_disabled"
+            self.fallback_reason = None
 
     def active(self) -> bool:
         return self._embedder is not None
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "mode": self.last_mode,
+            "hybrid_requested": self._requested,
+            "hybrid_active": self._embedder is not None and self.last_mode == "hybrid",
+            "fallback_reason": self.fallback_reason,
+            "model": self._model_key if self._requested else "",
+        }
 
     def _clip(self, text: str) -> str:
         raw = (text or "").strip()
@@ -227,7 +267,10 @@ class _EmbeddingIndex:
                         if vec:
                             self._vectors[ckey] = vec
                             updated = True
-                except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
+                except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError) as exc:
+                    self.last_error = _format_emb_error(exc)
+                    self.last_mode = "lexical_fallback"
+                    self.fallback_reason = self.last_error
                     break
             if updated:
                 self._save_cache()
@@ -248,11 +291,17 @@ class _EmbeddingIndex:
             try:
                 got = self._embedder([qclip])
                 if not got or not got[0]:
+                    self.last_error = "empty_embedding_response"
+                    self.last_mode = "lexical_fallback"
+                    self.fallback_reason = self.last_error
                     return {}
                 qvec = got[0]
                 self._vectors[qkey] = qvec
                 self._save_cache()
-            except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError):
+            except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError) as exc:
+                self.last_error = _format_emb_error(exc)
+                self.last_mode = "lexical_fallback"
+                self.fallback_reason = self.last_error
                 return {}
         raw_cos: dict[str, float] = {}
         for doc_id in docs:
@@ -260,10 +309,14 @@ class _EmbeddingIndex:
             if not dvec:
                 # 原子覆盖守卫：若因限流/网络异常导致候选池仅有部分文档拿到向量，宁可整体回退纯词法，
                 # 绝不用残缺向量污染排序（防止已缓存干扰系统拿到加分而未缓存真实系统吃亏）。
+                self.last_mode = "lexical_fallback"
+                self.fallback_reason = self.last_error or "partial_document_coverage"
                 return {}
             raw_cos[doc_id] = _cosine(qvec, dvec)
         if not raw_cos:
             return {}
+        self.last_mode = "hybrid"
+        self.fallback_reason = None
         hi = max(raw_cos.values())
         if hi < min_cosine:
             return {}
@@ -337,6 +390,7 @@ class SemanticRetriever:
         self.min_score = float(settings["minimum_lexical_score"])
         self.settings = settings
         self._emb_cfg = _embedding_settings(settings)
+        missing_reason = None if embedder is not None else _embedding_missing_reason(self._emb_cfg)
         active_embedder = embedder if embedder is not None else _http_embedder(self._emb_cfg)
         self._emb = _EmbeddingIndex(
             active_embedder,
@@ -344,6 +398,8 @@ class SemanticRetriever:
             cache_path="" if embedder is not None else str(self._emb_cfg.get("cache_path") or ""),
             batch_size=int(self._emb_cfg.get("batch_size", 32)),
             max_chars=int(self._emb_cfg.get("max_chars", 1500)),
+            requested=bool(embedder is not None or self._emb_cfg.get("enabled")),
+            disabled_reason=missing_reason,
         )
         self._tables_by_system: dict[str, list[Table]] = {}
         for table in catalog.tables:
@@ -353,36 +409,86 @@ class SemanticRetriever:
         }
         self._aliases_by_table: dict[str, str] = {}
         self._aliases_by_system: dict[str, str] = {}
+        self._descriptions_by_table: dict[str, str] = {}
+        self._descriptions_by_system: dict[str, str] = {}
         for metric in catalog.ontology.get("metrics", []):
             blob = " ".join(str(a) for a in metric.get("aliases", []) if a)
-            if not blob:
-                continue
+            desc_blob = " ".join(
+                str(x).strip() for x in (metric.get("display_name"), metric.get("description")) if str(x or "").strip()
+            )
             for model in self._models_for_metric(metric):
-                self._aliases_by_table[model] = (self._aliases_by_table.get(model, "") + " " + blob).strip()
                 sid = model.split(".", 1)[0] if "." in model else ""
-                if sid:
-                    self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+                if blob:
+                    self._aliases_by_table[model] = (self._aliases_by_table.get(model, "") + " " + blob).strip()
+                    if sid:
+                        self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+                if desc_blob:
+                    self._descriptions_by_table[model] = (self._descriptions_by_table.get(model, "") + " " + desc_blob).strip()
+                    if sid:
+                        self._descriptions_by_system[sid] = (self._descriptions_by_system.get(sid, "") + " " + desc_blob).strip()
         for dim in catalog.ontology.get("dimensions", []):
             dim_terms = [str(a) for a in dim.get("aliases", []) if a]
             dim_terms.extend(_dim_value_labels(dim))
             blob = " ".join(dim_terms)
+            desc_blob = " ".join(
+                str(x).strip() for x in (dim.get("display_name"), dim.get("description")) if str(x or "").strip()
+            )
             field = str(dim.get("field") or "")
             table_ref = field.rpartition(".")[0]
-            if blob and table_ref:
-                self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + blob).strip()
+            if table_ref:
                 sid = table_ref.split(".", 1)[0]
-                self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+                if blob:
+                    self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + blob).strip()
+                    self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+                if desc_blob:
+                    self._descriptions_by_table[table_ref] = (self._descriptions_by_table.get(table_ref, "") + " " + desc_blob).strip()
+                    self._descriptions_by_system[sid] = (self._descriptions_by_system.get(sid, "") + " " + desc_blob).strip()
+        for ent in catalog.ontology.get("canonical_entities", []):
+            noun_blob = " ".join(
+                str(x).strip()
+                for x in (ent.get("display_name"), *(ent.get("aliases") or []))
+                if str(x or "").strip()
+            )
+            desc_blob = str(ent.get("description") or "").strip()
+            if not noun_blob and not desc_blob:
+                continue
+            ent_tables = {
+                str(ent.get(k) or "").rpartition(".")[0]
+                for k in ("canonical_key", "business_identifier")
+                if ent.get(k)
+            }
+            if ent.get("mapping_table"):
+                ent_tables.add(str(ent["mapping_table"]))
+            for table_ref in (ent_tables - {""}):
+                sid = table_ref.split(".", 1)[0] if "." in table_ref else ""
+                if noun_blob:
+                    self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + noun_blob).strip()
+                    if sid:
+                        self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + noun_blob).strip()
+                if desc_blob:
+                    self._descriptions_by_table[table_ref] = (self._descriptions_by_table.get(table_ref, "") + " " + desc_blob).strip()
+                    if sid:
+                        self._descriptions_by_system[sid] = (self._descriptions_by_system.get(sid, "") + " " + desc_blob).strip()
         for rel in catalog.ontology.get("relationships", []):
             blob = " ".join(str(a) for a in rel.get("aliases", []) if a)
-            if not blob:
+            desc_blob = str(rel.get("description") or "").strip()
+            if not blob and not desc_blob:
                 continue
             for end in ("from", "to"):
                 table_ref = str(rel.get(end) or "").rpartition(".")[0]
                 if not table_ref:
                     continue
-                self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + blob).strip()
                 sid = table_ref.split(".", 1)[0]
-                self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+                if blob:
+                    self._aliases_by_table[table_ref] = (self._aliases_by_table.get(table_ref, "") + " " + blob).strip()
+                    self._aliases_by_system[sid] = (self._aliases_by_system.get(sid, "") + " " + blob).strip()
+                if desc_blob:
+                    self._descriptions_by_table[table_ref] = (self._descriptions_by_table.get(table_ref, "") + " " + desc_blob).strip()
+                    self._descriptions_by_system[sid] = (self._descriptions_by_system.get(sid, "") + " " + desc_blob).strip()
+
+    def retrieval_status(self) -> dict[str, Any]:
+        """显式返回当前检索通道状态（hybrid / lexical_disabled / lexical_fallback）与回退原因。"""
+        return self._emb.status()
 
     def _weight(self, name: str, default: float | None = None) -> float:
         if name in self.settings:
@@ -437,16 +543,24 @@ class SemanticRetriever:
         alias_w = self._weight("metric_alias_boost")
         scored: list[tuple[str, float]] = []
         sys_docs: dict[str, str] = {}
+        emb_sys_docs: dict[str, str] = {}
         for system in self.catalog.systems:
             sid = str(system.get("system_id") or "")
-            parts = [sid, str(system.get("description") or ""), str(system.get("domain") or ""), self._aliases_by_system.get(sid, "")]
+            base_parts = [
+                sid,
+                str(system.get("description") or ""),
+                str(system.get("domain") or ""),
+                self._aliases_by_system.get(sid, ""),
+            ]
             for table in self._tables_by_system.get(sid, []):
-                parts.append(table.name)
-                parts.append(table.description)
+                base_parts.append(table.name)
+                base_parts.append(table.description)
                 if table.domain:
-                    parts.append(table.domain)
-            sys_docs[sid] = " ".join(parts)
-        emb_scores = self._emb.scores(question, sys_docs, self._emb_cfg["min_cosine"]) if self._emb.active() else {}
+                    base_parts.append(table.domain)
+            sys_docs[sid] = " ".join(p for p in base_parts if p)
+            rich_desc = self._descriptions_by_system.get(sid, "")
+            emb_sys_docs[sid] = (sys_docs[sid] + " " + rich_desc).strip() if rich_desc else sys_docs[sid]
+        emb_scores = self._emb.scores(question, emb_sys_docs, self._emb_cfg["min_cosine"]) if self._emb.active() else {}
         emb_w = float(self._emb_cfg["weight"])
         for system in self.catalog.systems:
             sid = str(system.get("system_id") or "")
@@ -488,12 +602,24 @@ class SemanticRetriever:
         scoped_tables = [t for t in self.catalog.tables if system_ids is None or t.system_id in system_ids]
         table_docs = {
             t.ref: " ".join(
-                [t.system_id, t.name, t.description, t.grain, t.domain, self._aliases_by_table.get(t.ref, "")]
-                + [c.name + " " + c.description for c in t.columns]
+                p for p in (
+                    [
+                        t.system_id, t.name, t.description, t.grain, t.domain,
+                        self._aliases_by_table.get(t.ref, ""),
+                    ]
+                    + [c.name + " " + c.description for c in t.columns]
+                )
+                if p
             )
             for t in scoped_tables
         }
-        emb_scores = self._emb.scores(question, table_docs, self._emb_cfg["min_cosine"]) if self._emb.active() else {}
+        emb_table_docs = {
+            ref: (doc + " " + self._descriptions_by_table.get(ref, "")).strip()
+            if self._descriptions_by_table.get(ref)
+            else doc
+            for ref, doc in table_docs.items()
+        }
+        emb_scores = self._emb.scores(question, emb_table_docs, self._emb_cfg["min_cosine"]) if self._emb.active() else {}
         emb_w = float(self._emb_cfg["weight"])
         for table in scoped_tables:
             evidence: list[str] = []

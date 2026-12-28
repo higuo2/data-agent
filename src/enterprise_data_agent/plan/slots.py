@@ -495,25 +495,3 @@ def check_unknown_value_filters(
             out["hint"] = f"Value(s) {missing} not in {dim.get('id')}; found in sibling dimension(s) {siblings}. Switch dimension_id in dimension_filters."
         return out
     return None
-
-
-def bind_in_values_dimension(
-    dims: list[dict[str, Any]],
-    values: tuple[str, ...],
-    value_lookup: Any,
-    limit: int,
-    config: dict[str, Any],
-) -> tuple[dict[str, Any] | None, list[str]]:
-    """在无指标多维查询中把取值绑定到唯一含该取值的维度。"""
-    raw = [str(v) for v in values if str(v).strip()]
-    if len(dims) == 1:
-        return dims[0], raw
-    matched: list[tuple[dict[str, Any], list[str]]] = []
-    for dim in dims:
-        field = str(dim.get("field") or "")
-        if not field or value_lookup is None:
-            continue
-        hit_raw = value_lookup(field, tuple(raw), limit)
-        if hit_raw is not None and not hit_raw[0]:
-            matched.append((dim, raw))
-    return matched[0] if len(matched) == 1 else (None, raw)
