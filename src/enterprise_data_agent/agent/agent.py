@@ -10,7 +10,6 @@ from ..catalog import Catalog
 from ..plan.planner import (
     PlanningResult,
     QueryPlanner,
-    build_comparison,
     format_expired_caveat,
 )
 from ..plan.queryplan import QueryPlan
@@ -274,6 +273,7 @@ class DataAgent:
                         "sort_by": {"type": "string", "description": "Optional certified metric_id to sort by when querying multiple metrics."},
                         "entity_values": {"type": "array", "items": {"type": "string"}, "description": "Exact real entity identifier values from the question (never modifiers)."},
                         "include_mapping": {"type": "boolean", "description": "Set true (with entity_values and NO metric_id) when asking for a canonical entity's cross-system source IDs / mappings (entities marked supports_mapping_lookup=true)."},
+                        "include_details": {"type": "boolean", "description": "Set true (with entity_values and NO metric_id) when asking for a parent entity's child line-item details (entities marked supports_detail_lookup=true)."},
                         "system_id": {"type": "string", "description": "Optional exact top-level system_id (never a table ref like 'sys.table'); omit for cross-system queries or after system_mismatch."},
                     },
                     "required": ["question"],
@@ -1029,8 +1029,15 @@ class DataAgent:
             for e in self.catalog.ontology.get("canonical_entities", [])
             if e.get("mapping_table") and e.get("canonical_key")
         }
+        detail_tables = {
+            str(r.get("from") or "").rpartition(".")[0]
+            for r in self.catalog.ontology.get("relationships", [])
+            if str(r.get("status") or "").casefold() == "known"
+            and [str(a) for a in (r.get("aliases") or []) if str(a).strip()]
+        }
         items = []
         has_mapping_entity = False
+        has_detail_entity = False
         for m in matches:
             entry: dict[str, Any] = {
                 "value": m.value, "table": m.table, "column": m.column,
@@ -1040,14 +1047,26 @@ class DataAgent:
                 entry["supports_mapping_lookup"] = True
                 entry["mapping_table"] = mapping_tables[m.table]
                 has_mapping_entity = True
+            if m.table in detail_tables:
+                entry["supports_detail_lookup"] = True
+                has_detail_entity = True
             items.append(entry)
         result: dict[str, Any] = {"matches": items}
+        hints: list[str] = []
         if has_mapping_entity:
-            result["hint"] = (
+            hints.append(
                 "Matched a canonical entity with cross-system mappings (supports_mapping_lookup=true). "
                 "If the user asks for source-system IDs/codes/mappings, call submit_semantic_query with "
                 "entity_values=[matched_value], include_mapping=true, and NO metric_id."
             )
+        if has_detail_entity:
+            hints.append(
+                "Matched a parent entity with child details (supports_detail_lookup=true). "
+                "If the user asks for child line items/details of this entity, call submit_semantic_query with "
+                "entity_values=[matched_value], include_details=true, and NO metric_id."
+            )
+        if hints:
+            result["hint"] = " ".join(hints)
         return result
 
     def _tool_ask_user(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1190,7 +1209,7 @@ class DataAgent:
             return annotate_execution_semantics({
                 "ok": ok,
                 "parts": ran,
-                "comparison": build_comparison(self._turn.pair_question, self.config, ran) if ok else None,
+                "comparison": None,
                 "rows": [],
                 "columns": [],
                 "row_count": sum(int(item["row_count"]) for item in ran),

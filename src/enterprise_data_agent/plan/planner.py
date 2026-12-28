@@ -15,13 +15,13 @@ from .lookup_compiler import (
     _without_nested_aliases, question_has_phrase,
 )
 from .plan_gen import PlanGenerator
-from .plan_types import QueryPlan, build_comparison, format_expired_caveat
+from .plan_types import QueryPlan, format_expired_caveat
 from .queryplan import QueryPlanValidator
 from .semantic import SemanticRequest
 from .slots import (
     SessionState, _best_alias_hit, _is_candidate, _partition_hits,
     _slot_config, _term_evidence_score, apply_session_slots,
-    clarification_kind_key, extract_unmatched_constraints,
+    clarification_kind_key,
     is_abandon, merge_clarification_answer,
     normalize_dimension_values, record_clarification_choice,
 )
@@ -553,8 +553,6 @@ class QueryPlanner:
         )
         if score <= 0.0:
             score = self.preflight.retriever.metric_semantic_evidence(question, metric)
-        if 0.0 < score < 0.7 and str(metric.get("aggregation") or "").casefold() in {"count", "count_distinct"} and question_has_phrase(question, self.config, "count_phrases"):
-            return 0.7
         return score
 
     def _is_shadowed_by_unmodeled_table(
@@ -628,14 +626,11 @@ class QueryPlanner:
                     break
 
         dimension_ids = request.dimension_ids
-        # 约束信号（审批/纯窗口函数等未建模概念）是安全闸；
-        # 同比/环比等跨期比较仅在模型拆解为显式单期 time_phrases 查询时放行（随后由 compare_results 确定性计算）。
-        raw_unmatched = (*extract_unmatched_constraints(question, self.config), *request.unmatched_constraints)
+        # 仅保留请求显式携带的 unmatched_constraints，不再扫原问句硬编码业务词。
         unmatched = [
-            item for item in raw_unmatched
+            item for item in request.unmatched_constraints
             if not (item == "time_bucket" and request.time_bucket_grain)
             and not (item == "top_n" and request.top_n is not None)
-            and not (item == "window" and bool(request.time_phrases))
         ]
         normalized = replace(
             request,
@@ -709,12 +704,10 @@ class QueryPlanner:
         # 模型已显式提交过滤条件、分组维或 HAVING 时绝不劫持进双指标合单，防止静默丢弃 WHERE/GROUP BY/HAVING。
         if active_request is not None and (active_request.dimension_filters or active_request.dimension_ids or active_request.having):
             return None
-        cmp_phrases = [str(item.get("phrase") or "") for item in (self.pcfg.get("compare_phrases") or []) if isinstance(item, dict)]
-        has_compare = any(p and p.casefold() in (question or "").casefold() for p in cmp_phrases)
         if active_request is not None and len(active_request.metric_ids) >= 2:
             resolved_req = [self.metrics_by_id[m] for m in active_request.metric_ids if m in self.metrics_by_id]
-            # 同事实表同认证过滤的多指标直接交给 _build 合并为单条 SQL（除非带比较短语要求跨指标比大小）。
-            if len(resolved_req) == len(active_request.metric_ids) and self._can_merge_multi_metric(resolved_req) and not has_compare:
+            # 同事实表同认证过滤的多指标直接交给 _build 合并为单条 SQL。
+            if len(resolved_req) == len(active_request.metric_ids) and self._can_merge_multi_metric(resolved_req):
                 return None
             if len(active_request.metric_ids) != 2:
                 return None
@@ -725,8 +718,8 @@ class QueryPlanner:
             if len(ids) != 2:
                 return None
         else:
-            # 命中口径歧义 case 且未显式指定双指标/比较短语时，交回 _prebuild_clarify 澄清，不绕过歧义直接并排执行。
-            if (inspected.get("clarification") or {}).get("kind") == "metric" and not has_compare:
+            # 命中口径歧义 case 且未显式指定双指标时，交回 _prebuild_clarify 澄清，不绕过歧义直接并排执行。
+            if (inspected.get("clarification") or {}).get("kind") == "metric":
                 return None
             cfg = _slot_config(self.config)
             usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
@@ -771,11 +764,10 @@ class QueryPlanner:
             if failure is not None:
                 all_ok = False
                 reasons.append(f"{metric_id}:{failure}")
-        comparison = build_comparison(question, self.config, ran) if all_ok and ran else None
         execution_out = None
         if execute and all_ok and ran:
             execution_out = {
-                "ok": True, "parts": ran, "comparison": comparison, "rows": [], "columns": [],
+                "ok": True, "parts": ran, "comparison": None, "rows": [], "columns": [],
                 "row_count": sum(int(item.get("row_count") or 0) for item in ran), "issues": [],
             }
         return PlanningResult(

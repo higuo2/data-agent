@@ -12,7 +12,7 @@ from ..retrieve.ambiguity import term_in_question
 from .plan_gen import PlanGenerator
 from .plan_types import QueryPlan, composition_sides, parse_declared_filter
 from .semantic import SemanticRequest
-from .slots import _is_candidate, build_dimension_filter_clause, matched_time_phrases, normalize_bucket_grain
+from .slots import _is_candidate, build_dimension_filter_clause, normalize_bucket_grain
 
 
 class AggregatePlanCompiler:
@@ -468,7 +468,7 @@ class AggregatePlanCompiler:
         fact: Table,
         time_phrases: tuple[str, ...] = (),
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """头寸类指标：问句（或模型 time_phrases）里必须恰好一个快照日，写成等值过滤。"""
+        """头寸类指标：仅从显式提交的 time_phrases / 快照维过滤中读取唯一快照日，绝不回扫原问句。"""
         required = str(metric.get("required_dimension") or "")
         if not required:
             return None, None
@@ -481,9 +481,7 @@ class AggregatePlanCompiler:
         pattern = str(self.pcfg.get("snapshot_date_regex") or "")
         if not pattern:
             return None, "time_policy_required"
-        dates = list(dict.fromkeys(re.findall(pattern, question or "")))
-        if not dates and time_phrases:
-            dates = list(dict.fromkeys(re.findall(pattern, " ".join(time_phrases))))
+        dates = list(dict.fromkeys(re.findall(pattern, " ".join(str(p) for p in time_phrases))))
         if len(dates) != 1:
             return None, "time_policy_required"
         return {"field_id": field, "op": "eq", "value": dates[0]}, None
@@ -704,26 +702,24 @@ class AggregatePlanCompiler:
         *,
         snapshot_date: str | None = None,
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """配置里的时间短语（如「去年」）→ 闭开区间。支持模型提交的年份或已消费的快照日。"""
+        """仅归一化模型显式提交的 time_phrases（ISO 日期/区间、年份、相对年/月短语），绝不回扫原问句。"""
+        cleaned = tuple(str(item).strip() for item in phrases if str(item).strip())
+        if not cleaned:
+            return None, None
         snap_pat = str(self.pcfg.get("snapshot_date_regex") or "")
-        if snapshot_date and phrases and (
-            all(str(item).strip() == snapshot_date for item in phrases)
-            or (snap_pat and all(re.findall(snap_pat, str(item)) == [snapshot_date] for item in phrases))
+        if snapshot_date and (
+            all(item == snapshot_date for item in cleaned)
+            or (snap_pat and all(re.findall(snap_pat, item) == [snapshot_date] for item in cleaned))
         ):
             return None, None
-        source = " ".join(str(item) for item in phrases) if phrases else (question or "")
-        hits = matched_time_phrases(source, self.config)
-        if phrases and not hits and len(phrases) == 1:
-            if self._phrase_interval(phrases[0]) is not None:
-                hits = (phrases[0],)
-        if phrases and len(hits) != 1:
-            return None, "time_policy_required"
-        if not hits:
-            return None, None
-        if len(hits) != 1:
-            return None, "time_policy_required"
-        interval = self._phrase_interval(hits[0])
-        if interval is None:
+        intervals: list[tuple[str, str]] = []
+        for item in cleaned:
+            interval = self._phrase_interval(item)
+            if interval is None:
+                return None, "time_policy_required"
+            if interval not in intervals:
+                intervals.append(interval)
+        if len(intervals) != 1:
             return None, "time_policy_required"
         tz = str(self.pcfg.get("default_timezone") or "")
         allowed = {str(item) for item in self.config.get("query_plan", {}).get("timezones_allowed", [])}
@@ -732,7 +728,7 @@ class AggregatePlanCompiler:
         fields = self._time_role_fields(fact_ref)
         if len(fields) != 1:
             return None, "time_policy_required"
-        start, end_exclusive = interval
+        start, end_exclusive = intervals[0]
         return {
             "field_id": fields[0],
             "start": start,
@@ -852,10 +848,7 @@ class AggregatePlanCompiler:
         currency_field: str | None = None,
         codes: tuple[str, ...] = (),
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """问句点了币种则单币种过滤；否则按币种分组。无 currency 列则不做。
-
-        codes 来自模型提交的槽位。恰好一个代码时直接过滤，不再依赖问句里的「港币」。
-        """
+        """仅依据模型显式提交的 currency_codes 决定单币种过滤；未指定则按币种分组（绝不回扫问句，守住多币种防混加红线）。"""
         field_id = currency_field if currency_field else (
             f"{fact.ref}.currency" if any(c.name.casefold() == "currency" for c in fact.columns) else ""
         )
@@ -870,19 +863,7 @@ class AggregatePlanCompiler:
                 {"mode": "single_currency", "currency_field_id": field_id, "currency_value": code},
                 {"field_id": field_id, "op": "eq", "value": code},
             )
-        q = (question or "").casefold()
-        hits = [m for m in self.pcfg.get("currency_mentions", []) if str(m.get("phrase") or "").casefold() in q]
-        if not hits:
-            return {"mode": "group_by_currency", "currency_field_id": field_id}, None
-        hits.sort(key=lambda item: len(str(item.get("phrase") or "")), reverse=True)
-        codes = {str(item.get("code") or "") for item in hits if str(item.get("phrase") or "").casefold() in q and len(str(item.get("phrase") or "")) == len(str(hits[0].get("phrase") or ""))}
-        code = str(hits[0].get("code") or "")
-        if not code or len(codes) != 1:
-            return None, None
-        return (
-            {"mode": "single_currency", "currency_field_id": field_id, "currency_value": code},
-            {"field_id": field_id, "op": "eq", "value": code},
-        )
+        return {"mode": "group_by_currency", "currency_field_id": field_id}, None
 
     def _currency_or_none(self, question: str, fact: Table) -> dict[str, Any] | None:
         currency, _filter = self._currency(question, fact)

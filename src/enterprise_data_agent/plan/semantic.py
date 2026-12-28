@@ -47,6 +47,8 @@ class SemanticRequest:
     system_id: str | None = None
     # 查询规范主实体在各源系统的有效映射明细（替代模型路径依赖问句短语表）。
     include_mapping: bool = False
+    # 查询主实体已认证从表明细行（master_detail，替代从问句别名猜从表）。
+    include_details: bool = False
     extracted_constraints: tuple[str, ...] = ()
     unmatched_constraints: tuple[str, ...] = ()
     source: str = "model"
@@ -85,6 +87,7 @@ class SemanticRequest:
             currency_codes=_optional_strings(currency),
             system_id=str(system_id) if system_id else None,
             include_mapping=_optional_bool(raw.get("include_mapping")),
+            include_details=_optional_bool(raw.get("include_details"), field="include_details"),
             extracted_constraints=_optional_strings(raw.get("extracted_constraints")),
             unmatched_constraints=_optional_strings(raw.get("unmatched_constraints")),
             source=str(raw.get("source") or default_source),
@@ -113,6 +116,7 @@ class SemanticRequest:
             currency_codes=pick(newer.currency_codes, self.currency_codes),
             system_id=pick(newer.system_id, self.system_id),
             include_mapping=bool(newer.include_mapping or self.include_mapping),
+            include_details=bool(newer.include_details or self.include_details),
             extracted_constraints=pick(newer.extracted_constraints, self.extracted_constraints),
             unmatched_constraints=pick(newer.unmatched_constraints, self.unmatched_constraints),
             source=newer.source or self.source,
@@ -140,6 +144,7 @@ class SemanticRequest:
             "currency_codes": list(self.currency_codes),
             "system_id": self.system_id,
             "include_mapping": self.include_mapping,
+            "include_details": self.include_details,
             "extracted_constraints": list(self.extracted_constraints),
             "unmatched_constraints": list(self.unmatched_constraints),
             "source": self.source,
@@ -231,12 +236,12 @@ def _having_tuple(value: Any) -> tuple[dict[str, Any], ...]:
     return tuple(items)
 
 
-def _optional_bool(value: Any) -> bool:
+def _optional_bool(value: Any, *, field: str = "include_mapping") -> bool:
     if value is None:
         return False
     if isinstance(value, bool):
         return value
-    raise ValueError("include_mapping must be a boolean")
+    raise ValueError(f"{field} must be a boolean")
 
 
 def _optional_strings(value: Any) -> tuple[str, ...]:

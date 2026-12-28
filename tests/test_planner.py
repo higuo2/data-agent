@@ -114,8 +114,21 @@ def test_order_identifier_binding_keeps_composite_off_the_fanout_edge(planner):
 
 
 def test_master_detail_dual_query_for_order_items(planner):
-    # 头表点查 + 从表按外键过滤的行样本：两条独立只读查询，不 JOIN，从表不聚合。
-    result = planner.plan("订单 O0001 的商品明细和订单总额是多少？", execute=True)
+    # 头表点查 + 从表按外键过滤的行样本：由结构化 include_details=True 触发，不扫原问句、不 JOIN、从表不聚合。
+    question = "订单 O0001 的商品明细和订单总额是多少？"
+    plain_without_flag = planner.plan(
+        question,
+        execute=True,
+        request=SemanticRequest.from_json({"question": question, "entity_values": ["O0001"]}),
+    )
+    assert plain_without_flag.decision == "execute"
+    assert plain_without_flag.plan.query_mode == "point_lookup"
+
+    result = planner.plan(
+        question,
+        execute=True,
+        request=SemanticRequest.from_json({"question": question, "entity_values": ["O0001"], "include_details": True}),
+    )
     assert result.decision == "execute"
     assert result.validation.valid is True
     payload = result.plan.to_json()
@@ -134,14 +147,15 @@ def test_master_detail_dual_query_for_order_items(planner):
     master_sql, detail_sql = execution["sql"].split("; ")
     assert "JOIN" not in master_sql.upper() and "JOIN" not in detail_sql.upper()
 
-    # 模型提交无过滤头表指标 + 单实体主从明细时，同样走 master_detail 而不误入聚合扇出。
+    # 模型提交无过滤头表指标 + 单实体 + include_details=True 时，同样走 master_detail 而不误入聚合扇出。
     model_result = planner.plan(
-        "订单 O0001 的商品明细和订单总额是多少？",
+        question,
         execute=True,
         request=SemanticRequest.from_json({
-            "question": "订单 O0001 的商品明细和订单总额是多少？",
+            "question": question,
             "metric_id": "booked_order_amount",
             "entity_values": ["O0001"],
+            "include_details": True,
         }),
     )
     assert model_result.decision == "execute"
@@ -158,10 +172,11 @@ def test_master_detail_dual_query_for_order_items(planner):
 def test_master_detail_is_pack_driven(planner, catalog, config):
     import copy
     question = "订单 O0001 的商品明细和订单总额是多少？"
+    req = SemanticRequest.from_json({"question": question, "entity_values": ["O0001"], "include_details": True})
     stripped = copy.deepcopy(catalog)
     for rel in stripped.ontology.get("relationships", []):
         rel["aliases"] = []
-    plain = QueryPlanner(stripped, config).plan(question, execute=True)
+    plain = QueryPlanner(stripped, config).plan(question, execute=True, request=req)
     assert plain.decision == "execute"
     assert plain.plan.to_json()["query_mode"] == "point_lookup"
     assert "detail" not in plain.plan.to_json()
@@ -169,8 +184,8 @@ def test_master_detail_is_pack_driven(planner, catalog, config):
     ambiguous = copy.deepcopy(catalog)
     for rel in ambiguous.ontology.get("relationships", []):
         if rel.get("id") == "order_to_refunds":
-            rel["aliases"] = ["商品明细"]
-    refused = QueryPlanner(ambiguous, config).plan(question, execute=True)
+            rel["aliases"] = ["退款明细"]
+    refused = QueryPlanner(ambiguous, config).plan(question, execute=True, request=req)
     assert refused.decision == "refused"
     assert refused.reason == "unresolved_ambiguity"
     assert refused.execution is None
@@ -180,7 +195,9 @@ def test_master_detail_detail_limit_follows_config(catalog, config):
     import copy
     cfg = copy.deepcopy(config)
     cfg["query_plan"]["row_sample_limit"] = 1
-    result = QueryPlanner(catalog, cfg).plan("订单 O0001 的商品明细和订单总额是多少？", execute=True)
+    question = "订单 O0001 的商品明细和订单总额是多少？"
+    req = SemanticRequest.from_json({"question": question, "entity_values": ["O0001"], "include_details": True})
+    result = QueryPlanner(catalog, cfg).plan(question, execute=True, request=req)
     assert result.decision == "execute"
     block = result.execution["detail"]
     assert result.plan.to_json()["detail"]["limit"] == 1
@@ -190,7 +207,9 @@ def test_master_detail_detail_limit_follows_config(catalog, config):
 
 def test_master_detail_validator_rejects_an_unpinned_detail(planner):
     from enterprise_data_agent.plan.queryplan import QueryPlan
-    result = planner.plan("订单 O0001 的商品明细和订单总额是多少？", execute=False)
+    question = "订单 O0001 的商品明细和订单总额是多少？"
+    req = SemanticRequest.from_json({"question": question, "entity_values": ["O0001"], "include_details": True})
+    result = planner.plan(question, execute=False, request=req)
     payload = result.plan.to_json()
     payload["detail"]["filters"][0]["value"] = "O0002"
     tampered = QueryPlan.from_json(payload)
@@ -389,30 +408,12 @@ def test_model_submitted_count_metric_survives_count_question(planner):
     assert result.execution["rows"][0][0] == 2
 
 
-def test_approval_status_constraint_is_config_driven(planner, catalog, config):
-    import copy
-    # 「审批」状态未建模：按配置信号拒绝并说明，不静默数全部合同。
-    req = SemanticRequest(metric_ids=("contract_count",))
-    result = planner.plan("有多少份合同正在审批？", execute=True, request=req)
-    assert result.decision == "refused"
-    assert result.reason == "unmatched_constraint:approval_status_unmodeled"
-    assert result.execution is None
-    stripped = copy.deepcopy(config)
-    stripped["slot_filling"]["unsupported_constraint_signals"] = [
-        item for item in stripped["slot_filling"]["unsupported_constraint_signals"]
-        if item.get("id") != "approval_status_unmodeled"
-    ]
-    # 对照：没有信号，「审批」约束被静默丢弃，退化成数全部合同——信号正是防这个。
-    fallback = QueryPlanner(catalog, stripped).plan("有多少份合同正在审批？", execute=True, request=req)
-    assert fallback.decision == "execute"
-
-
-def test_model_request_cannot_bypass_unsupported_constraint_signal(planner):
-    # 模型路径同样受配置信号约束：「审批」未建模，模型把「正在审批」塞进取值也不许执行。
+def test_explicit_unmatched_constraint_blocks_model_request(planner):
+    # 移除「审批」硬编码词表后，只有显式传入 unmatched_constraints 才触发 unmatched_constraint 拒绝。
     result = planner.plan("有多少份合同正在审批？", execute=True, request=SemanticRequest.from_json({
         "question": "有多少份合同正在审批？",
         "metric_id": "contract_count",
-        "entity_values": ["正在审批"],
+        "unmatched_constraints": ["approval_status_unmodeled"],
     }))
     assert result.decision == "refused"
     assert result.reason == "unmatched_constraint:approval_status_unmodeled"
@@ -492,15 +493,15 @@ def test_limit_comes_from_config(catalog, config):
     assert result.plan.limit == 7
 
 
-def test_currency_mention_is_config_driven(catalog, config):
-    req = SemanticRequest(metric_ids=("signed_contract_amount",))
-    mentioned = QueryPlanner(catalog, config).plan("当前已签合同金额（只统计港币）是多少", request=req)
-    assert mentioned.plan.currency_policy["mode"] == "single_currency"
-    assert mentioned.plan.currency_policy["currency_value"] == "HKD"
-    cfg = json.loads(json.dumps(config))
-    cfg["planner"]["currency_mentions"] = []
-    grouped = QueryPlanner(catalog, cfg).plan("当前已签合同金额（只统计港币）是多少", request=req)
+def test_currency_policy_uses_explicit_codes_not_question_text(catalog, config):
+    # 绝不回扫原问句里的「港币」收窄币种：未显式传 currency_codes 时守住 group_by_currency 红线；显式传才过滤单币种。
+    req_no_code = SemanticRequest(metric_ids=("signed_contract_amount",))
+    grouped = QueryPlanner(catalog, config).plan("当前已签合同金额（只统计港币）是多少", request=req_no_code)
     assert grouped.plan.currency_policy["mode"] == "group_by_currency"
+    req_hkd = SemanticRequest(metric_ids=("signed_contract_amount",), currency_codes=("HKD",))
+    single = QueryPlanner(catalog, config).plan("当前已签合同金额（只统计港币）是多少", request=req_hkd)
+    assert single.plan.currency_policy["mode"] == "single_currency"
+    assert single.plan.currency_policy["currency_value"] == "HKD"
 
 
 def test_net_sales_is_a_composite_subtract(planner):
@@ -566,11 +567,13 @@ def test_grain_and_metric_follow_the_question(planner):
         "metric_id": "paid_order_amount",
     }))
     assert net.slots.metric_ids == ("paid_order_amount",)
-    counted = planner.plan("有多少份合同正在审批？", request=SemanticRequest.from_json({
-        "question": "有多少份合同正在审批？",
+    # 不再靠原问句词表回扫「时间」：未显式传 time_phrases 时 plan.time 必须为 None。
+    no_time = planner.plan("2025 年已签合同金额是多少？", request=SemanticRequest.from_json({
+        "question": "2025 年已签合同金额是多少？",
         "metric_id": "signed_contract_amount",
     }))
-    assert counted.decision != "execute"
+    assert no_time.decision == "execute"
+    assert no_time.plan.time is None
     taxed = planner.plan("含税合同金额是多少？", request=SemanticRequest.from_json({
         "question": "含税合同金额是多少？",
         "metric_id": "signed_contract_amount",
@@ -734,15 +737,10 @@ def test_absolute_year_and_two_metrics_are_config_driven(catalog, config):
     assert "JOIN" not in parts["status_change_count"]["sql"].upper()
 
     pair_req = SemanticRequest(metric_ids=("signed_contract_amount", "quoted_amount"))
-    compared = QueryPlanner(catalog, config).plan("合同金额和报价金额哪个更高？", execute=True, request=pair_req)
-    assert compared.executable is True
-    assert compared.execution["comparison"]["pick"] == "max"
-    assert compared.execution["comparison"]["by_currency"]
-    cfg["planner"]["compare_phrases"] = []
-    cfg["planner"]["time_phrases"] = config["planner"]["time_phrases"]
-    unnamed = QueryPlanner(catalog, cfg).plan("合同金额和报价金额哪个更高？", execute=True, request=pair_req)
-    assert unnamed.executable is True
-    assert unnamed.execution["comparison"] is None
+    paired = QueryPlanner(catalog, config).plan("合同金额和报价金额分别是多少？", execute=True, request=pair_req)
+    assert paired.executable is True
+    assert {part["metric_id"] for part in paired.execution["parts"]} == {"signed_contract_amount", "quoted_amount"}
+    assert paired.execution["comparison"] is None
 
 
 def test_exact_alias_mode_is_config_driven(catalog, config):
@@ -755,15 +753,6 @@ def test_exact_alias_mode_is_config_driven(catalog, config):
 
 
 def test_fx_and_denied_follow_config(catalog, config):
-    # 「审批」状态未建模：配置信号拒绝并说明。
-    counted = QueryPlanner(catalog, config).plan(
-        "有多少份合同正在审批？",
-        execute=True,
-        request=SemanticRequest(metric_ids=("contract_count",)),
-    )
-    assert counted.reason == "unmatched_constraint:approval_status_unmodeled"
-    assert counted.execution is None
-
     # 探索/定义问句撞上口径歧义 case：透出指标澄清（选项带所在模型），不查表。
     explore = QueryPlanner(catalog, config).plan("合同金额在哪些表有？", execute=True)
     assert explore.decision == "clarify"
@@ -809,10 +798,10 @@ def test_attribute_lookup_mapping_window_and_city_role(catalog, config):
     tier = planner.plan("客户 C001 在 CRM 的等级是什么？", execute=True)
     assert tier.executable is True
     assert tier.plan.query_mode == "point_lookup"
-    assert tier.plan.projection == ("customer_tier",)
+    assert tier.plan.projection == ()
     assert tier.plan.filters[0]["value"] == "C001"
     assert "SUM(" not in tier.execution["sql"].upper()
-    assert tier.execution["rows"][0][0] == "A"
+    assert tier.execution["rows"][0][tier.execution["columns"].index("customer_tier")] == "A"
 
     current = planner.plan("PTY-001 对应哪个客户？", execute=True)
     assert current.executable is True
@@ -979,10 +968,12 @@ def test_zero_evidence_dimensions_dropped_for_composite_and_master_detail(planne
     assert bad_comp.decision == "refused"
     assert bad_comp.reason == "dimension_not_reachable"
 
-    # Q014 形态：已锚定订单实体并走主从路由时，不再被词法连接词误触 unknown_value 澄清。
+    # Q014 形态：已锚定订单实体并显式传 include_details=True 时走主从路由，不再回扫问句猜从表。
     detail = planner.plan("订单 O0001 的商品明细和订单总额是多少？", execute=True, request=SemanticRequest.from_json({
         "question": "订单 O0001 的商品明细和订单总额是多少？",
         "metric_id": "booked_order_amount",
+        "entity_values": ["O0001"],
+        "include_details": True,
     }))
     assert detail.decision == "execute"
     assert detail.plan.query_mode == "master_detail"
@@ -991,6 +982,14 @@ def test_zero_evidence_dimensions_dropped_for_composite_and_master_detail(planne
 
 def test_snapshot_single_date_phrases_and_in_values_normalize(planner):
     question = "截至 2025-12-31 的应收账款余额是多少？"
+    # 未显式传快照日时绝不从原问句偷抠日期，必须拒绝 time_policy_required。
+    missing = planner.plan(question, execute=True, request=SemanticRequest.from_json({
+        "question": question,
+        "metric_id": "ar_balance_as_of",
+    }))
+    assert missing.decision == "refused"
+    assert missing.reason == "time_policy_required"
+
     for extra in (
         {"time_phrases": ["截至 2025-12-31"]},
         {"time_phrases": ["as_of_date=2025-12-31"]},
@@ -1004,11 +1003,11 @@ def test_snapshot_single_date_phrases_and_in_values_normalize(planner):
         assert res.decision == "execute"
         assert res.execution["rows"]
 
-    # 日期冲突不可静默忽略，仍应拒绝 time_policy_required。
+    # 多个冲突快照日不可静默忽略，仍应拒绝 time_policy_required。
     conflict = planner.plan(question, execute=True, request=SemanticRequest.from_json({
         "question": question,
         "metric_id": "ar_balance_as_of",
-        "time_phrases": ["2024-12-31"],
+        "time_phrases": ["2025-12-31", "2024-12-31"],
     }))
     assert conflict.decision == "refused"
     assert conflict.reason == "time_policy_required"

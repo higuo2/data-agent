@@ -165,29 +165,20 @@ def test_injected_slots_fill_dimension_without_writing_joins(planner):
     assert "joins" not in result.slots.to_json()
 
 
-def test_unmatched_window_constraint_is_refused(planner):
-    result = planner.plan(
-        "已签合同金额同比是多少",
-        execute=True,
-        request=SemanticRequest(metric_ids=("signed_contract_amount",)),
+def test_explicit_unmatched_constraint_is_refused_without_question_scanning(catalog, config):
+    # 仅显式传入 unmatched_constraints 时拒绝；不再靠词表回扫原问句（如「同比」「审批」）。
+    req_explicit = SemanticRequest(
+        metric_ids=("signed_contract_amount",),
+        unmatched_constraints=("window",),
     )
-    assert result.decision == "refused"
-    assert result.reason == "unmatched_constraint:window"
-    assert result.execution is None
+    refused = QueryPlanner(catalog, config).plan("已签合同金额同比是多少", execute=True, request=req_explicit)
+    assert refused.decision == "refused"
+    assert refused.reason == "unmatched_constraint:window"
+    assert refused.execution is None
 
-
-def test_unmatched_constraint_signal_is_config_driven(catalog, config):
-    question = "已签合同金额是多少"
-    req = SemanticRequest(metric_ids=("signed_contract_amount",))
-    assert QueryPlanner(catalog, config).plan(question, execute=True, request=req).executable is True
-    cfg = json.loads(json.dumps(config))
-    cfg["slot_filling"]["unsupported_constraint_signals"] = [
-        {"id": "forced_block", "phrases": ["已签合同金额"]}
-    ]
-    blocked = QueryPlanner(catalog, cfg).plan(question, execute=True, request=req)
-    assert blocked.decision == "refused"
-    assert blocked.reason == "unmatched_constraint:forced_block"
-    assert blocked.execution is None
+    req_clean = SemanticRequest(metric_ids=("signed_contract_amount",))
+    allowed = QueryPlanner(catalog, config).plan("已签合同金额是多少", execute=True, request=req_clean)
+    assert allowed.executable is True
 
 
 def test_follow_up_currency_enters_slots(planner):

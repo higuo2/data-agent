@@ -159,7 +159,7 @@ def test_same_mismatched_system_resubmission_is_stripped(catalog, config):
     # contracts/finance，填任何单一系统必撞 mismatch，7 次空转到 max_steps）。
     # 自愈：被拒的 (指标, 系统) 记下后，原样重交在进 planner 前剥离 system_id，
     # 各指标按语义目录声明的归属系统各自路由，第二次提交即被接受。
-    question = "合同金额和已回款金额哪个更高？"
+    question = "已签合同金额和已回款金额分别是多少？"
     result = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": question,
@@ -220,10 +220,13 @@ def test_stale_system_id_does_not_leak_into_the_next_question(catalog, config):
     assert submits and "system_mismatch" in str(submits[0]["observation"].get("reason") or "")
 
     agent._model = FakeModel([
-        ToolChoice("submit_semantic_query", {"question": "合同金额和已回款金额哪个更高？"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "已签合同金额和已回款金额分别是多少？",
+            "metric_ids": ["signed_contract_amount", "cash_collected"],
+        }),
         ToolChoice("execute_plan", {}),
     ])
-    second = agent.run("合同金额和已回款金额哪个更高？")
+    second = agent.run("已签合同金额和已回款金额分别是多少？")
     assert second.decision == "execute"
     assert second.execution is not None and second.execution["ok"] is True
 
@@ -546,7 +549,7 @@ def test_execute_plan_without_compiled_plan_is_redirected(catalog, config):
 def test_execute_plan_drops_a_rewritten_plan(catalog, config):
     question = "去年签署的合同总金额是多少？"
     result = DataAgent(catalog, _enabled(config), FakeModel([
-        ToolChoice("submit_semantic_query", {"question": question, "metric_id": "signed_contract_amount"}),
+        ToolChoice("submit_semantic_query", {"question": question, "metric_id": "signed_contract_amount", "time_phrases": ["去年"]}),
         ToolChoice("execute_plan", {"plan": {"time": {"start": "2022-01-01", "end_exclusive": "2023-01-01"}}}),
     ])).run(question)
     execute = next(step for step in result.steps if step["tool"] == "execute_plan")

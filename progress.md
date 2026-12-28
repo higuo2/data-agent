@@ -32,8 +32,8 @@
 
 - **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + 借鉴 NVIDIA Auto-Ontology 的「SQL 客观统计探针 + 按表 LLM 语义分类 + 宽表分片 + 增量编译」+ Embedding 网关解耦）**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **344 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **343 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **342 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **341 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（7 系统：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` MySQL 同目录共存校验全绿，已含 `metric.grain` vs `table.grain` 静态粒度检查）
   - **正式 72 题多引擎 Golden Eval v2 大盘**（`testdata/golden_eval.json`，覆盖 **7 套真实业务系统 / 42 张表** 与 5 个独立能力桶：`retrieval` 8 题 + `answer_accuracy` 35 题 + `advanced_analytics` 9 题 + `multi_turn` 5 组多轮 + `redline_routing` 15 题，含从真库查出的 `expected_values` 数值真值断言，不以金 SQL 字符串匹配为通过条件）：
     - **检索模式（`--mode retrieval`，仅评含真实系统/表标注的 58 题，其余 14 道非检索红线/路由题显式标为 `skipped_in_retrieval`，答题/红线指标为 `N/A`）**：
@@ -44,7 +44,7 @@
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
   - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
   - 架构健康度：按职责划分模块与单向分层（取消人为 800 行文件上限），AST 内部导入环检测 **0 circular dependencies**。
-  - **单轨模型路径**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json` 及手写繁简 `char_fold`（统一走简体中文 + 大模型结构化 `SemanticRequest` 契约）；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
+  - **单轨模型路径**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json`、手写繁简 `char_fold`，以及运行时所有“背着模型回扫原问句猜业务语义”的旧词表/正则（`_time_window`/`_snapshot_filter` 回扫原问句、`currency_mentions`、`count_phrases`、`compare_phrases`/`build_comparison`、`unsupported_constraint_signals`/`extract_unmatched_constraints`、点查 `_attribute_columns`、从表别名回扫改由结构化 `include_details` 触发、3 份死词表 `strip_tokens`/`value_connectors`/`value_reject_markers`）；全部安全红线（只读 Connector、禁 `run_sql`、多币种 `group_by_currency` 防混加、`_named_parent_fanout` 扇出拦截、角色/口径 `AmbiguityDetector`、`fx_phrases`、`check_answer_grounding`）零削弱保留；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（需在 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true` 或显式传模型实例后驱动工具循环；缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`）。
   - 多库 Golden Eval 评测命令：`python scripts/run_golden_eval.py --mode retrieval|live [--embedding]`；历史 40 题单库夹具真模型基线（2026-12-10）已验证 **40/40 行为对齐**（`Q014` `master_detail`、`Q016` `composite`、`Q021` `ar_balance_as_of`、`Q022` 跨系统 AR、`Q023`、`Q036`、`Q038`、`Q039`/`Q040` 全绿）。

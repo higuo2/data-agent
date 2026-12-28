@@ -134,18 +134,6 @@ def apply_session_slots(slots: SemanticRequest, session: SessionState) -> Semant
     )
 
 
-def extract_unmatched_constraints(question: str, config: dict[str, Any]) -> tuple[str, ...]:
-    """抽取问句中触发配置的未建模/不支持约束信号（如审批状态、窗口函数/同比等红线信号）。"""
-    cfg = _slot_config(config)
-    q = (question or "").casefold()
-    unmatched: list[str] = []
-    for signal in cfg["unsupported_constraint_signals"]:
-        phrases = [str(p) for p in signal.get("phrases") or [] if p]
-        if any(phrase.casefold() in q for phrase in phrases):
-            unmatched.append(str(signal.get("id") or "unsupported_constraint"))
-    return tuple(dict.fromkeys(unmatched))
-
-
 def merge_clarification_answer(
     answer: str,
     clarification: dict[str, Any],
@@ -205,24 +193,12 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     min_len = int(raw.get("min_alias_length") or 2)
     if min_len < 1:
         raise ValueError("slot_filling.min_alias_length must be >= 1")
-    signals = raw.get("unsupported_constraint_signals") or []
-    if not isinstance(signals, list):
-        raise ValueError("slot_filling.unsupported_constraint_signals must be a list")
     abandon = raw.get("abandon_phrases") or []
     if not isinstance(abandon, list):
         raise ValueError("slot_filling.abandon_phrases must be a list")
-    if "value_connectors" not in raw or not isinstance(raw["value_connectors"], list):
-        raise ValueError("slot_filling.value_connectors must be a list")
-    connectors = [str(item) for item in raw["value_connectors"] if str(item).strip()]
-    strip_tokens = raw.get("strip_tokens") or []
-    if not isinstance(strip_tokens, list):
-        raise ValueError("slot_filling.strip_tokens must be a list")
     generic_terms = raw.get("generic_metric_terms") or []
     if not isinstance(generic_terms, list):
         raise ValueError("slot_filling.generic_metric_terms must be a list")
-    reject_markers = raw.get("value_reject_markers") or []
-    if not isinstance(reject_markers, list):
-        raise ValueError("slot_filling.value_reject_markers must be a list")
     ngram_sizes = tuple(int(v) for v in (raw.get("metric_ngram_sizes") or []))
     if any(size < 1 for size in ngram_sizes):
         raise ValueError("slot_filling.metric_ngram_sizes must contain positive integers")
@@ -233,12 +209,8 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
     return {
         "alias_match": mode,
         "min_alias_length": min_len,
-        "unsupported_constraint_signals": signals,
         "abandon_phrases": abandon,
-        "value_connectors": connectors,
-        "strip_tokens": strip_tokens,
         "generic_metric_terms": [str(item).strip() for item in generic_terms if str(item).strip()],
-        "value_reject_markers": [str(item) for item in reject_markers if str(item).strip()],
         "metric_ngram_sizes": ngram_sizes,
         "min_metric_ngram_overlap": overlap,
     }
@@ -246,30 +218,6 @@ def _slot_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _is_candidate(record: dict[str, Any]) -> bool:
     return str(record.get("status") or "").casefold() == "candidate"
-
-
-def matched_time_phrases(text: str, config: dict[str, Any]) -> tuple[str, ...]:
-    """配置里的「去年」，以及绝对年份正则（如 2025 年）在问句里的原文。"""
-    found: list[str] = []
-    haystack = text or ""
-    for item in (config.get("planner") or {}).get("time_phrases") or []:
-        regex = str(item.get("regex") or "").strip()
-        if regex:
-            try:
-                found.extend(match.group(0) for match in re.finditer(regex, haystack))
-            except re.error:
-                continue
-            continue
-        phrase = str(item.get("phrase") or "")
-        if phrase and phrase.casefold() in haystack.casefold():
-            found.append(phrase)
-    unique = list(dict.fromkeys(found))
-    # 丢掉被更长命中包含的嵌套短语（例如「2025 年」被「2025 年第四季度」包含）。
-    kept = [
-        item for item in unique
-        if not any(other != item and item.casefold() in other.casefold() for other in unique)
-    ]
-    return tuple(kept)
 
 
 def _partition_hits(question: str, records: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list[str], list[str]]:

@@ -193,6 +193,8 @@ def build_schema_payload(
             item["attributes"] = list(entity["attributes"])
         if detail_links:
             item["detail_links"] = detail_links
+            if any(link.get("aliases") for link in detail_links):
+                item["supports_detail_lookup"] = True
         entity_sets.append(item)
     return {
         "tables": [

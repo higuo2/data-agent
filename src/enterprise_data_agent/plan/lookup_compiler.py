@@ -305,24 +305,6 @@ class LookupPlanCompiler:
             label = {"table": label_table, "key": key, "column": label_column, "from_column": canonical_column}
         return validity, label
 
-    def _attribute_columns(self, question: str, entity: dict[str, Any]) -> list[str]:
-        found = []
-        for attr in entity.get("attributes") or []:
-            if isinstance(attr, str):
-                column = attr.strip()
-                if column and term_in_question(question, column) and column not in found:
-                    found.append(column)
-                continue
-            if not isinstance(attr, dict):
-                continue
-            aliases = [str(alias) for alias in attr.get("aliases") or [] if alias]
-            if not any(term_in_question(question, alias) for alias in aliases):
-                continue
-            column = str(attr.get("column") or "")
-            if column and column not in found:
-                found.append(column)
-        return found
-
     def _dimension_listing_plan(
         self, question: str, slots: SemanticRequest, *, active_request: SemanticRequest | None = None,
     ) -> tuple[QueryPlan | None, str]:
@@ -418,9 +400,7 @@ class LookupPlanCompiler:
         if fact is None or not self._is_exact_column(fact, col):
             return None, "insufficient_evidence"
         canonical = self._agg._canonical_entity(fact.ref)
-        asked = self._attribute_columns(question, canonical) if canonical else []
-        fact_columns = {column.name for column in fact.columns}
-        projection = [name for name in asked if name in fact_columns]
+        projection: list[str] = []
         validity, label = (None, None)
         values = list(dict.fromkeys(str(e["value"]) for e in entities if e.get("value") not in (None, "")))
         if canonical is not None and fact.ref == str(canonical.get("mapping_table") or ""):
@@ -469,10 +449,10 @@ class LookupPlanCompiler:
         *,
         active_request: SemanticRequest | None = None,
     ) -> tuple[QueryPlan | None, str | None]:
-        """问句点名了主实体一条已认证从表边（pack 里的名词别名），就补一份从表行样本子计划：
-        不 JOIN、不聚合、按边的外键等值过滤、行数上限走 row_sample 配置。fanout_warning 边
-        在这里是安全的——乘法只会在 JOIN/聚合里发生。命中多条边不猜，交给上层拒绝。"""
-        text = (question or "").casefold()
+        """仅由结构化 include_details=True（或 include_mapping=True）触发从表子计划，绝不扫原问句别名猜从表。
+        主实体下若声明恰好 1 条带别名的认证从表边则附带 row_sample 子计划；命中多条不猜，报 unresolved_ambiguity。"""
+        if active_request is None or not active_request.include_details:
+            return self._canonical_mapping_detail(question, fact, entity, active_request=active_request)
         approved = {
             str(item).casefold()
             for item in (self.config.get("planner", {}) or {}).get("approved_relationship_statuses", ["known"])
@@ -485,7 +465,7 @@ class LookupPlanCompiler:
             if str(rel.get("from") or "") != from_field:
                 continue
             aliases = [str(alias) for alias in rel.get("aliases") or [] if str(alias).strip()]
-            if any(term_in_question(text, alias.casefold()) for alias in aliases):
+            if aliases:
                 matches.append(rel)
         if not matches:
             return self._canonical_mapping_detail(question, fact, entity, active_request=active_request)
@@ -559,7 +539,9 @@ class LookupPlanCompiler:
         fact = self.tables.get(fact_ref)
         if fact is None:
             return False
-        detail, detail_reason = self._detail_sub_plan(question, fact, entity)
+        if not slots.include_details:
+            return False
+        detail, detail_reason = self._detail_sub_plan(question, fact, entity, active_request=slots)
         if detail is not None and not detail_reason:
             return True
         return False

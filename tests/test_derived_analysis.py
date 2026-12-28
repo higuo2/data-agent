@@ -247,12 +247,13 @@ def test_agent_compare_results_guards_and_single_shot_window_redline(catalog, co
     assert early.steps[0]["tool"] == "compare_results"
     assert early.steps[0]["observation"]["accepted"] is False
 
-    # 2. 模型单跳问同比且未拆解为显式单期 time_phrases，仍必须被安全闸拒绝（unmatched_constraint:window）
+    # 2. 模型提交显式 unmatched_constraints 时必须被拒绝（不依赖原问句词表扫「同比」）
     single_shot_model = FakeModel([
         ToolChoice("discover_schema", {"question": "已签合同金额同比是多少"}),
         ToolChoice("submit_semantic_query", {
             "question": "已签合同金额同比是多少",
             "metric_id": "signed_contract_amount",
+            "unmatched_constraints": ["window"],
         }),
     ])
     refused = DataAgent(catalog, _model_cfg(config), model=single_shot_model).run("已签合同金额同比是多少")

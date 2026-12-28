@@ -145,7 +145,7 @@ def test_sk_locate_value_before_execute(catalog, config):
 def test_window_constraint_does_not_execute(catalog, config):
     q = "已签合同金额同比是多少"
     model = FakeModel([
-        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount"}),
+        ToolChoice("submit_semantic_query", {"question": q, "metric_id": "signed_contract_amount", "unmatched_constraints": ["window"]}),
     ])
     result = DataAgent(catalog, _enabled(config), model=model).run(q)
     assert result.decision == "refused"
