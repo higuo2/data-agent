@@ -54,9 +54,7 @@
       "needs_classification": 0.45,
       "denied": 0.99
     },
-    "deny_phrases": [
-      "私人电话"
-    ],
+    "deny_phrases": [],
     "mutation_verbs": [
       "删除",
       "删掉",
@@ -196,7 +194,7 @@
       {"regex": "(\\d{4})\\s*年", "absolute": true}
     ],
     "fx_phrases": ["转换成", "折算", "兑换"],
-    "fx_question": "汇率按哪一天计算：订单日、回款日，还是月末？",
+    "fx_question": "未配置汇率口径，请确认按原币种分别展示，还是指定汇率基准日？",
     "expired_mapping_caveat": "编号映射已于 {valid_to} 过期，历史归属 {canonical}；当前无有效映射，不做现属判断。",
     "unknown_value_question": "“{value}”不在{dimension}的取值里。请换一个已有取值。",
     "snapshot_date_regex": "\\d{4}-\\d{2}-\\d{2}"

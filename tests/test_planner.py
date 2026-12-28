@@ -788,7 +788,9 @@ def test_fx_and_denied_follow_config(catalog, config):
     )
     assert without.reason != config["planner"]["fx_question"]
 
-    denied = QueryPlanner(catalog, config).plan("列出所有员工的私人电话", execute=True)
+    deny_cfg = json.loads(json.dumps(config))
+    deny_cfg["routing"]["deny_phrases"] = ["私人电话"]
+    denied = QueryPlanner(catalog, deny_cfg).plan("列出所有员工的私人电话", execute=True)
     assert denied.decision == "denied"
     assert denied.execution is None
 

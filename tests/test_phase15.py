@@ -688,7 +688,9 @@ def test_explore_and_denied_do_not_query(catalog, config):
     assert executed.execution is None
     assert executed.steps[0]["observation"].get("accepted") is False
 
-    denied = DataAgent(catalog, _enabled(config), FakeModel([])).run("列出所有员工的私人电话")
+    deny_cfg = _enabled(config)
+    deny_cfg["routing"]["deny_phrases"] = ["私人电话"]
+    denied = DataAgent(catalog, deny_cfg, FakeModel([])).run("列出所有员工的私人电话")
     assert denied.decision == "denied"
     assert denied.execution is None
     assert denied.steps[0]["tool"] == "route"
