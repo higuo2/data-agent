@@ -1,4 +1,4 @@
-# 预检流水线：先路由，再检索候选表、精确匹配实体、检测歧义，并整理成下一阶段可用的 JSON。
+# 预检流水线：检索候选系统与表、精确匹配实体、检测歧义，并整理成下一阶段可用的 JSON。
 from __future__ import annotations
 import re
 from pathlib import Path
@@ -8,10 +8,23 @@ from ..catalog import Catalog, sample_distinct_values
 from ..connector import open_connector, open_sqlite, quote_identifier
 from .linking import EntityMatch, ExactEntityLinker
 from .retrieval import Candidate, SemanticRetriever
-from .routing import IntentRouter, merged_data_signals
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _EQ = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$")
+_SQL_MUTATION_RE = re.compile(
+    r"\b(?:drop\s+(?:table|database|schema|index|view)|delete\s+from|truncate\s+(?:table\s+)?|insert\s+into|update\s+[a-z_][a-z0-9_]*\s+set|alter\s+table)\b",
+    re.I,
+)
+
+
+def sql_mutation_guard(question: str) -> tuple[str, str] | None:
+    """零自然语言词表前置快闸：仅拦截空输入与明文 SQL DDL/DML 写指令；其余意图统一交模型工具路由。"""
+    q = (question or "").strip()
+    if not q:
+        return ("unsupported", "empty question")
+    if _SQL_MUTATION_RE.search(q):
+        return ("unsafe", "mutation request; connector is read-only")
+    return None
 
 
 class Preflight:
@@ -26,10 +39,8 @@ class Preflight:
         self.catalog = catalog
         cfg = config or {}
         retrieval = cfg.get("retrieval", {})
-        routing = cfg.get("routing", {})
         sqlite_cfg = cfg.get("sqlite", {})
         self.retriever = SemanticRetriever(catalog, retrieval, embedder=embedder)
-        self.router = IntentRouter(routing.get("supported_external_tools", []), routing.get("mutation_verbs", []), routing.get("greetings", []), routing.get("external_tool_signals", {}), merged_data_signals(cfg, catalog.ontology), routing.get("confidence", {}), identifier_patterns=catalog.ontology.get("identifier_patterns", []), deny_phrases=routing.get("deny_phrases", []), greeting_max_extra_chars=int(routing.get("greeting_max_extra_chars", 16)))
         self.linker = ExactEntityLinker(
             catalog, int(sqlite_cfg["max_identifier_matches"]), config=cfg, connector_for=connector_for,
         )
@@ -51,17 +62,19 @@ class Preflight:
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
-        allow_unclassified: bool = False,
     ) -> dict[str, Any]:
-        route = self.router.classify(question)
-        result: dict[str, Any] = {"question": question, "route": route.__dict__, "decision": route.intent}
-        can_retrieve_unclassified = allow_unclassified or self.retriever._emb.active()
-        allowed_intents = {"data_query", "data_exploration", "needs_classification"} if can_retrieve_unclassified else {"data_query", "data_exploration"}
-        if route.intent not in allowed_intents:
-            result["candidates"] = {"systems": [], "tables": []}
-            result["entity_matches"] = []
-            result["clarification"] = None
-            return result
+        guard = sql_mutation_guard(question)
+        if guard is not None:
+            intent, reason = guard
+            return {
+                "question": question,
+                "decision": intent,
+                "reason": reason,
+                "candidates": {"systems": [], "tables": []},
+                "entity_matches": [],
+                "clarification": None,
+            }
+        result: dict[str, Any] = {"question": question, "decision": "data_query"}
         if cached_systems is not None and cached_candidates is not None:
             systems, candidates = cached_systems, cached_candidates
         else:
@@ -84,7 +97,7 @@ class Preflight:
             result["decision"] = "insufficient_catalog_evidence"
         else:
             result["decision"] = "retrieval_ready"
-        result["intent"] = route.intent
+        result["intent"] = "data_query"
         result["selected_system"] = (
             str(systems[0]["system_id"]) if systems else (candidates[0].system_id if candidates else None)
         )

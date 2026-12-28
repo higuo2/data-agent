@@ -166,14 +166,21 @@ def _check_expected_values(
 
 
 def _exec_summary(result: Any) -> tuple[str, bool, str]:
-    execs = _unwrap_executions(result)
-    ok_execs = [e for e in execs if e.get("ok")]
+    raw = getattr(result, "executions", None) or []
+    plan_execs = [
+        item["execution"]
+        for item in raw
+        if isinstance(item, dict) and item.get("plan") is not None and isinstance(item.get("execution"), dict)
+    ]
+    exe = getattr(result, "execution", None)
+    if not plan_execs and isinstance(exe, dict):
+        plan_execs = [exe]
+    ok_execs = [e for e in plan_execs if e.get("ok")]
     exec_ok = bool(ok_execs)
     exec_source = str((getattr(result, "plan", None) or {}).get("source_id") or "")
     if not exec_source and ok_execs:
         exec_source = str(ok_execs[-1].get("source_id") or "")
     sql = " ; ".join(str(e.get("sql") or "") for e in ok_execs if e.get("sql"))
-    exe = getattr(result, "execution", None)
     if not sql and isinstance(exe, dict):
         sql = str(exe.get("sql") or "")
     return exec_source, exec_ok, sql

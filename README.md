@@ -3,7 +3,7 @@
 基于 **UModel 语义层 + 对象图计划生成器 + 纯 Python 多步 Agent** 实现的智能问数 Data Agent。
 
 - **模型不写 SQL**：大模型只提交含认证对象/指标/维度/过滤的 `SemanticRequest`，物理表、JOIN 路径、认证口径过滤与方言 SQL 全部由计划生成器与只读 Connector 确定性产出。
-- **一套 Agent 适配多系统多引擎**：当前已实测 **SQLite + MySQL 8.0.29 共 7 套业务系统 / 42 张真实表**同目录共存，另以 **30 系统 / 544 表合成元数据目录**压测检索抗干扰能力；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
+- **一套 Agent 适配多系统多引擎**：当前已实测 **SQLite + MySQL 8.0.29 共 8 套业务系统 / 55 张真实表**同目录共存，另以 **30 系统 / 544 表合成元数据目录**压测检索抗干扰能力；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
 - **纯 Python 原生实现**：不依赖 LangGraph 等编排框架，核心循环、工具注册、原生 Function Calling、会话记忆、计划编译、安全校验与执行器全部手写可控。
 
 > 详细阶段进度与评测记录见 [`progress.md`](progress.md)，开发与安全红线见 [`AGENTS.md`](AGENTS.md)。
@@ -17,7 +17,7 @@ flowchart TB
     U["用户自然语言提问 / 多轮追问"] --> AG
 
     subgraph AG["Data Agent 循环（纯 Python · 原生 Function Calling · 硬禁 run_sql）"]
-        R["1. 意图路由 route<br/>拦截闲聊 / 写操作 / 敏感拒绝 / 外部工具"]
+        R["1. 工具即路由 respond_non_data<br/>零词表快闸（空输入/明文 SQL DDL/DML）+ 模型识别闲聊/外部请求/口语写操作"]
         D["2. 自主选库选表<br/>search_systems → discover_schema<br/>（词法 + 可选 Hybrid 向量检索）"]
         L["3. 精确查证<br/>locate_value（编号只读核对）<br/>list_dimension_values（维度枚举采样）"]
         S["4. 提交语义请求<br/>submit_semantic_query（SemanticRequest）"]
@@ -50,7 +50,7 @@ flowchart TB
 
 ### 1. 在线问数执行流程
 
-1. **前置路由拦截**：对显式写指令/DDL、敏感拒绝、闲聊、未配置外部工具直接短路返回，不查库、不消耗模型步数。
+1. **工具即路由（零词表穷举）**：入口仅保留空输入与明文 SQL DDL/DML（`DROP`/`DELETE FROM`/`UPDATE ... SET` 等）0ms 语法快闸；其余请求全部进入模型循环。纯闲聊、天气等外部任务或口语改/删数据由模型直接调 `respond_non_data` 拒答/回复而不查库；混合请求则正常查数并在 `final_answer` 说明不支持部分。
 2. **目录探索（Agent 自主选库）**：模型调用 `search_systems` 和 `discover_schema` 获取当前问题命中的业务系统、表、认证 `metric_id`、`allowed_dimensions` 及 `value_labels`，支持口语改写检索词；遇到编号调用 `locate_value` 参数化核对。
 3. **语义编译与安全闸**：模型提交结构化 `SemanticRequest`（禁止 `sql`/`joins`/`field_id` 等物理键）：
    - **歧义反问**：触发角色冲突（如买方城市 vs 卖方城市）、口径歧义或汇率折算时挂起 `SessionState`，返回带选项的结构化澄清，等待用户回复后恢复执行（角色澄清严禁模型代选）。
@@ -90,12 +90,12 @@ agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connecto
 |---|---|
 | `src/enterprise_data_agent/connector.py` | 统一只读 `ReadOnlyConnector` 抽象、`SqliteConnector` 与 `MySQLConnector`（`password_env`、强制 `READ ONLY`、仅放行单条 `SELECT`）及元数据自省 |
 | `src/enterprise_data_agent/catalog/` | 目录与 UModel YAML 模型包加载/校验（`catalog.py`、`umodel.py`），只读扫库与外部数据字典入库（`ingest.py`），以及借鉴 NVIDIA Auto-Ontology 的离线统计探针/语义分类与候选包升格（`semantic_compiler.py`、`ontology_profile.py`） |
-| `src/enterprise_data_agent/retrieve/` | 规则路由（`routing.py`）、三级词法 + 可选 Hybrid 向量检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、预检编排（`preflight.py`） |
+| `src/enterprise_data_agent/retrieve/` | 三级词法 + 可选 Hybrid 向量检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、零词表 SQL 快闸与预检编排（`preflight.py`） |
 | `src/enterprise_data_agent/plan/` | `SemanticRequest` 契约（`semantic.py`）、会话与值域校验（`slots.py`）、对象图 BFS（`plan_gen.py`）、聚合/组合与点查/抽样编译器（`aggregate_compiler.py`、`lookup_compiler.py`）、规划器状态机（`planner.py`）、独立校验器（`queryplan.py`）、双引擎 SQL 渲染器（`sql_renderer.py`）、只读执行器与 Top-N 并列处理（`executor.py`） |
 | `src/enterprise_data_agent/agent/` | 9 个只读/语义工具注册与 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影与会话上下文（`discovery.py`）、受控派生分析（`derived.py`）、语义标注/溯源/数值落地校验与洞察（`postprocess.py`）、主循环与有界恢复（`agent.py`） |
 | `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
 | `models/` | 版本化 UModel YAML 模型包（当前共存 8 个真实系统 / 55 张表：`crm`、`contracts`、`sales`、`finance`、`rms`、`bird_financial`、`bird_student_club`、`bird_formula_1`） |
-| `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、路由策略词表、安全上限与工具提示词；不含密钥及业务系统/表/列名硬编码） |
+| `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、安全上限与工具提示词；无自然语言路由词表、无密钥及业务系统/表/列名硬编码） |
 
 ---
 
@@ -147,9 +147,9 @@ PYTHONPATH=src python -m enterprise_data_agent \
 # 运行离线自动化测试（零 API key、零外网依赖；配置 BIRD_MYSQL_* 后自动连真 MySQL 跑全量）
 pytest
 
-# 校验 7 系统模型包与目录一致性
+# 校验 8 系统 / 55 表模型包与目录一致性
 PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json
 
-# 运行 72 题多引擎 Golden Eval v2（retrieval 仅评系统/表召回；live 端到端评答题、多轮与红线；支持 --embedding 与 --bucket）
+# 运行 77 题多引擎 Golden Eval v2（retrieval 仅评系统/表召回；live 端到端评答题、多轮与红线；支持 --embedding 与 --bucket）
 python scripts/run_golden_eval.py --mode retrieval --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_retrieval.json
 ```

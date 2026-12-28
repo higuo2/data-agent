@@ -221,11 +221,11 @@ def _all_reasons(reason: str, expected: str) -> bool:
 
 
 def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
-    """读取 config.agent：步数上限、空结果重试次数、回传行数上限、哪些意图算问数。"""
+    """读取 config.agent：步数上限、空结果重试次数、回传行数上限与诊断/校验开关。"""
     raw = config.get("agent")
     if not isinstance(raw, dict):
         raise ValueError("config.agent is required")
-    for key in ("max_steps", "max_retries", "max_result_rows", "data_intents"):
+    for key in ("max_steps", "max_retries", "max_result_rows"):
         if key not in raw:
             raise ValueError(f"config.agent.{key} is required")
     max_steps = int(raw["max_steps"])
@@ -233,9 +233,6 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
     max_rows = int(raw["max_result_rows"])
     if max_steps < 1 or max_retries < 0 or max_rows < 1:
         raise ValueError("agent max_steps, max_result_rows must be >= 1 and max_retries >= 0")
-    intents = tuple(str(item) for item in raw["data_intents"])
-    if not intents:
-        raise ValueError("config.agent.data_intents must be non-empty")
     retain = raw.get("retain_plan_reasons", ["metric_not_certified"])
     if not isinstance(retain, list) or any(not str(item).strip() for item in retain):
         raise ValueError("config.agent.retain_plan_reasons must be a list of reasons")
@@ -263,7 +260,6 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
         "max_empty_diagnoses": max_empty,
         "grounding_check_enabled": grounding_enabled,
         "concentration_threshold": conc_threshold,
-        "data_intents": intents,
         "retain_plan_reasons": tuple(str(item) for item in retain),
         "refusal_feedback_reasons": tuple(str(item) for item in feedback),
     }

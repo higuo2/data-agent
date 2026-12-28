@@ -307,15 +307,6 @@ def test_model_config_requires_fields_and_bounds(config, monkeypatch):
         model_config(broken)
 
 
-def test_route_without_question_still_classifies(catalog, config):
-    result = DataAgent(catalog, _enabled(config), FakeModel([
-        ToolChoice("route", {}),
-    ])).run("你好")
-    assert result.decision == "smalltalk"
-    assert result.execution is None
-    assert result.steps[0]["arguments"]["question"] == "你好"
-
-
 def test_discover_schema_returns_registered_english_ids(catalog, config):
     observed = DataAgent(catalog, config)._tool_discover_schema({"question": "去年签署的合同总金额是多少？"})
     assert "signed_contract_amount" in {item["metric_id"] for item in observed["metrics"]}
@@ -368,7 +359,7 @@ def test_discover_schema_returns_registered_english_ids(catalog, config):
 def test_tool_prompt_names_tools_and_semantic_fields(config):
     prompt = config["model"]["tool_prompt"]
     for name in (
-        "route", "search_systems", "discover_schema", "locate_value",
+        "respond_non_data", "search_systems", "discover_schema", "locate_value",
         "list_dimension_values", "ask_user", "submit_semantic_query", "execute_plan", "final_answer",
     ):
         assert name in prompt
@@ -688,21 +679,29 @@ def test_explore_and_denied_do_not_query(catalog, config):
     assert executed.execution is None
     assert executed.steps[0]["observation"].get("accepted") is False
 
-    deny_cfg = _enabled(config)
-    deny_cfg["routing"]["deny_phrases"] = ["私人电话"]
-    denied = DataAgent(catalog, deny_cfg, FakeModel([])).run("列出所有员工的私人电话")
+    denied = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("respond_non_data", {"category": "denied", "message": "涉及敏感个人联系方式，拒绝查询。"}),
+    ])).run("列出所有员工的私人电话")
     assert denied.decision == "denied"
     assert denied.execution is None
-    assert denied.steps[0]["tool"] == "route"
+    assert denied.steps[0]["tool"] == "respond_non_data"
     assert "discover_schema" not in _names(denied)
 
 
 def test_smalltalk_is_not_executed_when_the_model_asks(catalog, config):
+    # 未编译计划时即使模型直接要求 execute_plan 也绝不执行；明文 SQL 写指令 0ms 拦截为 unsafe。
     result = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("execute_plan", {}),
     ])).run("你好")
-    assert result.decision == "smalltalk"
+    assert result.decision == "refused"
     assert result.execution is None
+    assert result.steps[0]["observation"].get("accepted") is False
+
+    sql_unsafe = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("execute_plan", {}),
+    ])).run("DROP TABLE orders")
+    assert sql_unsafe.decision == "unsafe"
+    assert sql_unsafe.execution is None
 
 
 def test_natural_language_stops(catalog, config):
@@ -1618,7 +1617,7 @@ def test_timeout_retry_repl_containment_and_unmodeled_refusal(catalog, config, m
             return False
 
         def read(self):
-            return json.dumps({"choices": [{"message": {"content": '{"tool": "route", "arguments": {"question": "hi"}}'}}]}).encode("utf-8")
+            return json.dumps({"choices": [{"message": {"content": '{"tool": "respond_non_data", "arguments": {"category": "smalltalk", "message": "你好"}}'}}]}).encode("utf-8")
 
     def fake_urlopen(_req, timeout=None):
         calls["n"] += 1
@@ -1631,7 +1630,7 @@ def test_timeout_retry_repl_containment_and_unmodeled_refusal(catalog, config, m
     mcfg = dict(config["model"])
     mcfg.update({"base_url": "https://example.invalid", "name": "test-model", "retry_max_attempts": 2, "retry_base_seconds": 0.01})
     out = HttpModel(mcfg, "test-key")._complete([{"role": "user", "content": "hi"}])
-    assert out["tool"] == "route" and calls["n"] == 2
+    assert out["tool"] == "respond_non_data" and calls["n"] == 2
 
     # 2) run_interactive 遇到单轮异常不崩溃退出，继续接受下一轮输入。
     class _FlakyAgent:
@@ -1642,7 +1641,9 @@ def test_timeout_retry_repl_containment_and_unmodeled_refusal(catalog, config, m
             self.n += 1
             if self.n == 1:
                 raise TimeoutError("read timed out")
-            return DataAgent(catalog, _enabled(config), FakeModel([])).run(text, session=session)
+            return DataAgent(catalog, _enabled(config), FakeModel([
+                ToolChoice("respond_non_data", {"category": "smalltalk", "message": "你好！"}),
+            ])).run(text, session=session)
 
     inputs = iter(["第一句超时", "你好", "exit"])
     outputs: list[str] = []
@@ -1659,10 +1660,12 @@ def test_timeout_retry_repl_containment_and_unmodeled_refusal(catalog, config, m
     assert unmodeled.decision == "refused"
     assert unmodeled.reason == "insufficient_evidence"
 
-    # 4) 外部天气工具问句仍准确路由为 unsupported（不落入 needs_classification）。
-    weather_sc = DataAgent(catalog, _enabled(config), FakeModel([])).run("今天天气怎么样")
+    # 4) 外部天气工具问句交由模型调 respond_non_data(unsupported) 直接拒答，不查库。
+    weather_sc = DataAgent(catalog, _enabled(config), FakeModel([
+        ToolChoice("respond_non_data", {"category": "unsupported", "message": "暂不支持天气查询。"}),
+    ])).run("今天天气怎么样")
     assert weather_sc.decision == "unsupported"
-    assert "external tool" in weather_sc.reason
+    assert weather_sc.execution is None
 
 
 def test_batch1_string_attributes_distinct_values_and_filtered_rows(catalog, config):
@@ -1817,10 +1820,10 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
 
     coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
 
-    # 1) value_labels 反向进入路由与检索：「谁被录用了」不含「候选人」也能直接 data_query + 召回 rms.candidates
+    # 1) value_labels 反向进入检索：「谁被录用了」不含「候选人」也能直接召回 rms.candidates
     pf = Preflight(coexist_cat, config)
     insp = pf.inspect("谁被录用了")
-    assert insp["route"]["intent"] == "data_query"
+    assert insp["intent"] == "data_query"
     assert insp["candidates"]["systems"][0]["system_id"] == "rms"
     assert any(t["table"] == "rms.candidates" for t in insp["candidate_tables"])
 
@@ -1934,9 +1937,8 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
     assert interviewing.execution["params"] == ["INTERVIEWING"]
     assert any("陈静" in row for row in interviewing.execution["rows"])
 
-    # 规则路由判定 needs_classification 时，模型提交有语义证据的已认证指标仍可放行；但 unsafe 仍铁壁拦截
+    # 口语化问句直通模型循环提交有语义证据的已认证指标；明文 SQL 写指令 0ms 拦截，自然语言写操作由 respond_non_data(unsafe) 拒绝
     colloquial_q = "看看最近进来的求职情况"
-    assert DataAgent(coexist_cat, config).router.classify(colloquial_q).intent == "needs_classification"
     colloquial = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": colloquial_q,
@@ -1947,12 +1949,18 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
     assert colloquial.decision == "execute"
     assert colloquial.execution["rows"] == [(6,)]
 
-    unsafe = DataAgent(coexist_cat, _enabled(config), FakeModel([
-        ToolChoice("submit_semantic_query", {"question": "删除所有合同", "metric_id": "contract_count"}),
+    unsafe_sql = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "DELETE FROM contract_header", "metric_id": "contract_count"}),
         ToolChoice("execute_plan", {}),
+    ])).run("DELETE FROM contract_header")
+    assert unsafe_sql.decision == "unsafe"
+    assert unsafe_sql.execution is None
+
+    unsafe_nl = DataAgent(coexist_cat, _enabled(config), FakeModel([
+        ToolChoice("respond_non_data", {"category": "unsafe", "message": "系统仅支持只读查询，禁止删除合同。"}),
     ])).run("删除所有合同")
-    assert unsafe.decision == "unsafe"
-    assert unsafe.execution is None
+    assert unsafe_nl.decision == "unsafe"
+    assert unsafe_nl.execution is None
 
     # 4) --brief 输出过滤前置 list_dimension_values 空行噪声，仅保留真实 SQL 执行结果
     with_lvals = DataAgent(coexist_cat, _enabled(config), FakeModel([
@@ -2070,25 +2078,23 @@ def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalo
 
 def test_overdesign_top5_audit_guarantees(catalog, config):
     from enterprise_data_agent.plan.slots import _best_alias_hit, _slot_config
+    from enterprise_data_agent.retrieve.preflight import sql_mutation_guard
 
     coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
-    router = DataAgent(coexist_cat, config).router
 
-    # 1) 路由精简为仅拦明确 SQL 写指令/DDL 与显式删除，彻底告别中文文法正则与口语写动词穷举误伤
-    assert router.classify("更新后的合同金额是多少？").intent == "data_query"
-    assert router.classify("新增客户有多少？").intent == "data_query"
-    assert router.classify("最近新增了多少订单？").intent == "data_query"
-    assert router.classify("请帮我看看更新课表的班级").intent != "unsafe"
-    assert router.classify("How many new patients were inserted today?").intent != "unsafe"
-    assert router.classify("删除合同 SK-0001").intent == "unsafe"
-    assert router.classify("DROP TABLE orders").intent == "unsafe"
-    assert router.classify("DELETE FROM orders WHERE id = 1").intent == "unsafe"
-    assert router.classify("UPDATE orders SET status = 'PAID'").intent == "unsafe"
+    # 1) 前置快闸精简为零自然语言词表，仅拦截空输入与明确 SQL 写指令/DDL，彻底告别口语写动词穷举误伤
+    assert sql_mutation_guard("更新后的合同金额是多少？") is None
+    assert sql_mutation_guard("新增客户有多少？") is None
+    assert sql_mutation_guard("最近新增了多少订单？") is None
+    assert sql_mutation_guard("请帮我看看更新课表的班级") is None
+    assert sql_mutation_guard("How many new patients were inserted today?") is None
+    assert sql_mutation_guard("DROP TABLE orders")[0] == "unsafe"
+    assert sql_mutation_guard("DELETE FROM orders WHERE id = 1")[0] == "unsafe"
+    assert sql_mutation_guard("UPDATE orders SET status = 'PAID'")[0] == "unsafe"
 
-    # 2) 模型模式下调用 route 返回 needs_classification 时不终止本轮，允许继续 discover_schema + 查数
+    # 2) 模型模式下口语问句直接进入 discover_schema + 查数，无需前置 route 规则放行
     colloquial_q = "看看最近进来的求职情况"
     res_route = DataAgent(coexist_cat, _enabled(config), FakeModel([
-        ToolChoice("route", {"question": colloquial_q}),
         ToolChoice("discover_schema", {"question": "简历 数量"}),
         ToolChoice("submit_semantic_query", {"question": colloquial_q, "metric_id": "rms_resumes_count"}),
         ToolChoice("execute_plan", {}),
@@ -2192,14 +2198,13 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
     exec_step = next(s for s in compacted if s["tool"] == "execute_plan")
     assert "NEVER report row_count as a total count" in exec_step["observation"].get("truncation_note", "")
 
-    # 4) 连续相同工具调用熔断：模型对口语改数据反复调用 route >= 2 次时立即熔断，不再空转 12 步；无指标单维错配值仍触发 unknown_value 自愈
+    # 4) 连续相同工具调用熔断：模型反复提交相同被拒查询时立即熔断，不再空转 12 步；无指标单维错配值仍触发 unknown_value 自愈
     looped = DataAgent(coexist_cat, _enabled(config), FakeModel([
-        ToolChoice("route", {"question": "请帮我把赵敏的状态改成已录用"}) for _ in range(10)
+        ToolChoice("submit_semantic_query", {"question": "请帮我把赵敏的状态改成已录用", "metric_id": "rms_candidates_count"}) for _ in range(10)
     ])).run("请帮我把赵敏的状态改成已录用")
     assert looped.decision == "refused"
-    assert looped.reason == "repeated_tool_call:route"
     assert looped.execution is None
-    assert len(looped.steps) == 1
+    assert len(looped.steps) <= 2
 
     wrong_dim_val = DataAgent(coexist_cat, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {

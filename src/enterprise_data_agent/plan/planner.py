@@ -168,21 +168,18 @@ class QueryPlanner:
             active_request = raw_req if raw_req.question else replace(raw_req, question=question)
         else:
             active_request = SemanticRequest(question=question, source="model")
-        min_clarify = float((self.config.get("query_plan") or {}).get("clarify_min_table_score", 0.5))
-        has_model_slots = (
-            bool(active_request.metric_ids or active_request.dimension_ids or active_request.dimension_filters or active_request.entity_values)
-            or bool(cached_candidates and float(getattr(cached_candidates[0], "score", 0.0)) >= min_clarify)
-        )
         inspected = self.preflight.inspect(
             question,
             cached_systems=cached_systems,
             cached_candidates=cached_candidates,
             cached_matches=cached_matches,
-            allow_unclassified=has_model_slots,
         )
-        route_intent = str((inspected.get("route") or {}).get("intent") or inspected.get("decision") or "")
-        if route_intent not in {"data_query", "data_exploration"} and not (route_intent == "needs_classification" and has_model_slots):
-            return PlanningResult(question, inspected, route_intent or "refused", route_intent or "refused", session=session)
+        preflight_decision = str(inspected.get("decision") or "")
+        if preflight_decision in {"unsafe", "unsupported"}:
+            return PlanningResult(
+                question, inspected, preflight_decision,
+                str(inspected.get("reason") or preflight_decision), session=session,
+            )
         if active_request.in_values:
             return PlanningResult(
                 question, inspected, "refused", "dimension_filter_required",

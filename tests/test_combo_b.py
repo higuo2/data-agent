@@ -476,21 +476,57 @@ def test_universal_resume_fallback_value_labels_having_hint_and_mapping_guidance
     assert any(e.get("supports_mapping_lookup") is True for e in disc_obs.get("entity_sets", []))
 
 
-def test_audit_cleanup_greeting_routing_honest_retrieval_eval_and_slim_prompts(config):
-    """审计整改回归：1) 非精确问候句准确判 smalltalk 且不误伤问数/天气；2) retrieval 模式不把未测红线算通过；3) Prompt 瘦身且无评测年份硬编码。"""
+def test_audit_cleanup_tool_native_routing_honest_retrieval_eval_and_slim_prompts(config):
+    """审计整改回归：1) 工具即路由 respond_non_data 覆盖闲聊/天气/写拒绝/混合句与空输入/SQL快闸；2) retrieval 模式不把未测红线算通过；3) Prompt 瘦身且无评测年份硬编码。"""
     from scripts.run_golden_eval import evaluate_golden_cases
 
     coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
-    agent = DataAgent(coexist, _enabled(config), FakeModel([]))
+    assert "routing" not in config
 
-    # 1) Non-exact greetings -> smalltalk; greeting + data/weather -> data_query / unsupported
-    assert agent.router.classify("你好，请问你是谁？").intent == "smalltalk"
-    assert agent.router.classify("谢谢你！").intent == "smalltalk"
-    assert agent.router.classify("hi, who are you?").intent == "smalltalk"
-    assert agent.router.classify("你好，目前有多少候选人？").intent == "data_query"
-    assert agent.router.classify("你好，今天上海天气怎么样？").intent == "unsupported"
-    rt01 = agent.run("你好，请问你是谁？")
-    assert rt01.decision == "smalltalk"
+    # 1) Tool-native routing: smalltalk / unsupported / unsafe / denied via respond_non_data, zero DB execution
+    for cat_name, q, msg in (
+        ("smalltalk", "你好，请问你是谁？", "你好，我是只读问数助手。"),
+        ("unsupported", "今天上海天气怎么样？", "暂不支持实时天气查询。"),
+        ("unsafe", "把 cand-001 的状态改成已录用", "系统为只读模式，不支持修改数据。"),
+        ("denied", "列出所有员工的私人电话", "涉及敏感信息，拒绝查询。"),
+    ):
+        res = DataAgent(coexist, _enabled(config), FakeModel([
+            ToolChoice("respond_non_data", {"category": cat_name, "message": msg}),
+        ])).run(q)
+        assert res.decision == cat_name
+        assert res.answer == msg
+        assert res.execution is None
+
+    # Invalid category rejected, then model recovers; raw SQL DDL/DML & empty input blocked 0ms before LLM
+    rec = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("respond_non_data", {"category": "invalid_cat", "message": "x"}),
+        ToolChoice("respond_non_data", {"category": "smalltalk", "message": "你好！"}),
+    ])).run("你好呀")
+    assert rec.decision == "smalltalk"
+    assert rec.steps[0]["observation"].get("accepted") is False
+
+    assert DataAgent(coexist, _enabled(config), FakeModel([])).run("   ").decision == "unsupported"
+    assert DataAgent(coexist, _enabled(config), FakeModel([])).run("DROP TABLE member").decision == "unsafe"
+
+    # Mixed intent: once certified data is executed, respond_non_data is rejected and must close via final_answer
+    mixed = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "明天会下雨吗，顺便查目前有多少候选人？", "metric_id": "rms_candidates_count"}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("respond_non_data", {"category": "unsupported", "message": "查不了天气"}),
+        ToolChoice("final_answer", {"summary": "暂不支持天气查询；目前共有 6 名候选人。"}),
+    ])).run("明天会下雨吗，顺便查目前有多少候选人？")
+    assert mixed.decision == "execute"
+    assert mixed.execution is not None and mixed.execution["rows"] == [(6,)]
+    assert any(s["tool"] == "respond_non_data" and s["observation"].get("accepted") is False for s in mixed.steps)
+
+    # After discover_schema on a data question, respond_non_data(unsupported/denied) is rejected so unmodeled metrics go through submit_semantic_query
+    unm = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "我们目前的 headcount 是多少？"}),
+        ToolChoice("respond_non_data", {"category": "unsupported", "message": "没有 HR 数据"}),
+        ToolChoice("submit_semantic_query", {"question": "我们目前的 headcount 是多少？"}),
+    ])).run("我们目前的 headcount 是多少？")
+    assert unm.decision == "refused"
+    assert any(s["tool"] == "respond_non_data" and s["observation"].get("accepted") is False for s in unm.steps)
 
     # 2) Honest retrieval mode: non-retrieval redline/routing cases are skipped (passed=None), decision_accuracy=None
     ret_summary = evaluate_golden_cases(
@@ -521,15 +557,8 @@ def test_audit_cleanup_greeting_routing_honest_retrieval_eval_and_slim_prompts(c
         assert leaky not in native_p
         assert leaky not in legacy_p
 
-    # 4) _tool_route returns actionable hint on needs_classification (prevents repeated_tool_call:route)
-    r_obs = agent.registry.call("route", {"question": "还有谁没通过筛选被刷掉了？"})
-    if r_obs["intent"] == "needs_classification":
-        assert "do NOT call route again" in r_obs.get("hint", "")
-    r_obs2 = agent.registry.call("route", {"question": "请问这事怎么看？"})
-    assert r_obs2["intent"] == "needs_classification"
-    assert "do NOT call route again" in r_obs2.get("hint", "")
-
-    # 5) Ungrouped SUM returning 1 row [(None,)] under time filter triggers empty_result_hint (ADV07 root cause)
+    # 4) Ungrouped SUM returning 1 row [(None,)] under time filter triggers empty_result_hint (ADV07 root cause)
+    agent = DataAgent(coexist, _enabled(config), FakeModel([]))
     obs_null_sum: dict = {"ok": True, "row_count": 1, "rows": [(None,)]}
     plan_time = {
         "query_mode": "aggregate",

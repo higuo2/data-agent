@@ -7,8 +7,7 @@ from enterprise_data_agent.retrieve import AmbiguityDetector
 from enterprise_data_agent.catalog import Catalog
 from enterprise_data_agent.retrieve import ExactEntityLinker
 from enterprise_data_agent.retrieve import Preflight
-from enterprise_data_agent.retrieve import SemanticRetriever
-from enterprise_data_agent.retrieve import IntentRouter
+from enterprise_data_agent.retrieve import SemanticRetriever, sql_mutation_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "testdata" / "fixture"
@@ -39,29 +38,15 @@ def test_catalog_rejects_database_path_escape(tmp_path):
     with pytest.raises(ValueError, match="escapes fixture root"):
         Catalog.load(path, fixture.parent.parent / "models")
 
-def test_router_classifies_greeting(config):
-    route = IntentRouter(**_router_args(config)).classify("你好")
-    assert route.intent == "smalltalk"
-
-def test_router_sends_weather_to_unsupported_without_tool(config):
-    route = IntentRouter(**_router_args(config)).classify("香港天气怎么样")
-    assert route.intent == "unsupported"
-    assert route.tool is None
-
-def test_router_routes_weather_when_tool_registered(config):
-    args = _router_args(config)
-    args["supported_external_tools"] = ["weather"]
-    route = IntentRouter(**args).classify("今天香港天气如何")
-    assert route.intent == "external_tool"
-    assert route.tool == "weather"
-
-def test_router_detects_data_question(config):
-    route = IntentRouter(**_router_args(config)).classify("SK-0001 的含税合同金额是多少？")
-    assert route.intent == "data_query"
-
-def test_router_blocks_mutation_request(config):
-    route = IntentRouter(**_router_args(config)).classify("删除合同 SK-0001")
-    assert route.intent == "unsafe"
+def test_sql_mutation_guard_blocks_only_empty_and_raw_sql():
+    assert sql_mutation_guard("")[0] == "unsupported"
+    assert sql_mutation_guard("   ")[0] == "unsupported"
+    assert sql_mutation_guard("DROP TABLE orders")[0] == "unsafe"
+    assert sql_mutation_guard("DELETE FROM contract_header WHERE id = 1")[0] == "unsafe"
+    assert sql_mutation_guard("UPDATE orders SET status = 'PAID'")[0] == "unsafe"
+    assert sql_mutation_guard("你好") is None
+    assert sql_mutation_guard("香港天气怎么样") is None
+    assert sql_mutation_guard("SK-0001 的含税合同金额是多少？") is None
 
 def test_retriever_ranks_contract_header_for_signed_amount(catalog):
     candidates = SemanticRetriever(catalog, _retrieval_settings()).search("去年已签合同金额是多少", limit=8)
@@ -131,11 +116,16 @@ def test_ambiguity_detector_accepts_explicit_tax_included_contract_metric(catalo
     ambiguity = AmbiguityDetector(catalog.ontology).detect("SK-0001 的含税合同金额是多少")
     assert ambiguity is None
 
-def test_preflight_skips_database_for_smalltalk(catalog, config):
-    result = Preflight(catalog, config).inspect("你好")
-    assert result["decision"] == "smalltalk"
-    assert result["candidates"]["tables"] == []
-    assert result["entity_matches"] == []
+def test_preflight_skips_database_for_empty_and_sql_mutation(catalog, config):
+    empty = Preflight(catalog, config).inspect("   ")
+    assert empty["decision"] == "unsupported"
+    assert empty["candidates"]["tables"] == []
+    assert empty["entity_matches"] == []
+
+    sql_drop = Preflight(catalog, config).inspect("DROP TABLE contract_header")
+    assert sql_drop["decision"] == "unsafe"
+    assert sql_drop["candidates"]["tables"] == []
+    assert sql_drop["entity_matches"] == []
 
 def test_preflight_returns_clarification_for_city_role(catalog, config):
     result = Preflight(catalog, config).inspect("香港地区的已签合同金额是多少")
@@ -164,16 +154,6 @@ def test_preflight_exposes_phase2_retrieval_contract(catalog, config):
     assert result["resolved_metric"]["aggregation"] == "sum"
     assert result["resolved_entities"][0]["column"] == "contract_number"
     assert result["resolved_entities"][0]["match_type"] == "exact"
-
-def _router_args(config):
-    return {
-        "supported_external_tools": config["routing"].get("supported_external_tools", []),
-        "mutation_verbs": config["routing"].get("mutation_verbs", []),
-        "greetings": config["routing"].get("greetings", []),
-        "external_tool_signals": config["routing"].get("external_tool_signals", {}),
-        "data_signals": config["routing"].get("data_signals", []),
-        "confidence": config["routing"].get("confidence", {}),
-    }
 
 def _retrieval_settings():
     return json.loads((ROOT / "config/default.json").read_text(encoding="utf-8"))["retrieval"]

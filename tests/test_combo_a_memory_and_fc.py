@@ -138,7 +138,7 @@ def test_openai_tools_schema_and_native_prompt_hygiene(catalog, config):
     assert "run_sql" not in names
     assert "ask_user" not in names  # ask_user 由编译器内部触发，绝不暴露给模型直接调用
     assert {
-        "route", "search_systems", "discover_schema", "locate_value",
+        "respond_non_data", "search_systems", "discover_schema", "locate_value",
         "list_dimension_values", "submit_semantic_query", "execute_plan",
         "compare_results", "final_answer",
     }.issubset(names)

@@ -33,7 +33,7 @@ def _names(result) -> list[str]:
 
 def test_registry_rejects_run_sql():
     registry = ToolRegistry()
-    registry.register(ToolSpec("route", "x", (), lambda arguments: {}))
+    registry.register(ToolSpec("respond_non_data", "x", (), lambda arguments: {}))
     with pytest.raises(ValueError, match="forbidden"):
         registry.call("run_sql", {"sql": "SELECT 1"})
     with pytest.raises(ValueError, match="not allowed"):
@@ -41,17 +41,29 @@ def test_registry_rejects_run_sql():
 
 
 def test_smalltalk_does_not_query(catalog, config):
-    model = FakeModel([ToolChoice("route", {"question": "你好"})])
+    model = FakeModel([
+        ToolChoice("respond_non_data", {"category": "smalltalk", "message": "你好！我是只读问数助手。"}),
+    ])
     result = DataAgent(catalog, _enabled(config), model=model).run("你好")
     assert result.decision == "smalltalk"
+    assert result.answer == "你好！我是只读问数助手。"
     assert result.execution is None
-    assert _names(result) == ["route"]
+    assert _names(result) == ["respond_non_data"]
     assert "execute_plan" not in _names(result)
     assert "submit_semantic_query" not in _names(result)
 
 
 def test_unsafe_write_does_not_query(catalog, config):
-    model = FakeModel([ToolChoice("route", {"question": "删掉合同 SK-0001"})])
+    # 明文 SQL DDL/DML 0ms 拦截，不消耗模型步数
+    sql_res = DataAgent(catalog, _enabled(config), model=FakeModel([])).run("DROP TABLE contract_header")
+    assert sql_res.decision == "unsafe"
+    assert sql_res.execution is None
+    assert sql_res.steps == []
+
+    # 自然语言写请求交由模型调 respond_non_data(unsafe) 拒绝，不查库
+    model = FakeModel([
+        ToolChoice("respond_non_data", {"category": "unsafe", "message": "系统仅支持只读查询，不能删除合同。"}),
+    ])
     result = DataAgent(catalog, _enabled(config), model=model).run("删掉合同 SK-0001")
     assert result.decision == "unsafe"
     assert result.execution is None
@@ -61,7 +73,6 @@ def test_unsafe_write_does_not_query(catalog, config):
 def test_q001_is_multi_step_then_executes(catalog, config):
     q = "去年签署的合同总金额是多少？"
     model = FakeModel([
-        ToolChoice("route", {"question": q}),
         ToolChoice("search_systems", {"question": q}),
         ToolChoice("discover_schema", {"question": q}),
         ToolChoice("locate_value", {"question": q}),
@@ -74,8 +85,7 @@ def test_q001_is_multi_step_then_executes(catalog, config):
     assert result.execution["ok"] is True
     assert result.execution["sql"].lstrip().upper().startswith("SELECT")
     names = _names(result)
-    assert names[:5] == [
-        "route",
+    assert names[:4] == [
         "search_systems",
         "discover_schema",
         "locate_value",
@@ -83,7 +93,7 @@ def test_q001_is_multi_step_then_executes(catalog, config):
     ]
     assert names[-1] == "execute_plan"
     assert "run_sql" not in names
-    systems = result.steps[1]["observation"]["systems"]
+    systems = result.steps[0]["observation"]["systems"]
     assert any(item["system_id"] == "contracts" for item in systems)
 
 
@@ -158,9 +168,9 @@ def test_max_steps_is_config_driven(catalog, config):
     cfg["agent"]["max_steps"] = 2
     q = "去年签署的合同总金额是多少？"
     model = FakeModel([
-        ToolChoice("route", {"question": q}),
         ToolChoice("search_systems", {"question": q}),
         ToolChoice("discover_schema", {"question": q}),
+        ToolChoice("locate_value", {"question": q}),
     ])
     result = DataAgent(catalog, cfg, model=model).run(q)
     assert result.decision == "refused"

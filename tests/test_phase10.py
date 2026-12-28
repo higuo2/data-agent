@@ -8,8 +8,7 @@ from enterprise_data_agent.catalog import profile_catalog, promote_candidate, wr
 from enterprise_data_agent.plan import ObjectGraph
 from enterprise_data_agent.plan import QueryPlanner
 from enterprise_data_agent.retrieve import Preflight
-from enterprise_data_agent.retrieve import SemanticRetriever
-from enterprise_data_agent.retrieve import IntentRouter, ontology_data_signals
+from enterprise_data_agent.retrieve import SemanticRetriever, sql_mutation_guard
 from enterprise_data_agent.catalog import export_missing, load_pack
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,49 +34,12 @@ def ontology() -> dict:
     return json.loads(ONTOLOGY.read_text(encoding="utf-8"))
 
 
-def test_config_data_signals_have_no_business_nouns(config):
-    signals = config["routing"]["data_signals"]
-    for word in _BANNED:
-        assert word not in signals
-
-
-def test_identifier_pattern_routes_without_a_quantity_word(catalog, config):
-    confidence = config["routing"]["confidence"]
-    bare = IntentRouter(data_signals=config["routing"]["data_signals"], confidence=confidence).classify("查一下 SK-0001")
-    assert bare.intent == "needs_classification"
-    routed = IntentRouter(
-        data_signals=[],
-        confidence=confidence,
-        identifier_patterns=catalog.ontology["identifier_patterns"],
-    ).classify("查一下 SK-0001")
-    assert routed.intent == "data_query"
-    assert routed.confidence == confidence["identifier"]
-    candidate = IntentRouter(
-        data_signals=[],
-        confidence=confidence,
-        identifier_patterns=[{"regex": r"(?<![A-Za-z0-9_-])ZZ-\d+", "status": "candidate"}],
-    ).classify("瞅一眼 ZZ-9")
-    assert candidate.intent == "data_query"
-    blocked = IntentRouter(
-        mutation_verbs=config["routing"]["mutation_verbs"],
-        confidence=confidence,
-        identifier_patterns=catalog.ontology["identifier_patterns"],
-    ).classify("删除 SK-0001")
-    assert blocked.intent == "unsafe"
+def test_identifier_pattern_links_without_a_quantity_word(catalog, config):
+    assert "routing" not in config
+    assert sql_mutation_guard("DELETE FROM contract_header")[0] == "unsafe"
     inspected = Preflight(catalog, config).inspect("查一下 SK-0001")
-    assert inspected["route"]["intent"] == "data_query"
+    assert inspected["decision"] == "retrieval_ready"
     assert any(match["value"] == "SK-0001" for match in inspected["entity_matches"])
-
-
-def test_entity_display_name_routes_without_config_noun(catalog, config):
-    bare = IntentRouter(
-        data_signals=config["routing"]["data_signals"],
-        confidence=config["routing"]["confidence"],
-    ).classify("看看合同")
-    assert bare.intent == "needs_classification"
-    assert "合同" in ontology_data_signals(catalog.ontology)
-    inspected = Preflight(catalog, config).inspect("看看合同")
-    assert inspected["route"]["intent"] == "data_query"
 
 
 def test_pack_covers_every_json_object(ontology):

@@ -6,7 +6,7 @@ SRC = ROOT / "src" / "enterprise_data_agent"
 
 _PACKAGES = {
     "catalog": {"__init__.py", "catalog.py", "ingest.py", "umodel.py", "ontology_profile.py", "semantic_compiler.py"},
-    "retrieve": {"__init__.py", "routing.py", "retrieval.py", "linking.py", "ambiguity.py", "preflight.py"},
+    "retrieve": {"__init__.py", "retrieval.py", "linking.py", "ambiguity.py", "preflight.py"},
     "plan": {
         "__init__.py",
         "semantic.py",

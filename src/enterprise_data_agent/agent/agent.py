@@ -20,8 +20,10 @@ from ..plan.slots import (
     merge_clarification_answer,
 )
 from ..retrieve.linking import EntityMatch
+from ..retrieve.preflight import sql_mutation_guard
 from ..retrieve.retrieval import Candidate
-from ..retrieve.routing import Route
+
+_NON_DATA_CATEGORIES = frozenset({"smalltalk", "unsupported", "unsafe", "denied"})
 from .derived import compute_derived_comparison
 from .discovery import (
     AgentResult,
@@ -96,9 +98,8 @@ class DataAgent:
         if self.model_enabled and model is None:
             self._model, self._model_block_reason = open_model(self.config)
         self._model_accepts_tools = self._supports_tools_arg(self._model)
-        # 复用 QueryPlanner.preflight 里的检索/路由/链接组件，避免重复实例化与重复采样。
+        # 复用 QueryPlanner.preflight 里的检索/链接组件，避免重复实例化与重复采样。
         self.planner = QueryPlanner(catalog, self.config, connector_for=connector_for)
-        self.router = self.planner.preflight.router
         self.retriever = self.planner.preflight.retriever
         self.linker = self.planner.preflight.linker
         self.registry = ToolRegistry()
@@ -129,16 +130,24 @@ class DataAgent:
         # 注册全套只读/语义工具及其 JSON Schema（用于原生 Function Calling）；硬禁 run_sql。
         specs = (
             ToolSpec(
-                "route",
-                "Classify whether the user request is a data query, smalltalk, unsafe mutation, or unsupported external tool.",
-                ("question",),
-                self._tool_route,
+                "respond_non_data",
+                "End the turn immediately WITHOUT querying any database ONLY for pure non-data requests: smalltalk/greeting, unsupported external tasks (e.g. weather, translation), or requests to create/modify/delete data (system is strictly read-only). NEVER use for data questions whose metric or table is missing in the catalog — call submit_semantic_query(question=...) instead.",
+                ("category", "message"),
+                self._tool_respond_non_data,
                 parameters={
                     "type": "object",
                     "properties": {
-                        "question": {"type": "string", "description": "Original verbatim user question."},
+                        "category": {
+                            "type": "string",
+                            "enum": ["smalltalk", "unsupported", "unsafe", "denied"],
+                            "description": "Classification: smalltalk (greeting/thanks/identity chat), unsupported (external non-DB tasks like weather), unsafe (any request to create/update/delete/modify data), denied (explicitly restricted non-data request).",
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Concise, polite Chinese reply or refusal explanation shown to the user.",
+                        },
                     },
-                    "required": ["question"],
+                    "required": ["category", "message"],
                     "additionalProperties": False,
                 },
             ),
@@ -345,14 +354,11 @@ class DataAgent:
 
     def _run_model(self, question: str) -> AgentResult:
         """模型每步选一个已注册工具。澄清当轮结束，不能接着执行。"""
-        # 确定性路由硬拦截前置（denied/unsafe/smalltalk/unsupported）：不消耗模型步数即停。
+        # 零词表前置快闸：空输入或明文 SQL DDL/DML 写指令 0ms 拦截；其余意图全部交给模型工具路由。
         if not self.steps and not self._session.resolved_choices and not self._session.answers:
-            pre = self.router.classify(question)
-            if pre.intent not in self.acfg["data_intents"] and pre.intent != "needs_classification":
-                observed = self._step("route", {"question": question})
-                if observed is None:
-                    return self._budget(question)
-                return self._finish(question, pre.intent, str(observed.get("reason") or pre.reason))
+            guard = sql_mutation_guard(question)
+            if guard is not None:
+                return self._finish(question, guard[0], guard[1])
         last_refusal: tuple[str, str] | None = None
         while len(self.steps) < int(self.acfg["max_steps"]):
             choice, aborted = self._choose_step(question, last_refusal)
@@ -372,10 +378,11 @@ class DataAgent:
                 return self._finish(question, "refused", str(exc))
             if observed is None:
                 return self._budget(question)
-            if choice.name == "route":
-                intent = str(observed.get("intent") or "")
-                if intent not in self.acfg["data_intents"] and intent != "needs_classification":
-                    return self._finish(question, intent, str(observed.get("reason") or intent))
+            if choice.name == "respond_non_data":
+                category = str(observed.get("category") or "unsupported")
+                message = str(observed.get("message") or category)
+                self._turn.answer = message
+                return self._finish(question, category, message)
             elif choice.name == "list_dimension_values" and observed.get("ok"):
                 self._turn.executions.append({"plan": None, "execution": observed})
             elif choice.name == "execute_plan":
@@ -588,7 +595,7 @@ class DataAgent:
             and self._turn.consecutive_repeats >= 1
             and not (self._turn.unknown_value_retried and last_refusal is None)
         )
-        if (choice.name == "route" and self._turn.consecutive_repeats >= 1) or is_repeated_submit or (self._turn.consecutive_repeats >= 2):
+        if is_repeated_submit or (self._turn.consecutive_repeats >= 2):
             if self._turn.executions:
                 return self._finish(question, "answer_with_caveat", self._turn.caveat_reason) if self._turn.caveat_reason else self._finish(question, "execute", "ready")
             return self._finish(question, *(last_refusal or ("refused", f"repeated_tool_call:{choice.name}")))
@@ -603,6 +610,30 @@ class DataAgent:
             self._record_not_accepted("ask_user", {}, "clarification is produced by submit_semantic_query")
             return None
         arguments = dict(choice.arguments)
+        if choice.name == "respond_non_data":
+            if any(e.get("plan") is not None for e in self._turn.executions):
+                self._record_not_accepted(
+                    "respond_non_data", {},
+                    "data already executed; call final_answer to report results and note any unsupported part",
+                )
+                return None
+            category = str(arguments.get("category") or "").strip()
+            message = str(arguments.get("message") or "").strip()
+            if category not in _NON_DATA_CATEGORIES or not message:
+                self._record_not_accepted(
+                    "respond_non_data", arguments,
+                    "category must be one of smalltalk/unsupported/unsafe/denied and message must be non-empty",
+                )
+                return None
+            if category != "unsafe" and any(
+                step["tool"] in {"discover_schema", "submit_semantic_query"} for step in self.steps
+            ):
+                self._record_not_accepted(
+                    "respond_non_data", arguments,
+                    "respond_non_data is only for pure non-data requests; for unmodeled or missing business metrics/tables, call submit_semantic_query(question=...) so the compiler returns a structured refusal or clarification.",
+                )
+                return None
+            return {"category": category, "message": message}, None
         if choice.name not in {"execute_plan", "final_answer", "list_dimension_values", "compare_results"} and not str(arguments.get("question") or "").strip():
             arguments["question"] = question
         if choice.name == "submit_semantic_query":
@@ -707,12 +738,9 @@ class DataAgent:
         if choice.name == "run_sql" or choice.name not in self.registry.names():
             return self._finish(question, "refused", f"tool_not_allowed:{choice.name}")
         if choice.name == "execute_plan":
-            route = self.router.classify(self._session.original_question or question)
-            compiled_ok = route.intent == "needs_classification" and (
-                self._turn.compiled is not None or bool(self._turn.compiled_many)
-            )
-            if route.intent not in self.acfg["data_intents"] and not compiled_ok:
-                return self._finish(question, route.intent, route.reason)
+            guard = sql_mutation_guard(self._session.original_question or question)
+            if guard is not None:
+                return self._finish(question, guard[0], guard[1])
             if self._session.pending_clarification:
                 return self._finish(question, "clarify", "clarification required")
         return None
@@ -929,22 +957,12 @@ class DataAgent:
 
     # --- 工具实现：每项对应 registry 里的一个名字 ---
 
-    def _tool_route(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """是问数、闲聊、写操作，还是未配置的外部工具。"""
-        route: Route = self.router.classify(str(arguments["question"]))
-        payload: dict[str, Any] = {
-            "intent": route.intent,
-            "confidence": route.confidence,
-            "reason": route.reason,
-            "tool": route.tool,
+    def _tool_respond_non_data(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """纯非问数收口（闲聊/不支持的外部任务/写操作拒绝/策略拒绝），不查询任何数据库。"""
+        return {
+            "category": str(arguments["category"]).strip(),
+            "message": str(arguments["message"]).strip(),
         }
-        if route.intent == "needs_classification":
-            payload["hint"] = (
-                "Intent is ambiguous; do NOT call route again. "
-                "If the user is asking for data (even colloquially), call search_systems or discover_schema next; "
-                "otherwise stop without repeating route."
-            )
-        return payload
 
     def _tool_search_systems(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """按系统简介+表名+指标别名打分。Agent 目前还没根据分数改后续路径，只写入观察。"""

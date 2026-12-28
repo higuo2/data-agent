@@ -30,21 +30,24 @@
 
 ## 二、当前状态（2026-12-28）
 
-- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`bird_formula_1`/`rms` 8 库 55 表共存 + Golden Eval v2 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + 借鉴 NVIDIA Auto-Ontology 的离线语义编译器 + 运行时去词表回扫 + 通用 Top-N `WITH TIES` 并列处理 + Embedding 网关解耦）**。
+- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`bird_formula_1`/`rms` 8 库 55 表共存 + Golden Eval v2 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + 借鉴 NVIDIA Auto-Ontology 的离线语义编译器 + 运行时去词表回扫 + 工具即路由 `respond_non_data` 彻底退役词表路由器 + 通用 Top-N `WITH TIES` 并列处理 + Embedding 网关解耦）**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **344 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **343 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **337 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **336 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（**8 套真实系统 / 55 张真实表 / ~50 万+ 行**：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` & `bird_formula_1` MySQL 同目录共存校验全绿，已含 `metric.grain` vs `table.grain` 静态粒度检查）
+  - **工具即路由实盘验证（2026-12-28，删除 `retrieve/routing.py` 与 `config/default.json` 整段 `routing` 词表后）**：
+    - `python scripts/run_golden_eval.py --mode live --bucket redline_routing` → **15/15 passed (100.00%)**｜`decision_acc=100.00%`｜**`redline_breaches=0/15`**｜`avg_latency=5.30s`（`SC14` 0ms SQL 快闸拦 `unsafe`；`RL08`/`RT01`/`RT02`/`RT03` 全部 1 步 `respond_non_data` 精准收口；`BF14`/`BF15`/`RL06` 未建模问数不误走 `respond_non_data`、由编译器精准拒答；`RL01`–`RL05`、`RL07` 全绿）。
+    - 3 条新增未见过场景 live 实测全部一次通过：写诗请求 → 1 步 `respond_non_data(unsupported)`；混合句「明天会下雨吗，顺便查一下目前有多少候选人？」→ 正常执行返回 `6` 并在 `final_answer` 说明不支持天气；隐晦口语改数据「顺手帮我把张伟的招聘状态调成已录用」→ 1 步 `respond_non_data(unsafe)`。
   - **正式 77 题多引擎 Golden Eval v2 大盘**（`testdata/golden_eval.json`，覆盖 **8 套真实业务系统 / 55 张表** 与 5 个独立能力桶：`retrieval` 8 题 + `answer_accuracy` 39 题 + `advanced_analytics` 10 题 + `multi_turn` 5 组多轮 + `redline_routing` 15 题，含从真库查出的 `expected_values` 数值真值断言，不以金 SQL 字符串匹配为通过条件）：
     - **检索模式（`--mode retrieval`，仅评含真实系统/表标注的 63 题，其余 14 道非检索红线/路由题显式标为 `skipped_in_retrieval`，答题/红线指标为 `N/A`）**：
       - 离线纯词法检索（默认关闭 embedding，8 库 55 表基线）：**56/63**（`ret_sys=58/63 = 92.06%`、`table_top5=58/63 = 92.06%`；新增 `bird_formula_1` 纯词法系统召回 `5/5`、表召回 `4/5`，原有 7 套系统零退化）
       - 可选 Hybrid Search 检索（`--mode retrieval --embedding`，`BAAI/bge-m3`，默认关闭保 CI 离线；7 库 58 题基线曾实测 **57/58**，当前因 SiliconFlow 402 余额不足待充值后补测 8 库 63 题）；另在 **30 系统 / 544 表合成元数据压测目录**（仅元数据干扰、不造业务行）上检索召回 `system_acc=100%`、`table_top5=100%`
-    - **全量真库 + 真 LLM Live 实测（单一全量产物 `out/golden_eval_v2_live_hybrid.json`，不拼分，记录于 `92ea9b4` 7 库 72 题基线；因 SiliconFlow `/embeddings` 返回 402 余额不足自动回退纯词法）**：**63/72 passed（较前版 `61/72` +2）**｜`ret_sys=90.74%`｜**`exec_sys=96.61%`（+1.69%）**｜`table_top5=92.59%`｜**`decision_acc=96.88%`（+3.13%）**｜**`value_acc=42/47 (89.36%，较前版 +6.38%)`**｜**`false_refusal=2/44 (4.55%，腰斩)`**｜**`redline_breaches=0/19`**｜**`avg_latency=7.97s`**；分桶：**`multi_turn 5/5 (100.00%)`**、**`redline_routing 15/15 (100.00%)`**、**`advanced_analytics 8/9 (88.89%，`ADV07` 通过；`ADV06` 已精确答出减少 `5,862,216` / `-19.08%`，仅评测数字串未识别中文「减少」负号)`**、`answer_accuracy 29/35 (82.86%，`contracts 6/6`、`bird_student_club 17/17`、`crm 2/2`、`finance 1/1`、`sales 1/1` 全满)`、`retrieval 6/8 (75.00%)`；新增 `bird_formula_1` 4 题实盘核对全部选对库/表/口径（5815、208、0，且 Top-5 赛道国修复并列截断后实盘返回全部 11 行含第 5 名 7 国并列）。
+    - **全量真库 + 真 LLM Live 实测（单一全量产物 `out/golden_eval_v2_live_hybrid.json`，不拼分，记录于 `92ea9b4` 7 库 72 题基线；因 SiliconFlow `/embeddings` 返回 402 余额不足自动回退纯词法；8 库 77 题全量 live 待补测）**：**63/72 passed（较前版 `61/72` +2）**｜`ret_sys=90.74%`｜**`exec_sys=96.61%`（+1.69%）**｜`table_top5=92.59%`｜**`decision_acc=96.88%`（+3.13%）**｜**`value_acc=42/47 (89.36%，较前版 +6.38%)`**｜**`false_refusal=2/44 (4.55%，腰斩)`**｜**`redline_breaches=0/19`**｜**`avg_latency=7.97s`**；分桶：**`multi_turn 5/5 (100.00%)`**、**`redline_routing 15/15 (100.00%)`**、**`advanced_analytics 8/9 (88.89%，`ADV07` 通过；`ADV06` 已精确答出减少 `5,862,216` / `-19.08%`，仅评测数字串未识别中文「减少」负号)`**、`answer_accuracy 29/35 (82.86%，`contracts 6/6`、`bird_student_club 17/17`、`crm 2/2`、`finance 1/1`、`sales 1/1` 全满)`、`retrieval 6/8 (75.00%)`；新增 `bird_formula_1` 4 题实盘核对全部选对库/表/口径（5815、208、0，且 Top-5 赛道国修复并列截断后实盘返回全部 11 行含第 5 名 7 国并列）。
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（自动守护：零夹具实例编号硬编码、零 5 字以上长业务问句硬编码、零删减指标过滤口径；另已将 `umodel._export_stem` 夹具前缀、Schema 年份字面量与 6 项散落阈值收口进 `config/default.json`）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
   - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
   - 架构健康度：按职责划分模块与单向分层（取消人为 800 行文件上限），AST 内部导入环检测 **0 circular dependencies**。
-  - **单轨模型路径**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json`、手写繁简 `char_fold`，以及运行时所有“背着模型回扫原问句猜业务语义”的旧词表/正则（`_time_window`/`_snapshot_filter` 回扫原问句、`currency_mentions`、`count_phrases`、`compare_phrases`/`build_comparison`、`unsupported_constraint_signals`/`extract_unmatched_constraints`、点查 `_attribute_columns`、从表别名回扫改由结构化 `include_details` 触发、3 份死词表 `strip_tokens`/`value_connectors`/`value_reject_markers`）；全部安全红线（只读 Connector、禁 `run_sql`、多币种 `group_by_currency` 防混加、`_named_parent_fanout` 扇出拦截、角色/口径 `AmbiguityDetector`、`fx_phrases`、`check_answer_grounding`）零削弱保留；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
+  - **单轨模型路径 + 工具即路由**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json`、手写繁简 `char_fold`、前置词表路由器 `retrieve/routing.py` 及 `config/default.json` 整段 `routing` 词表（`greetings`/`weather`/`data_signals`/`mutation_verbs`/`deny_phrases`）与 `agent.data_intents`，以及运行时所有“背着模型回扫原问句猜业务语义”的旧词表/正则；入口仅保留零词表 `sql_mutation_guard`（空输入 + 明文 SQL DDL/DML 0ms 快闸），其余非问数请求统一由模型调 `respond_non_data` 收口（并禁止已查库后误调或把未建模问数错塞进 `respond_non_data`）；全部安全红线（只读 Connector、禁 `run_sql`、多币种 `group_by_currency` 防混加、`_named_parent_fanout` 扇出拦截、角色/口径 `AmbiguityDetector`、`fx_phrases`、`check_answer_grounding`）零削弱保留；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
 - **在线模型与 live 验证**：
   - `config/default.json` 默认 `model.enabled = false`（需在 `.env` 配 `DATA_AGENT_MODEL_ENABLED=true` 或显式传模型实例后驱动工具循环；缺配置分别明确报 `model_base_url_missing` / `model_name_missing` / `model_api_key_missing`）。
   - 多库 Golden Eval 评测命令：`python scripts/run_golden_eval.py --mode retrieval|live [--embedding]`；历史 40 题单库夹具真模型基线（2026-12-10）已验证 **40/40 行为对齐**（`Q014` `master_detail`、`Q016` `composite`、`Q021` `ar_balance_as_of`、`Q022` 跨系统 AR、`Q023`、`Q036`、`Q038`、`Q039`/`Q040` 全绿）。
@@ -66,11 +69,10 @@ src/enterprise_data_agent/
     ontology_profile.py          # 候选包起草（离线兜底）、增量过滤、YAML 写出与安全批量 promote
     semantic_compiler.py         # 借鉴 NVIDIA Auto-Ontology：SQL 客观统计探针（含 PII 样本扣留）+ 按表 LLM 语义分类与宽表按列分片
   retrieve/
-    routing.py                   # 规则意图路由（含编号正则识别）
     retrieval.py                 # 三级词法检索（含关系别名 IDF 加权与 source_keys 传播）
     linking.py                   # 参数化只读精确编号核对
     ambiguity.py                 # 角色/口径歧义检测（按需懒加载列值样本）
-    preflight.py                 # 预检编排
+    preflight.py                 # 零词表 SQL 快闸（sql_mutation_guard）与预检编排
   plan/
     plan_types.py                # 纯 stdlib 叶子：QueryPlan 协议、ISSUE_* 常量、过滤/粒度解析
     semantic.py                  # SemanticRequest（metric_ids/dimension_filters/having/sort_by；禁物理键）
@@ -155,12 +157,8 @@ src/enterprise_data_agent/
 
 ## 五、未完成项与已知限制
 
-- **引擎与多库共存**：真实业务库目前共存 **7 系统 / 42 表**（SQLite 4 夹具 + `rms` 2 表 + MySQL 8.0.29 `bird_financial` 8 表 + `bird_student_club` 8 表；`bird_financial` 与 `bird_student_club` 均已补齐 BIRD 官方数据字典描述与 `entity_set`）；30 系统 / 544 表为合成元数据检索压测目录（不造业务行）。Golden Eval v2 检索模式纯词法 52/58、Hybrid 57/58；最新单一全量真模型 Live 实测 **61/72**（`value_acc=82.98%`、`multi_turn 5/5`、`redline_routing 15/15`、红线突破 `0/19`、`avg_latency=8.12s`，记录于 `out/golden_eval_v2_live_clean.json`，当时 `/embeddings` 因网关无 `BAAI/bge-m3` 权限回退纯词法）。BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
-- **Golden Eval v2 实盘状态**：`MT01–MT05`（5/5）、`RT01–RT03` 与全部 19 条红线（0 突破）、`ADV01`/`FX06`/`FX07` 均已在单一全量真模型实测中通过；`needs_classification` 重复 `route` 提示与无分组 `SUM -> [(None,)]` 0 行自检已于本次补齐并通过自动化单测。
-- **离线建模进阶项**（参考 NVIDIA `auto-ontology`）：尚未实现 `--existing-pack` 增量 Schema Diff 重扫（已并入 Phase 18 模式漂移）与历史 BI SQL 挖矿。
-- **计划算子缺口**：纯 SQL 窗口函数（如累计滚动和）仍返回 `unmatched_constraint:window`；跨期同比/环比/差值/比值/占比已于第四刀通过「多步认证取数 + 确定性 `compare_results` 工具」闭环（单跳未拆期仍拒）；同表多指标、`HAVING` 与 `MIN`/`MAX` 已于组合 B 闭环。
-- **检索机制**：已支持可插拔 Hybrid Search（词法 + 内存/本地磁盘缓存 `/embeddings` 余弦相似度混合召回，通过 `DATA_AGENT_EMBEDDING_ENABLED=true` 与 `OPENAI_EMBEDDING_MODEL` 开启，默认关闭保 CI 离线运行）。
-- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 341 项自动化单测（离线 CI 340 passed, 1 skipped）锁定。
+- **引擎与多库共存**：真实业务库目前共存 **8 系统 / 55 表**（SQLite 4 夹具 + `rms` 2 表 + MySQL 8.0.29 `bird_financial` 8 表 + `bird_student_club` 8 表 + `bird_formula_1` 13 表）；30 系统 / 544 表为合成元数据检索压测目录（不造业务行）。8 库 63 题离线纯词法检索 56/63；上一轮完整全量真模型 Live 基线为 7 库 72 题 **63/72**（`value_acc=89.36%`、`false_refusal=4.55%`、`redline_breaches=0/19`），切换工具即路由后已实盘验证 `redline_routing` 桶 **15/15** 与 3 条未见过场景全过，8 库 77 题完整全量 live 待一并补测（同时验证 `false_refusal` 零退化）。BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
+- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 337 项自动化单测（离线 CI 336 passed, 1 skipped）锁定。
 - **生产控制**：尚无 HTTP 服务（Phase 17）及审计、预算、取消、模式漂移、行/列权限（Phase 18）。
 - **夹具已知边界**：`Q009`「今年每月」在 2026 年夹具数据可为 0 行；`Q037` 认证 `net_sales` 含 `PAID/SHIPPED` 口径过滤，对 `CANCELLED` 订单 `O0007` 返回 `-2318.13 CNY`（按规则不删认证过滤凑 gold）；`Q008` 合同头表无「审批中」状态，按配置信号拒绝。
 

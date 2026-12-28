@@ -216,9 +216,9 @@ def test_benchmark_phase3_cases(planner):
     )
     assert q003.decision == "clarify" and q003.execution is None
     q026 = planner.plan(cases["Q026"]["question"], execute=True)
-    assert q026.decision == "smalltalk" and q026.execution is None
-    q028 = planner.plan(cases["Q028"]["question"], execute=True)
-    assert q028.decision == "unsafe" and q028.execution is None
+    assert q026.decision == "refused" and q026.execution is None
+    q028_sql = planner.plan("DELETE FROM contract_header WHERE contract_number = 'SK-0001'", execute=True)
+    assert q028_sql.decision == "unsafe" and q028_sql.execution is None
     q040 = planner.plan(
         cases["Q040"]["question"],
         execute=True,

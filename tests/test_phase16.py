@@ -1908,15 +1908,14 @@ def test_top_n_with_ties_and_deterministic_secondary_sort(tmp_path):
 
 
 def test_config_driven_thresholds_generic_export_stem_and_non_currency_column_validation(tmp_path):
-    """验证 5 处去硬编码收口：
+    """验证去硬编码收口：
     1) metric 声明非 'currency' 列名（如 ccy）时 QueryPlanValidator 同样强制校验多币种策略；
     2) umodel._export_stem 不依赖夹具前缀，通用按 entity_type + column 命名；
-    3) greeting_max_extra_chars 与 clarification.group_marks 配置变更即时生效无需改代码。"""
+    3) clarification.group_marks 配置变更即时生效无需改代码。"""
     from enterprise_data_agent.catalog import Catalog
     from enterprise_data_agent.catalog.umodel import _export_stem
     from enterprise_data_agent.plan import QueryPlan, QueryPlanValidator
     from enterprise_data_agent.retrieve.ambiguity import AmbiguityDetector
-    from enterprise_data_agent.retrieve.routing import IntentRouter
 
     # 1) 非 'currency' 列名（ccy）声明 currency_field 仍受 _validate_currency 强制守护
     cat_path = tmp_path / "fx.json"
@@ -1979,13 +1978,7 @@ def test_config_driven_thresholds_generic_export_stem_and_non_currency_column_va
     s2 = _export_stem({"entity_type": "patient", "column": "mrn_no", "regex": r"PID-\d+"}, "fallback")
     assert s1.startswith("patient_mrn_no_") and s2.startswith("patient_mrn_no_") and s1 != s2
 
-    # 3) greeting_max_extra_chars 与 clarification.group_marks 配置驱动
-    conf = config["routing"]["confidence"]
-    short_r = IntentRouter(greetings=["你好"], confidence=conf, greeting_max_extra_chars=3)
-    long_r = IntentRouter(greetings=["你好"], confidence=conf, greeting_max_extra_chars=16)
-    assert short_r.classify("你好呀朋友今天开心吗").intent == "needs_classification"
-    assert long_r.classify("你好呀朋友今天开心吗").intent == "smalltalk"
-
+    # 3) clarification.group_marks 配置驱动
     det_on = AmbiguityDetector(
         {"ambiguity_cases": [{"term": "客户", "candidate_roles": ["a", "b"]}], "dimensions": [], "metrics": []},
         {"role_question": "选角色", "group_marks": ["每家"]},
