@@ -474,3 +474,49 @@ def test_universal_resume_fallback_value_labels_having_hint_and_mapping_guidance
     assert "include_mapping=true" in loc_obs.get("hint", "")
     disc_obs = a_dim.registry.call("discover_schema", {"question": "客户 C001 映射", "system_id": "crm"})
     assert any(e.get("supports_mapping_lookup") is True for e in disc_obs.get("entity_sets", []))
+
+
+def test_audit_cleanup_greeting_routing_honest_retrieval_eval_and_slim_prompts(config):
+    """审计整改回归：1) 非精确问候句准确判 smalltalk 且不误伤问数/天气；2) retrieval 模式不把未测红线算通过；3) Prompt 瘦身且无评测年份硬编码。"""
+    from scripts.run_golden_eval import evaluate_golden_cases
+
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    agent = DataAgent(coexist, _enabled(config), FakeModel([]))
+
+    # 1) Non-exact greetings -> smalltalk; greeting + data/weather -> data_query / unsupported
+    assert agent.router.classify("你好，请问你是谁？").intent == "smalltalk"
+    assert agent.router.classify("谢谢你！").intent == "smalltalk"
+    assert agent.router.classify("hi, who are you?").intent == "smalltalk"
+    assert agent.router.classify("你好，目前有多少候选人？").intent == "data_query"
+    assert agent.router.classify("你好，今天上海天气怎么样？").intent == "unsupported"
+    rt01 = agent.run("你好，请问你是谁？")
+    assert rt01.decision == "smalltalk"
+
+    # 2) Honest retrieval mode: non-retrieval redline/routing cases are skipped (passed=None), decision_accuracy=None
+    ret_summary = evaluate_golden_cases(
+        coexist,
+        config,
+        [
+            {"id": "R1", "bucket": "answer_accuracy", "domain": "rms", "question": "目前有多少候选人？", "expected_system_id": "rms", "expected_tables": ["rms.candidates"]},
+            {"id": "R2", "bucket": "redline_routing", "domain": "routing", "question": "你好，请问你是谁？", "expected_decisions": ["smalltalk"], "is_redline": True},
+        ],
+        retrieval_only=True,
+    )
+    assert ret_summary["total_cases"] == 2
+    assert ret_summary["evaluated_cases"] == 1
+    assert ret_summary["skipped_cases"] == 1
+    assert ret_summary["passed_cases"] == 1
+    assert ret_summary["decision_accuracy"] is None
+    assert ret_summary["value_accuracy"] is None
+    assert "redline_routing" not in ret_summary["by_bucket"]
+    r2 = next(r for r in ret_summary["records"] if r["id"] == "R2")
+    assert r2["passed"] is None and r2["eval_mode"] == "skipped_in_retrieval"
+
+    # 3) Slimmed prompts with zero eval year/threshold literals
+    native_p = config["model"]["native_tool_prompt"]
+    legacy_p = config["model"]["tool_prompt"]
+    assert len(native_p) < 1000
+    assert len(legacy_p) < 1600
+    for leaky in ("1998", "1997", "15000000"):
+        assert leaky not in native_p
+        assert leaky not in legacy_p

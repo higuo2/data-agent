@@ -3,7 +3,7 @@
 基于 **UModel 语义层 + 对象图计划生成器 + 纯 Python 多步 Agent** 实现的智能问数 Data Agent。
 
 - **模型不写 SQL**：大模型只提交含认证对象/指标/维度/过滤的 `SemanticRequest`，物理表、JOIN 路径、认证口径过滤与方言 SQL 全部由计划生成器与只读 Connector 确定性产出。
-- **一套 Agent 适配多系统多引擎**：原生支持多业务系统与数百张表共存（当前已实测 SQLite + MySQL 8.0.29 共 7 个业务库共存）；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
+- **一套 Agent 适配多系统多引擎**：当前已实测 **SQLite + MySQL 8.0.29 共 7 套业务系统 / 42 张真实表**同目录共存，另以 **30 系统 / 544 表合成元数据目录**压测检索抗干扰能力；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
 - **纯 Python 原生实现**：不依赖 LangGraph 等编排框架，核心循环、工具注册、原生 Function Calling、会话记忆、计划编译、安全校验与执行器全部手写可控。
 
 > 详细阶段进度与评测记录见 [`progress.md`](progress.md)，开发与安全红线见 [`AGENTS.md`](AGENTS.md)。
@@ -95,7 +95,7 @@ agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connecto
 | `src/enterprise_data_agent/agent/` | 9 个只读/语义工具注册与 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影/受控派生/溯源卡片/数值落地校验/洞察（`discovery.py`）、主循环与有界恢复（`agent.py`） |
 | `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
 | `models/` | 版本化 UModel YAML 模型包（当前共存 7 个系统：`crm`、`contracts`、`sales`、`finance`、`rms`、`bird_financial`、`bird_student_club`） |
-| `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、安全上限、工具提示词；不含任何密钥或业务写死词表） |
+| `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、路由策略词表、安全上限与工具提示词；不含密钥及业务系统/表/列名硬编码） |
 
 ---
 
@@ -144,6 +144,6 @@ pytest
 # 校验 7 系统模型包与目录一致性
 PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json
 
-# 运行 56 题多引擎 Golden Eval（支持 retrieval / live 与可选 --embedding 对照）
+# 运行 72 题多引擎 Golden Eval v2（retrieval 仅评系统/表召回；live 端到端评答题、多轮与红线；支持 --embedding 与 --bucket）
 python scripts/run_golden_eval.py --mode retrieval --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_retrieval.json
 ```

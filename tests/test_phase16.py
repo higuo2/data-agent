@@ -1,6 +1,7 @@
 """Phase 16 tests: unified ReadOnlyConnector, MySQLConnector safety & dialect,
 dual-engine SqlRenderer, offline Fake MySQL coexistence (rms SQLite + bird_financial
-MySQL #1 + bird_california_schools MySQL #2 with zero src/ edits), and Golden Eval.
+MySQL #1 + bird_california_schools MySQL #2 with zero src/ edits), and Golden Eval v2.
+(Live MySQL 8.0.29 coexistence catalog in testdata/catalog_coexist_bird_mysql.json uses bird_financial + bird_student_club.)
 """
 from __future__ import annotations
 import copy

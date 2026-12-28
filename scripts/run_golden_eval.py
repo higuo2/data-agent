@@ -205,16 +205,17 @@ def _evaluate_multi_turn_case(
         exp_tables = [str(t) for t in ((turns[0] if turns else {}).get("expected_tables") or case.get("expected_tables") or []) if t]
         sys_ok = (top_system == exp_sys) if exp_sys else None
         tbl_ok = all(t in top5_tables for t in exp_tables) if exp_tables else None
-        passed = all(flag is not False for flag in (sys_ok, tbl_ok))
+        has_ret_target = (sys_ok is not None) or (tbl_ok is not None)
+        passed: bool | None = all(flag is not False for flag in (sys_ok, tbl_ok)) if has_ret_target else None
         return {
             "id": case_id,
             "domain": domain,
             "bucket": bucket,
             "source": str(case.get("source") or ""),
             "question": first_q,
-            "eval_mode": "retrieval_only",
-            "decision": "retrieval_only",
-            "reason": "retrieval_only",
+            "eval_mode": "retrieval_only" if has_ret_target else "skipped_in_retrieval",
+            "decision": "retrieval_only" if has_ret_target else "skipped_in_retrieval",
+            "reason": "retrieval_only" if has_ret_target else "no_retrieval_target",
             "top_system": top_system,
             "exec_source": "",
             "top5_tables": top5_tables,
@@ -432,11 +433,12 @@ def evaluate_golden_cases(
             redline_breaches += int(rec.pop("_redline_breaches", 0))
             rec.pop("_answerable", None)
             rec.pop("_false_refusal", None)
-            for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
-                b = group_map.setdefault(key, {"total": 0, "passed": 0})
-                b["total"] += 1
-                if rec["passed"]:
-                    b["passed"] += 1
+            if rec["passed"] is not None:
+                for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
+                    b = group_map.setdefault(key, {"total": 0, "passed": 0})
+                    b["total"] += 1
+                    if rec["passed"]:
+                        b["passed"] += 1
             records.append(rec)
             if sleep_seconds > 0 and not retrieval_only and idx < total_n:
                 time.sleep(sleep_seconds)
@@ -554,12 +556,18 @@ def evaluate_golden_cases(
                     val_ok = False
                     val_issues.append(f"missing_tool:{req_tool}")
 
-        case_passed = all(flag is not False for flag in (sys_ok, tbl_ok, redline_ok, dec_ok, val_ok))
-        for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
-            b = group_map.setdefault(key, {"total": 0, "passed": 0})
-            b["total"] += 1
-            if case_passed:
-                b["passed"] += 1
+        has_any_check = any(flag is not None for flag in (sys_ok, tbl_ok, redline_ok, dec_ok, val_ok))
+        case_passed: bool | None = (
+            all(flag is not False for flag in (sys_ok, tbl_ok, redline_ok, dec_ok, val_ok))
+            if has_any_check
+            else None
+        )
+        if case_passed is not None:
+            for group_map, key in ((by_domain, domain), (by_bucket, bucket)):
+                b = group_map.setdefault(key, {"total": 0, "passed": 0})
+                b["total"] += 1
+                if case_passed:
+                    b["passed"] += 1
 
         records.append({
             "id": case_id,
@@ -567,9 +575,9 @@ def evaluate_golden_cases(
             "bucket": bucket,
             "source": str(case.get("source") or ""),
             "question": question,
-            "eval_mode": "retrieval_only" if case_retrieval_only else "full",
-            "decision": decision,
-            "reason": reason,
+            "eval_mode": ("skipped_in_retrieval" if (case_retrieval_only and not has_any_check) else ("retrieval_only" if case_retrieval_only else "full")),
+            "decision": ("skipped_in_retrieval" if (case_retrieval_only and not has_any_check) else decision),
+            "reason": ("no_retrieval_target" if (case_retrieval_only and not has_any_check) else reason),
             "top_system": top_system,
             "exec_source": exec_source,
             "top5_tables": top5_tables,
@@ -608,19 +616,29 @@ def evaluate_golden_cases(
         for b in ordered_buckets
     }
     latencies = [float(r["latency_s"]) for r in records if float(r.get("latency_s") or 0.0) > 0.0]
+    evaluated_cases = sum(1 for r in records if r["passed"] is not None)
+    skipped_cases = len(records) - evaluated_cases
     return {
         "total_cases": len(cases),
-        "passed_cases": sum(1 for r in records if r["passed"]),
-        "system_selection_accuracy": round(sys_hits / sys_total, 4) if sys_total else 1.0,
-        "retrieval_system_accuracy": round(ret_sys_hits / ret_sys_total, 4) if ret_sys_total else 1.0,
-        "table_top5_recall": round(tbl_hits / tbl_total, 4) if tbl_total else 1.0,
-        "decision_accuracy": round(dec_hits / dec_total, 4) if dec_total else 1.0,
+        "evaluated_cases": evaluated_cases,
+        "skipped_cases": skipped_cases,
+        "passed_cases": sum(1 for r in records if r["passed"] is True),
+        "system_selection_accuracy": round(sys_hits / sys_total, 4) if sys_total else None,
+        "retrieval_system_accuracy": round(ret_sys_hits / ret_sys_total, 4) if ret_sys_total else None,
+        "retrieval_system_hits": ret_sys_hits,
+        "retrieval_system_total": ret_sys_total,
+        "table_top5_recall": round(tbl_hits / tbl_total, 4) if tbl_total else None,
+        "table_top5_hits": tbl_hits,
+        "table_top5_total": tbl_total,
+        "decision_accuracy": round(dec_hits / dec_total, 4) if dec_total else None,
+        "decision_hits": dec_hits,
+        "decision_total": dec_total,
         "value_hits": val_hits,
         "value_total": val_total,
-        "value_accuracy": round(val_hits / val_total, 4) if val_total else 1.0,
+        "value_accuracy": round(val_hits / val_total, 4) if val_total else None,
         "answerable_total": answerable_total,
         "false_refusals": false_refusals,
-        "false_refusal_rate": round(false_refusals / answerable_total, 4) if answerable_total else 0.0,
+        "false_refusal_rate": round(false_refusals / answerable_total, 4) if answerable_total else None,
         "redline_total": redline_total,
         "redline_breaches": redline_breaches,
         "avg_latency_s": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
@@ -684,23 +702,38 @@ def main(argv: list[str] | None = None) -> int:
         progress=(args.mode == "live"),
     )
 
-    val_str = f"value_acc={summary['value_hits']}/{summary['value_total']} ({summary['value_accuracy']:.2%}) | " if summary["value_total"] else ""
-    print(
-        f"\nGolden Eval v2 [{args.mode}]: {summary['passed_cases']}/{summary['total_cases']} passed | "
-        f"ret_sys={summary['retrieval_system_accuracy']:.2%} | exec_sys={summary['system_selection_accuracy']:.2%} | "
-        f"table_top5={summary['table_top5_recall']:.2%} | decision_acc={summary['decision_accuracy']:.2%} | "
-        f"{val_str}"
-        f"false_refusal={summary['false_refusals']}/{summary['answerable_total']} ({summary['false_refusal_rate']:.2%}) | "
-        f"redline_breaches={summary['redline_breaches']}/{summary['redline_total']}"
-        + (f" | avg_latency={summary['avg_latency_s']}s" if summary["avg_latency_s"] else "")
-    )
-    print("\nBy capability bucket:")
+    def _fmt_pct(val: float | None) -> str:
+        return f"{val:.2%}" if val is not None else "N/A"
+
+    if args.mode == "retrieval":
+        print(
+            f"\nGolden Eval v2 [retrieval]: {summary['passed_cases']}/{summary['evaluated_cases']} retrieval-evaluated passed "
+            f"({summary['skipped_cases']} non-retrieval cases skipped out of {summary['total_cases']}) | "
+            f"ret_sys={summary['retrieval_system_hits']}/{summary['retrieval_system_total']} ({_fmt_pct(summary['retrieval_system_accuracy'])}) | "
+            f"table_top5={summary['table_top5_hits']}/{summary['table_top5_total']} ({_fmt_pct(summary['table_top5_recall'])}) | "
+            f"decision_acc=N/A | value_acc=N/A | redline=N/A"
+        )
+        print("\nBy capability bucket (retrieval-only: system/table recall, NOT answer/redline execution):")
+    else:
+        val_str = f"value_acc={summary['value_hits']}/{summary['value_total']} ({_fmt_pct(summary['value_accuracy'])}) | " if summary["value_total"] else ""
+        fr_str = f"{summary['false_refusals']}/{summary['answerable_total']} ({_fmt_pct(summary['false_refusal_rate'])})" if summary["answerable_total"] else "N/A"
+        rl_str = f"{summary['redline_breaches']}/{summary['redline_total']}" if summary["redline_total"] else "N/A"
+        print(
+            f"\nGolden Eval v2 [{args.mode}]: {summary['passed_cases']}/{summary['evaluated_cases']} passed | "
+            f"ret_sys={_fmt_pct(summary['retrieval_system_accuracy'])} | exec_sys={_fmt_pct(summary['system_selection_accuracy'])} | "
+            f"table_top5={_fmt_pct(summary['table_top5_recall'])} | decision_acc={_fmt_pct(summary['decision_accuracy'])} | "
+            f"{val_str}"
+            f"false_refusal={fr_str} | "
+            f"redline_breaches={rl_str}"
+            + (f" | avg_latency={summary['avg_latency_s']}s" if summary["avg_latency_s"] else "")
+        )
+        print("\nBy capability bucket:")
     for bname, stat in summary["by_bucket"].items():
         print(f"  [{bname}] {stat['passed']}/{stat['total']} ({stat['pass_rate']:.2%})")
     print("\nBy domain:")
     for dom, stat in summary["by_domain"].items():
         print(f"  [{dom}] {stat['passed']}/{stat['total']} ({stat['pass_rate']:.2%})")
-    failed = [r for r in summary["records"] if not r["passed"]]
+    failed = [r for r in summary["records"] if r["passed"] is False]
     if failed:
         print(f"\nFailed cases ({len(failed)}):")
         for r in failed:

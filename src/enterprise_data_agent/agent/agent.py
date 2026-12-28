@@ -1,5 +1,5 @@
 # 纯 Python Agent 循环：把检索、编号、澄清、规划、执行封成工具，按步调用。
-# model.enabled 为 false 时工具顺序是固定的。为 true 时由模型选下一步工具，并提交语义请求。
+# 单轨模型路径：未启模型且未注入模型时明确拒答 model_required；启用后由模型选下一步工具并提交语义请求。
 # JOIN 由对象图计划生成器沿认证边产生。禁止 run_sql。
 from __future__ import annotations
 import inspect
@@ -240,7 +240,7 @@ class DataAgent:
                             },
                         },
                         "time_bucket_grain": {"type": "string", "enum": ["day", "month", "quarter", "year"], "description": "ONLY set when the user explicitly asks to break down/trend by day/month/quarter/year (e.g. '按月', '按年', '趋势'). OMIT for whole-period totals (e.g. '2025年总额') or cross-period comparison."},
-                        "time_phrases": {"type": "array", "items": {"type": "string"}, "description": "At most ONE period per call: relative phrase, quarter, year (e.g. '1998'), or ISO range like 'YYYY-MM-DD/YYYY-MM-DD'. For cross-period diff/growth_rate, run TWO separate single-period calls without time_bucket_grain."},
+                        "time_phrases": {"type": "array", "items": {"type": "string"}, "description": "At most ONE period per call: relative phrase, quarter, year (e.g. 'YYYY'), or ISO range like 'YYYY-MM-DD/YYYY-MM-DD'. For cross-period diff/growth_rate, run TWO separate single-period calls without time_bucket_grain."},
                         "currency_codes": {"type": "array", "items": {"type": "string"}, "description": "Leave empty to auto-group multi-currency metrics by currency, or pass 1 code (e.g. 'USD') to filter."},
                         "comparisons": {
                             "type": "array",
@@ -257,7 +257,7 @@ class DataAgent:
                         },
                         "having": {
                             "type": "array",
-                            "description": "Post-aggregation HAVING filters on certified metric_ids included in this query. ALWAYS use 'having' (NOT 'comparisons') when filtering grouped totals, sums, or counts above/below a threshold (e.g. groups whose total > 15000000).",
+                            "description": "Post-aggregation HAVING filters on certified metric_ids included in this query. ALWAYS use 'having' (NOT 'comparisons') when filtering grouped totals, sums, or counts above/below a threshold.",
                             "items": {
                                 "type": "object",
                                 "properties": {

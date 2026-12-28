@@ -55,6 +55,37 @@ def _is_mutation_request(low: str, verbs: list[str]) -> bool:
     return any((not v.isascii()) and v in low for v in verbs if v)
 
 
+_GREETING_BOUNDARY = frozenset(" \t,，.。!！?？、~～")
+
+
+def _starts_with_greeting(low: str, greetings: list[str]) -> bool:
+    """识别带标点或寒暄后缀的问候句（如「你好，请问你是谁？」），调用前已排除数据/编号/外部工具/写操作信号。"""
+    for g in greetings:
+        if not g or not low.startswith(g):
+            continue
+        rest = low[len(g):]
+        if not rest:
+            return True
+        if g.isascii():
+            if rest[0] in _GREETING_BOUNDARY:
+                return True
+        else:
+            if rest[0] in _GREETING_BOUNDARY or len(low) <= 16:
+                return True
+    return False
+
+
+def _signal_in_text(low: str, signal: str) -> bool:
+    """中文按子串匹配；ASCII 信号须长度>=2且整词匹配，避免 'a'/'ar' 误命中 'are'/'hi, who are you?'。"""
+    if not signal:
+        return False
+    if not signal.isascii():
+        return signal in low
+    if len(signal) < 2:
+        return False
+    return re.search(r"(?<![a-z0-9_])" + re.escape(signal) + r"(?![a-z0-9_])", low) is not None
+
+
 class IntentRouter:
     """High-precision pre-router. Long-tail classification will be model-backed later."""
     def __init__(self, supported_external_tools: list[str] | None = None, mutation_verbs: list[str] | None = None, greetings: list[str] | None = None, external_tool_signals: dict[str, list[str]] | None = None, data_signals: list[str] | None = None, confidence: dict[str, float] | None = None, identifier_patterns: list | None = None, deny_phrases: list[str] | None = None):
@@ -97,8 +128,10 @@ class IntentRouter:
                 return Route("unsupported", self._confidence("unsupported_tool"), "required external tool is not configured")
         if any(term in low for term in self.deny_phrases):
             return Route("denied", self._confidence("denied"), "sensitive request denied")
-        if any(x in low for x in self.data_signals):
+        if any(_signal_in_text(low, x) for x in self.data_signals):
             return Route("data_query", self._confidence("data_query"), "business/data signal detected")
         if any(pattern.search(q) for pattern in self.identifier_patterns):
             return Route("data_query", self._confidence("identifier"), "identifier pattern matched")
+        if _starts_with_greeting(low, self.greetings):
+            return Route("smalltalk", self._confidence("smalltalk"), "greeting or social reply")
         return Route("needs_classification", self._confidence("needs_classification"), "ambiguous request; model router required")

@@ -55,7 +55,8 @@ class Preflight:
     ) -> dict[str, Any]:
         route = self.router.classify(question)
         result: dict[str, Any] = {"question": question, "route": route.__dict__, "decision": route.intent}
-        allowed_intents = {"data_query", "data_exploration", "needs_classification"} if allow_unclassified else {"data_query", "data_exploration"}
+        can_retrieve_unclassified = allow_unclassified or self.retriever._emb.active()
+        allowed_intents = {"data_query", "data_exploration", "needs_classification"} if can_retrieve_unclassified else {"data_query", "data_exploration"}
         if route.intent not in allowed_intents:
             result["candidates"] = {"systems": [], "tables": []}
             result["entity_matches"] = []
