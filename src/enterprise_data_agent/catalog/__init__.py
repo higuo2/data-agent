@@ -1,10 +1,12 @@
 from .catalog import Catalog, Column, Table, load_config, resolve_identifier_table, sample_distinct_values
-from .ontology_profile import (
+from .ingest import (
     catalog_from_sources,
     catalog_from_sqlite,
     enrich_catalog_descriptions,
-    enrich_proposals,
     load_column_descriptions,
+)
+from .ontology_profile import (
+    enrich_proposals,
     profile_catalog,
     promote_candidate,
     promote_directory,

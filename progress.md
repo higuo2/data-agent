@@ -61,8 +61,9 @@ src/enterprise_data_agent/
   cli.py                         # 运维 CLI（catalog / profile / promote / validate）
   catalog/
     catalog.py                   # 目录加载、路径边界校验、公共 identifier/采样工具
+    ingest.py                    # 只读扫库反推 catalog.json、合并外部 CSV 数据字典与 LLM 表描述补全
     umodel.py                    # UModel YAML pack 加载、合并与 pack 合法性校验
-    ontology_profile.py          # 只读扫库反推 catalog、候选包起草、增量过滤与安全批量 promote
+    ontology_profile.py          # 候选包起草（离线兜底）、增量过滤、YAML 写出与安全批量 promote
     semantic_compiler.py         # 借鉴 NVIDIA Auto-Ontology：SQL 客观统计探针（含 PII 样本扣留）+ 按表 LLM 语义分类与宽表按列分片
   retrieve/
     routing.py                   # 规则意图路由（含编号正则识别）
@@ -84,7 +85,9 @@ src/enterprise_data_agent/
   agent/
     tools.py                     # 工具注册表与 OpenAI JSON Schema 导出（硬禁 run_sql）
     model.py                     # 标准库 OpenAI 兼容 HttpModel（native FC + JSON 降级）与 FakeModel
-    discovery.py                 # discover_schema 视图、受控派生、溯源卡片、数值落地校验、洞察与 AgentResult DTO
+    discovery.py                 # discover_schema 视图、可操作错误反馈、多轮会话上下文与 AgentResult DTO
+    derived.py                   # 受控派生分析引擎（compare_results：diff/growth_rate/ratio/share）
+    postprocess.py               # 结果语义标注（含 Top-N 并列提示）、溯源卡片、数值落地校验与集中度洞察
     agent.py                     # DataAgent 主循环、_TurnState、多轮记忆与有界自愈/0 行自检
 ```
 

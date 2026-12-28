@@ -1131,7 +1131,7 @@ def test_catalog_ingestion_table_comment_bird_and_generic_csv_and_cli_mysql(conf
 
     # 5) cli catalog --mysql works end-to-end with injected connector_for (monkeypatched open_connector)
     monkeypatch.setattr(
-        "enterprise_data_agent.catalog.ontology_profile.open_connector",
+        "enterprise_data_agent.catalog.ingest.open_connector",
         lambda t, cfg: open_mysql(t, cfg, driver=_CommentDriver()),
     )
     mysql_out = tmp_path / "mysql_cli.json"

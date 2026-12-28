@@ -89,12 +89,12 @@ agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connecto
 | 层级 / 模块 | 核心职责 |
 |---|---|
 | `src/enterprise_data_agent/connector.py` | 统一只读 `ReadOnlyConnector` 抽象、`SqliteConnector` 与 `MySQLConnector`（`password_env`、强制 `READ ONLY`、仅放行单条 `SELECT`）及元数据自省 |
-| `src/enterprise_data_agent/catalog/` | 目录与 UModel YAML 模型包加载/校验（`catalog.py`、`umodel.py`），以及离线只读扫库起草候选包（`ontology_profile.py`） |
+| `src/enterprise_data_agent/catalog/` | 目录与 UModel YAML 模型包加载/校验（`catalog.py`、`umodel.py`），只读扫库与外部数据字典入库（`ingest.py`），以及借鉴 NVIDIA Auto-Ontology 的离线统计探针/语义分类与候选包升格（`semantic_compiler.py`、`ontology_profile.py`） |
 | `src/enterprise_data_agent/retrieve/` | 规则路由（`routing.py`）、三级词法 + 可选 Hybrid 向量检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、预检编排（`preflight.py`） |
-| `src/enterprise_data_agent/plan/` | `SemanticRequest` 契约（`semantic.py`）、会话与值域校验（`slots.py`）、对象图 BFS（`plan_gen.py`）、聚合/组合与点查/抽样编译器（`aggregate_compiler.py`、`lookup_compiler.py`）、规划器状态机（`planner.py`）、独立校验器（`queryplan.py`）、双引擎 SQL 渲染器（`sql_renderer.py`）、只读执行器（`executor.py`） |
-| `src/enterprise_data_agent/agent/` | 9 个只读/语义工具注册与 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影/受控派生/溯源卡片/数值落地校验/洞察（`discovery.py`）、主循环与有界恢复（`agent.py`） |
+| `src/enterprise_data_agent/plan/` | `SemanticRequest` 契约（`semantic.py`）、会话与值域校验（`slots.py`）、对象图 BFS（`plan_gen.py`）、聚合/组合与点查/抽样编译器（`aggregate_compiler.py`、`lookup_compiler.py`）、规划器状态机（`planner.py`）、独立校验器（`queryplan.py`）、双引擎 SQL 渲染器（`sql_renderer.py`）、只读执行器与 Top-N 并列处理（`executor.py`） |
+| `src/enterprise_data_agent/agent/` | 9 个只读/语义工具注册与 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影与会话上下文（`discovery.py`）、受控派生分析（`derived.py`）、语义标注/溯源/数值落地校验与洞察（`postprocess.py`）、主循环与有界恢复（`agent.py`） |
 | `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
-| `models/` | 版本化 UModel YAML 模型包（当前共存 7 个系统：`crm`、`contracts`、`sales`、`finance`、`rms`、`bird_financial`、`bird_student_club`） |
+| `models/` | 版本化 UModel YAML 模型包（当前共存 8 个真实系统 / 55 张表：`crm`、`contracts`、`sales`、`finance`、`rms`、`bird_financial`、`bird_student_club`、`bird_formula_1`） |
 | `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、路由策略词表、安全上限与工具提示词；不含密钥及业务系统/表/列名硬编码） |
 
 ---

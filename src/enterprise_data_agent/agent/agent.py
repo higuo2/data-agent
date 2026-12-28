@@ -22,23 +22,25 @@ from ..plan.slots import (
 from ..retrieve.linking import EntityMatch
 from ..retrieve.retrieval import Candidate
 from ..retrieve.routing import Route
+from .derived import compute_derived_comparison
 from .discovery import (
     AgentResult,
     _agent_config,
     _all_reasons,
-    annotate_execution_insights,
-    annotate_execution_semantics,
     build_actionable_feedback,
-    build_provenance,
     build_schema_payload,
-    check_answer_grounding,
     compact_steps_for_model,
-    compute_derived_comparison,
     should_reuse_discovery,
     summarize_turn_for_history,
     with_resume_context,
 )
 from .model import FakeModel, HttpModel, ModelOutputError, ToolChoice, model_config, open_model
+from .postprocess import (
+    annotate_execution_insights,
+    annotate_execution_semantics,
+    build_provenance,
+    check_answer_grounding,
+)
 from .tools import ToolRegistry, ToolSpec
 
 
