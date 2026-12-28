@@ -520,3 +520,25 @@ def test_audit_cleanup_greeting_routing_honest_retrieval_eval_and_slim_prompts(c
     for leaky in ("1998", "1997", "15000000"):
         assert leaky not in native_p
         assert leaky not in legacy_p
+
+    # 4) _tool_route returns actionable hint on needs_classification (prevents repeated_tool_call:route)
+    r_obs = agent.registry.call("route", {"question": "还有谁没通过筛选被刷掉了？"})
+    if r_obs["intent"] == "needs_classification":
+        assert "do NOT call route again" in r_obs.get("hint", "")
+    r_obs2 = agent.registry.call("route", {"question": "请问这事怎么看？"})
+    assert r_obs2["intent"] == "needs_classification"
+    assert "do NOT call route again" in r_obs2.get("hint", "")
+
+    # 5) Ungrouped SUM returning 1 row [(None,)] under time filter triggers empty_result_hint (ADV07 root cause)
+    obs_null_sum: dict = {"ok": True, "row_count": 1, "rows": [(None,)]}
+    plan_time = {
+        "query_mode": "aggregate",
+        "time": {"field_id": "contracts.contract_header.signed_at", "start": "2029-01-01", "end": "2030-01-01"},
+        "having": [],
+        "dimensions": [],
+        "filters": [],
+    }
+    agent._turn.empty_diagnoses = 0
+    agent._annotate_empty_diagnosis(obs_null_sum, plan_time)
+    assert "empty_result_hint" in obs_null_sum
+    assert "OMIT time_phrases" in obs_null_sum["empty_result_hint"]

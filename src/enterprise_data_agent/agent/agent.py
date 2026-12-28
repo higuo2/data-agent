@@ -442,9 +442,20 @@ class DataAgent:
             return self._finish(question, "execute", "ready")
         return self._budget(question)
 
+    @staticmethod
+    def _is_empty_execution(observed: dict[str, Any]) -> bool:
+        """判断查询是否无匹配数据：0 行，或无 GROUP BY 聚合（SUM/AVG/MIN/MAX）返回的 1 行全 NULL。"""
+        count = int(observed.get("row_count") or 0)
+        if count == 0:
+            return True
+        rows = observed.get("rows") or []
+        if count == 1 and len(rows) == 1 and isinstance(rows[0], (list, tuple)) and rows[0]:
+            return all(cell is None for cell in rows[0])
+        return False
+
     def _annotate_empty_diagnosis(self, observed: dict[str, Any], plan_snap: dict[str, Any] | None) -> None:
-        """B3 0 行自检：有时间/过滤条件查得 0 行时，最多允许 1 次只读补查确认数据覆盖范围，超限即收口。"""
-        if not observed.get("ok") or int(observed.get("row_count") or 0) != 0 or not isinstance(plan_snap, dict):
+        """B3 0 行自检：有时间/过滤条件查得无匹配数据时（含 0 行或无分组聚合单行全 NULL），最多允许 1 次只读补查确认数据覆盖范围，超限即收口。"""
+        if not observed.get("ok") or not self._is_empty_execution(observed) or not isinstance(plan_snap, dict):
             return
         has_constraint = bool(plan_snap.get("time") or plan_snap.get("having") or plan_snap.get("filters"))
         if not has_constraint:
@@ -598,7 +609,7 @@ class DataAgent:
                 max_diag > 0
                 and self._turn.empty_diagnoses >= max_diag
                 and len(self._turn.executions) >= max_diag + 1
-                and all(int((e.get("execution") or {}).get("row_count") or 0) == 0 for e in self._turn.executions)
+                and all(self._is_empty_execution(e.get("execution") or {}) for e in self._turn.executions)
             ):
                 self._record_not_accepted(
                     "submit_semantic_query", {},
@@ -919,7 +930,19 @@ class DataAgent:
     def _tool_route(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """是问数、闲聊、写操作，还是未配置的外部工具。"""
         route: Route = self.router.classify(str(arguments["question"]))
-        return {"intent": route.intent, "confidence": route.confidence, "reason": route.reason, "tool": route.tool}
+        payload: dict[str, Any] = {
+            "intent": route.intent,
+            "confidence": route.confidence,
+            "reason": route.reason,
+            "tool": route.tool,
+        }
+        if route.intent == "needs_classification":
+            payload["hint"] = (
+                "Intent is ambiguous; do NOT call route again. "
+                "If the user is asking for data (even colloquially), call search_systems or discover_schema next; "
+                "otherwise stop without repeating route."
+            )
+        return payload
 
     def _tool_search_systems(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """按系统简介+表名+指标别名打分。Agent 目前还没根据分数改后续路径，只写入观察。"""
