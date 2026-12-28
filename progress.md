@@ -28,12 +28,12 @@
 
 ---
 
-## 二、当前状态（2026-12-24）
+## 二、当前状态（2026-12-28）
 
-- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B）**。
+- **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + `bird_financial`/`bird_student_club`/`rms` 7 库共存 + Golden Eval 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + Auto-Ontology 4 项通用自动化升级 + Embedding 网关解耦）**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **341 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **340 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **343 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **342 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json` → **0 errors**（7 系统：4 原夹具 + `rms` SQLite + `bird_financial` & `bird_student_club` MySQL 同目录共存校验全绿，已含 `metric.grain` vs `table.grain` 静态粒度检查）
   - **正式 72 题多引擎 Golden Eval v2 大盘**（`testdata/golden_eval.json`，覆盖 **7 套真实业务系统 / 42 张表** 与 5 个独立能力桶：`retrieval` 8 题 + `answer_accuracy` 35 题 + `advanced_analytics` 9 题 + `multi_turn` 5 组多轮 + `redline_routing` 15 题，含从真库查出的 `expected_values` 数值真值断言，不以金 SQL 字符串匹配为通过条件）：
     - **检索模式（`--mode retrieval`，仅评含真实系统/表标注的 58 题，其余 14 道非检索红线/路由题显式标为 `skipped_in_retrieval`，答题/红线指标为 `N/A`）**：
@@ -168,15 +168,11 @@ src/enterprise_data_agent/
 
 ### 当前优先级：聚焦 Agent 核心质量（Phase 17 HTTP 服务按用户决定暂缓）
 
-- **已完成**：第一至四刀、组合 A（多轮记忆 + 原生 Function Calling）、彻底单轨化（退役 `lexical_legacy.json` 与 `char_fold`）、组合 B（`HAVING`/`MIN-MAX`/同表多指标 + 溯源/数值落地校验 + 0 行自检/集中度洞察）、通用目录/本体采集升级（`TABLE_COMMENT` + BIRD/通用 CSV `--descriptions` + `--mysql` + `--enrich` + 排除外键垃圾指标 + 截断二分重试）、`bird_financial` & `bird_student_club` 官方 BIRD 语义补齐、零证据闸高阈值向量兜底、Golden Eval v2（72 题 × 5 能力桶 + 真值断言）及 `0caddaf` 的 6 项共性机制修复。
-- **紧邻下一步（新设备 / 新会话可直接从此接手）**：
-  1. 在新设备上 `git pull` 后，本地补齐未入库的 `.env`（需确保上游 API 有余额）及本地 MySQL 8.0.29（`bird_ro` 只读账号 + `bird_financial`/`bird_student_club` 库；若仅跑离线 CI 回归，直接 `python -m pytest -q` 即可零依赖全绿）。
-  2. 上游 API 恢复余额后，直接运行单桶 live 复测验证 `0caddaf` 的 6 项修复效果并更新本文件分数：
-     - `python scripts/run_golden_eval.py --mode retrieval --embedding`（重建含 `bird_student_club` 新描述的向量缓存）
-     - `python scripts/run_golden_eval.py --mode live --embedding --bucket multi_turn`（目标 `3/5 → 5/5`）
-     - `python scripts/run_golden_eval.py --mode live --embedding --bucket advanced_analytics`（目标 `7/9 → 9/9`）
-     - `python scripts/run_golden_eval.py --mode live --embedding --bucket answer_accuracy`（复核 `FX06`/`FX07`）
-- **后续候选方向**：VQR 动态认证示例库（复用 `bge-m3`），或按需重启 Phase 17 HTTP 服务 / Phase 18 企业控制。
+- **已完成**：第一至四刀、组合 A（多轮记忆 + 原生 Function Calling）、彻底单轨化（退役 `lexical_legacy.json` 与 `char_fold`）、组合 B（`HAVING`/`MIN-MAX`/同表多指标 + 溯源/数值落地校验 + 0 行自检/集中度洞察）、通用目录/本体采集升级（`TABLE_COMMENT` + BIRD/通用 CSV `--descriptions` + `--mysql` + `--enrich` + 排除外键垃圾指标 + 截断二分重试）、Auto-Ontology 4 项通用自动化升级（复合主键 `aggregation: count`、无过滤基础 `SUM` + 配置化 `non_measure_column_patterns` + MySQL `bigint`/驼峰 ID 识别、中基数分类维与整数 `year` 分组维、`cli promote --safe-only` 自动跳过无保护 `one_to_many` 边）、Embedding 独立环境变量解耦（`OPENAI_EMBEDDING_BASE_URL` / `OPENAI_EMBEDDING_API_KEY`）、`bird_financial` & `bird_student_club` 官方 BIRD 语义补齐、零证据闸高阈值向量兜底、Golden Eval v2（72 题 × 5 能力桶 + 真值断言）及红队审计收口（诚实 retrieval 评分、非精确问候路由、双 Prompt 瘦身约 60%）。
+- **紧邻下一步（可按需继续）**：
+  1. 完成第 3 个 BIRD MySQL 库 `bird_formula_1`（13 表 / ~49.3 万行 / 21 外键）的 Step 5 人审升格（`cli promote --accept-suggested --safe-only`）与多库共存联调（当前已在本地验证 `out/profile_bird_formula_1/` 85/85 候选零失败，dry-run `--safe-only` 升格 66/85 且 `validate` 0 error，待用户确认并合入 `models/bird_formula_1/` 与共存目录）。
+  2. 使用解耦后的 SiliconFlow `BAAI/bge-m3` + Chat 网关跑一轮真 Hybrid + LLM 的 72 题 Golden Eval v2，对比纯词法回退基线（61/72）。
+  3. 后续按需推进：真实多库规模扩容（接入更多 BIRD MySQL 库，不靠合成目录）、VQR 动态认证示例库，或重启 Phase 17 HTTP 服务 / Phase 18 企业控制。
 
 ### Phase 17 — HTTP 服务（已暂缓，按需重启）
 

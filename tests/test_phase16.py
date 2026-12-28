@@ -1445,3 +1445,161 @@ def test_golden_eval_v2_expected_values_multi_turn_and_buckets(config):
     assert "final_answer" in rec_t1["tool_names"] and "6" in rec_t1["answer"]
 
     assert eval_main(["--mode", "retrieval", "--bucket", "retrieval"]) == 0
+
+
+def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(tmp_path):
+    """回归 4 项通用 Auto-Ontology 升级：
+    1) 复合主键表起草 aggregation: count（COUNT(*)），不再用首列 count_distinct 算错行总数；
+    2) 无低基数枚举列的事实表也能自动起草无过滤基础 SUM 候选，且按配置跳过 year/lat/rank/positionOrder/camelCaseId 等非度量列；
+    3) 中基数分类文本列（>max_distinct_labels 且 <=max_dimension_cardinality）与整数 year 列自动起草普通分组维（不灌枚举值进 aliases），且排除数字占比过半的混合列与 forename/surname；
+    4) cli promote --safe-only 自动跳过无保护的 one_to_many 反向边，升格后 cli validate 直接 0 error。"""
+    import sqlite3
+    from enterprise_data_agent.catalog import Catalog, profile_catalog, validate_pack
+    from enterprise_data_agent.cli import main as cli_main
+    from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
+
+    db = tmp_path / "league.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE venues (
+                venueId BIGINT PRIMARY KEY,
+                country TEXT NOT NULL,
+                lat DOUBLE,
+                lng DOUBLE,
+                url TEXT
+            );
+            CREATE TABLE matches (
+                matchId BIGINT PRIMARY KEY,
+                venueId BIGINT NOT NULL REFERENCES venues(venueId),
+                year BIGINT NOT NULL,
+                round BIGINT NOT NULL
+            );
+            CREATE TABLE players (
+                playerId BIGINT PRIMARY KEY,
+                forename TEXT NOT NULL,
+                surname TEXT NOT NULL,
+                nationality TEXT NOT NULL
+            );
+            CREATE TABLE scores (
+                scoreId BIGINT PRIMARY KEY,
+                matchId BIGINT NOT NULL REFERENCES matches(matchId),
+                playerId BIGINT NOT NULL REFERENCES players(playerId),
+                points DOUBLE NOT NULL,
+                positionOrder BIGINT NOT NULL,
+                rank BIGINT NOT NULL,
+                positionText TEXT NOT NULL
+            );
+            CREATE TABLE splits (
+                matchId BIGINT NOT NULL REFERENCES matches(matchId),
+                playerId BIGINT NOT NULL REFERENCES players(playerId),
+                lap BIGINT NOT NULL,
+                milliseconds BIGINT NOT NULL,
+                PRIMARY KEY (matchId, playerId, lap)
+            );
+            """
+        )
+        countries = ["UK", "Italy", "Spain", "France", "Germany", "Japan", "Brazil", "Canada", "Mexico", "Austria"]
+        conn.executemany(
+            "INSERT INTO venues VALUES (?, ?, ?, ?, ?)",
+            [(i + 1, c, 40.0 + i, 10.0 + i, f"https://example.com/{i}") for i, c in enumerate(countries)],
+        )
+        conn.executemany(
+            "INSERT INTO matches VALUES (?, ?, ?, ?)",
+            [(101, 1, 2023, 1), (102, 2, 2024, 2)],
+        )
+        nats = ["British", "Italian", "Spanish", "French", "German", "Japanese", "Brazilian", "Canadian", "Mexican"]
+        conn.executemany(
+            "INSERT INTO players VALUES (?, ?, ?, ?)",
+            [(i + 1, f"First{i}", f"Last{i}", n) for i, n in enumerate(nats)],
+        )
+        conn.executemany(
+            "INSERT INTO scores VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (1, 101, 1, 25.0, 1, 1, "1"),
+                (2, 101, 2, 18.0, 2, 2, "2"),
+                (3, 102, 1, 15.0, 3, 3, "3"),
+                (4, 102, 3, 12.0, 4, 4, "R"),
+            ],
+        )
+        # 复合主键 splits：只有 2 个不同 matchId，但有 4 条真实记录
+        conn.executemany(
+            "INSERT INTO splits VALUES (?, ?, ?, ?)",
+            [
+                (101, 1, 1, 90000),
+                (101, 1, 2, 89500),
+                (101, 2, 1, 91000),
+                (102, 1, 1, 88000),
+            ],
+        )
+
+    cfg_path = ROOT / "config" / "default.json"
+    cat_path = tmp_path / "catalog.json"
+    proposals = tmp_path / "proposals"
+    pack_dest = tmp_path / "pack"
+    assert cli_main(["catalog", "--config", str(cfg_path), "--out", str(cat_path), "--system", f"league={db}"]) == 0
+    assert cli_main(["profile", "--catalog", str(cat_path), "--config", str(cfg_path), "--out", str(proposals)]) == 0
+
+    config = json.loads(cfg_path.read_text(encoding="utf-8"))
+    catalog = Catalog.load(cat_path, require_ontology=False)
+    docs = profile_catalog(catalog, config)
+
+    # 1) 复合主键表 splits 用 aggregation: count，单列主键表 matches 用 count_distinct
+    metrics_by_name = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "metric_set"}
+    assert metrics_by_name["league_splits_count"]["aggregation"] == "count"
+    assert metrics_by_name["league_matches_count"]["aggregation"] == "count_distinct"
+
+    # 2) 无过滤基础 SUM 自动起草 points / milliseconds，并排除 lat/lng/year/round/positionOrder/rank/FK
+    sum_metrics = {k: v for k, v in metrics_by_name.items() if v.get("aggregation") == "sum"}
+    assert "league_scores_points" in sum_metrics
+    assert "filters" not in sum_metrics["league_scores_points"]
+    assert "league_splits_milliseconds" in sum_metrics
+    sum_measures = {v["measure"] for v in sum_metrics.values()}
+    assert sum_measures == {"points", "milliseconds"}
+
+    # 3) 中基数分类维 country / nationality 与整数 year 维自动起草（不灌值、非 time_role），且跳过 forename/surname/url/positionText
+    dims_by_field = {d["spec"]["field"]: d["spec"] for d in docs if d["kind"] == "dimension"}
+    assert dims_by_field["league.venues.country"]["aliases"] == ["country"]
+    assert dims_by_field["league.players.nationality"]["aliases"] == ["nationality"]
+    assert dims_by_field["league.matches.year"]["aliases"] == ["year"]
+    assert not dims_by_field["league.matches.year"].get("time_role")
+    assert "league.players.forename" not in dims_by_field
+    assert "league.players.surname" not in dims_by_field
+    assert "league.venues.url" not in dims_by_field
+    assert "league.scores.positionText" not in dims_by_field
+
+    # 4) --safe-only 一键升格后 validate 0 error，且复合主键计数实盘返回 4（非 2）
+    assert cli_main([
+        "promote",
+        "--path", str(proposals / "league"),
+        "--dest", str(pack_dest),
+        "--accept-suggested",
+        "--safe-only",
+        "--reviewer", "qa",
+    ]) == 0
+    assert validate_pack(pack_dest, cat_path) == []
+
+    promoted_cat = Catalog.load(cat_path, umodel_pack=pack_dest)
+    planner = QueryPlanner(promoted_cat, config)
+    res_count = planner.plan(
+        "splits 一共有多少条记录？",
+        execute=True,
+        request=SemanticRequest(question="splits 一共有多少条记录？", metric_ids=("league_splits_count",), source="model"),
+    )
+    assert res_count.decision == "execute"
+    assert res_count.execution["rows"] == [(4,)]
+    assert "COUNT(*)" in res_count.execution["sql"]
+
+    res_sum = planner.plan(
+        "total points by year",
+        execute=True,
+        request=SemanticRequest(
+            question="total points by year",
+            metric_ids=("league_scores_points",),
+            dimension_ids=("league_matches_year",),
+            source="model",
+        ),
+    )
+    assert res_sum.decision == "execute"
+    assert dict((row[1], row[0]) for row in res_sum.execution["rows"]) == {2023: 43.0, 2024: 27.0}
+

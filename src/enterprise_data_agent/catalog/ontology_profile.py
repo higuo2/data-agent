@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 import yaml
 from .catalog import Catalog, Table
+from .umodel import _unsafe_known_link
 from ..connector import ConnectorError, open_connector, quote_identifier
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -396,9 +397,32 @@ _SNAPSHOT_COLS = {"as_of_date", "snapshot_date"}
 
 def _is_time_column(name: str, typ: str) -> bool:
     folded = name.casefold()
-    if typ.casefold() in _TIME_TYPES or folded in _SNAPSHOT_COLS:
+    if _base_type(typ) in _TIME_TYPES or folded in _SNAPSHOT_COLS:
         return True
     return any(folded.endswith(suffix) for suffix in _TIME_SUFFIXES)
+
+
+def _camel_to_snake(name: str) -> str:
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name or "")).casefold()
+
+
+def _base_type(typ: str) -> str:
+    raw = str(typ or "").strip()
+    if not raw:
+        return ""
+    return raw.casefold().split("(", 1)[0].split()[0].strip()
+
+
+def _matches_any(name: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
+    if not patterns:
+        return False
+    snake = _camel_to_snake(name)
+    return any(pat.search(name) or pat.search(snake) for pat in patterns)
+
+
+def _is_year_column(name: str, typ: str) -> bool:
+    folded = _camel_to_snake(name)
+    return _base_type(typ) in _NUMERIC and (folded == "year" or folded.endswith("_year"))
 
 
 def profile_catalog(
@@ -407,10 +431,11 @@ def profile_catalog(
     *,
     connector_for: Callable[[Any], Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """候选实体、边、维（含时间/快照维）、主键计数与按取值拆开的指标、同值歧义和编号形状。全部 status=candidate。"""
+    """候选实体、边、维（含低/中基数分类维、时间/快照/年份维）、主键计数与无过滤/按值指标、同值歧义和编号形状。全部 status=candidate。"""
     settings = _profile_settings(config)
     sample_rows = settings["sample_rows"]
     max_labels = settings["max_labels"]
+    max_dim_card = settings["max_dim_cardinality"]
     open_fn = connector_for or (lambda target: open_connector(target, config))
     docs: list[dict[str, Any]] = []
     value_roles: dict[str, list[str]] = {}
@@ -418,22 +443,32 @@ def profile_catalog(
     pending: list[tuple[Any, list[tuple[str, str, bool]], dict[str, list[str]], set[str]]] = []
     schemas: list[tuple[Any, list[tuple[str, str, bool]], list[dict[str, str]]]] = []
     pk_by_table: dict[str, str] = {}
+    pks_by_table: dict[str, list[str]] = {}
     for table in catalog.tables:
         if table.deprecated:
             continue
         columns, foreign_keys = _schema(table, config, open_fn)
-        pk = next((name for name, _typ, is_pk in columns if is_pk), "")
-        if pk:
-            pk_by_table[table.ref] = pk
+        pks = [name for name, _typ, is_pk in columns if is_pk]
+        if pks:
+            pks_by_table[table.ref] = pks
+            if len(pks) == 1:
+                pk_by_table[table.ref] = pks[0]
         schemas.append((table, columns, foreign_keys))
     for table, columns, foreign_keys in schemas:
-        labels, identifiers = _sampled_labels(
-            table, columns, sample_rows, max_labels, config, settings["non_dim_patterns"], open_fn,
+        labels, medium_dims, identifiers = _sampled_labels(
+            table,
+            columns,
+            sample_rows,
+            max_labels,
+            config,
+            settings["non_dim_patterns"],
+            open_fn,
+            max_dim_cardinality=max_dim_card,
         )
-        pk = pk_by_table.get(table.ref, "")
-        if pk:
-            docs.append(_entity(table, pk, columns))
-            docs.append(_count_metric(table, pk))
+        pks = pks_by_table.get(table.ref, [])
+        if pks:
+            docs.append(_entity(table, pks[0], columns))
+            docs.append(_count_metric(table, pks))
         all_fks = list(foreign_keys) + _infer_implicit_fks(
             table, columns, foreign_keys, schemas, pk_by_table, sample_rows, config, open_fn,
         )
@@ -450,10 +485,20 @@ def profile_catalog(
             for value in values:
                 value_roles.setdefault(value, []).append(str(doc["metadata"]["name"]))
                 value_domains.setdefault(value, []).append(table.system_id)
-        for col_name, col_type, is_pk in columns:
-            if is_pk or col_name in emitted_dims or not _is_time_column(col_name, col_type):
+        for name in medium_dims:
+            if name in emitted_dims:
                 continue
-            docs.append(_time_dimension(table, col_name))
+            docs.append(_dimension(table, name, []))
+            emitted_dims.add(name)
+        for col_name, col_type, is_pk in columns:
+            if is_pk or col_name in emitted_dims:
+                continue
+            if _is_time_column(col_name, col_type):
+                docs.append(_time_dimension(table, col_name))
+                emitted_dims.add(col_name)
+            elif _is_year_column(col_name, col_type):
+                docs.append(_dimension(table, col_name, []))
+                emitted_dims.add(col_name)
         fk_cols = {str(fk.get("column") or "") for fk in all_fks}
         pending.append((table, columns, labels, fk_cols))
         for name, values in identifiers.items():
@@ -472,7 +517,14 @@ def profile_catalog(
             name: values for name, values in labels.items()
             if not any(value in shared for value in values)
         }
-        docs.extend(_metric_drafts(table, columns, private, settings["metric_question"], fk_cols=fk_cols))
+        docs.extend(_metric_drafts(
+            table,
+            columns,
+            private,
+            settings["metric_question"],
+            fk_cols=fk_cols,
+            non_measure_patterns=settings["non_measure_patterns"],
+        ))
     for value, roles in value_roles.items():
         unique = list(dict.fromkeys(roles))
         if len(unique) > 1:
@@ -554,9 +606,10 @@ def promote_directory(
     *,
     cardinality: str | None = None,
     accept_suggested: bool = False,
+    safe_only: bool = False,
     dest: Path | None = None,
 ) -> list[Path]:
-    """批量升格目录下全部 status=candidate 的 YAML（跳过已是 known 的文件），可选同步归位到 dest。"""
+    """批量升格目录下全部 status=candidate 的 YAML（跳过已是 known 的文件），可选仅升格通过安全校验的边并同步归位到 dest。"""
     who = str(reviewer or "").strip()
     if not who:
         raise ValueError("reviewer is required to promote a candidate")
@@ -565,6 +618,15 @@ def promote_directory(
         obj = yaml.safe_load(file_path.read_text(encoding="utf-8"))
         if not isinstance(obj, dict) or str((obj.get("spec") or {}).get("status") or "") != "candidate":
             continue
+        if safe_only and str(obj.get("kind") or "") == "entity_set_link":
+            effective = dict(obj.get("spec") or {})
+            effective["status"] = "known"
+            if cardinality:
+                effective["cardinality"] = str(cardinality)
+            elif accept_suggested and effective.get("suggested_cardinality"):
+                effective["cardinality"] = str(effective["suggested_cardinality"])
+            if _unsafe_known_link(effective):
+                continue
         promote_candidate(
             file_path, who, cardinality=cardinality, accept_suggested=accept_suggested, dest=dest,
         )
@@ -588,24 +650,36 @@ def _profile_settings(config: dict[str, Any]) -> dict[str, Any]:
     sample_max = int(raw["sample_rows_max"])
     max_labels = int(raw["max_distinct_labels"])
     label_max = int(raw["max_distinct_labels_max"])
+    max_dim_card = int(raw.get("max_dimension_cardinality", 500))
+    max_dim_card_max = int(raw.get("max_dimension_cardinality_max", 5000))
     metric_question = str(raw["metric_question"] or "").strip()
     value_question = str(raw["value_question"] or "").strip()
     if sample_max < 1 or not 1 <= sample_rows <= sample_max:
         raise ValueError("ontology_profile.sample_rows must be between 1 and sample_rows_max")
     if label_max < 1 or not 1 <= max_labels <= label_max:
         raise ValueError("ontology_profile.max_distinct_labels must be between 1 and max_distinct_labels_max")
+    if max_dim_card_max < max_labels or not max_labels <= max_dim_card <= max_dim_card_max:
+        raise ValueError(
+            "ontology_profile.max_dimension_cardinality must be between max_distinct_labels and max_dimension_cardinality_max"
+        )
     if "{term}" not in metric_question or "{value}" not in value_question:
         raise ValueError("ontology_profile questions must keep their {term} and {value} placeholders")
     non_dim_patterns = _compile_regex_list(
         raw.get("non_dimension_column_patterns"),
         "config.ontology_profile.non_dimension_column_patterns",
     )
+    non_measure_patterns = _compile_regex_list(
+        raw.get("non_measure_column_patterns"),
+        "config.ontology_profile.non_measure_column_patterns",
+    )
     return {
         "sample_rows": sample_rows,
         "max_labels": max_labels,
+        "max_dim_cardinality": max_dim_card,
         "metric_question": metric_question,
         "value_question": value_question,
         "non_dim_patterns": non_dim_patterns,
+        "non_measure_patterns": non_measure_patterns,
     }
 
 
@@ -666,13 +740,22 @@ def _readable(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
 
-_NUMERIC = frozenset({"integer", "int", "real", "numeric", "decimal", "float", "double"})
+_TEXT_TYPES = frozenset({"text", "varchar", "char", "tinytext", "mediumtext", "longtext", "nvarchar", "enum", ""})
+_NUMERIC = frozenset({
+    "integer", "int", "bigint", "smallint", "tinyint", "mediumint",
+    "real", "numeric", "decimal", "float", "double",
+})
 _ID_VALUE = re.compile(r"([A-Za-z]{1,8}[-_])\d{2,}")
 
 
 def _looks_like_email(text: str) -> bool:
     local, sep, domain = text.partition("@")
     return bool(sep and local and "." in domain and " " not in text)
+
+
+def _looks_like_url(text: str) -> bool:
+    folded = text.casefold()
+    return folded.startswith(("http://", "https://", "www."))
 
 
 def _sampled_labels(
@@ -683,31 +766,41 @@ def _sampled_labels(
     config: dict[str, Any],
     non_dim_patterns: tuple[re.Pattern[str], ...] = (),
     connector_for: Callable[[Any], Any] | None = None,
-) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """低基数非 PII 文本做维度；主/非主键带数字的稳定前缀做编号。一次抽样两用。"""
+    *,
+    max_dim_cardinality: int = 500,
+) -> tuple[dict[str, list[str]], list[str], dict[str, list[str]]]:
+    """低基数非 PII 文本做带枚举值的维度，中基数分类文本做分组维度（不灌枚举值）；带数字的稳定前缀做编号。一次抽样三用。"""
     if not _can_probe(table):
-        return {}, {}
+        return {}, [], {}
     open_fn = connector_for or (lambda target: open_connector(target, config))
     labels: dict[str, list[str]] = {}
+    medium_dims: list[str] = []
     identifiers: dict[str, list[str]] = {}
     qtbl = quote_identifier(table.name, table.engine)
+    fetch_limit = max(sample_rows, max_dim_cardinality + 1)
     try:
         connector = open_fn(table.target)
         for name, typ, is_pk in columns:
             if not _IDENT.fullmatch(name):
                 continue
-            if typ and typ.casefold() not in {"text", "varchar", "char", ""}:
+            if _base_type(typ) not in _TEXT_TYPES:
                 continue
             qcol = quote_identifier(name, table.engine)
             _, rows = connector.execute(
                 f"SELECT DISTINCT {qcol} FROM {qtbl} WHERE {qcol} IS NOT NULL LIMIT ?",
-                [sample_rows],
+                [fetch_limit],
             )
             plain: list[str] = []
             coded: list[str] = []
+            has_long_or_url = False
             for row in rows:
                 text = str(row[0] if row else "").strip()
-                if not text or len(text) > 32 or "'" in text:
+                if not text:
+                    continue
+                if len(text) > 48 or _looks_like_url(text):
+                    has_long_or_url = True
+                    continue
+                if "'" in text:
                     continue
                 if any(ch.isdigit() for ch in text):
                     coded.append(text)
@@ -715,19 +808,25 @@ def _sampled_labels(
                     plain.append(text)
             plain = list(dict.fromkeys(plain))
             coded = list(dict.fromkeys(coded))
-            if _identifier_regex(coded):
-                identifiers[name] = coded
+            if _identifier_regex(coded[:sample_rows]):
+                identifiers[name] = coded[:sample_rows]
             if is_pk:
                 continue
-            if any(pat.search(name) for pat in non_dim_patterns):
+            if _matches_any(name, non_dim_patterns):
                 continue
             if plain and any(_looks_like_email(val) for val in plain):
                 continue
-            if 1 < len(plain) <= max_labels:
+            if len(rows) > max_dim_cardinality or has_long_or_url:
+                continue
+            if len(plain) < len(coded):
+                continue
+            if 1 < len(plain) <= max_labels and all(len(val) <= 32 for val in plain):
                 labels[name] = plain
+            elif max_labels < len(plain) <= max_dim_cardinality:
+                medium_dims.append(name)
     except (ConnectorError, ValueError, OSError):
-        return {}, {}
-    return labels, identifiers
+        return {}, [], {}
+    return labels, medium_dims, identifiers
 
 
 def _identifier_regex(values: list[str]) -> str | None:
@@ -759,9 +858,11 @@ def _entity(table: Table, pk: str, columns: list[tuple[str, str, bool]] | None =
     return _doc("entity_set", name, table.system_id, spec)
 
 
-def _count_metric(table: Table, pk: str) -> dict[str, Any]:
-    """为带主键的业务表起草通用 count_distinct 候选计数指标。"""
+def _count_metric(table: Table, pks: list[str] | str) -> dict[str, Any]:
+    """为带主键的业务表起草通用候选计数指标：单列主键用 count_distinct，复合主键用 count（COUNT(*)）避免漏算。"""
+    pk_list = [pks] if isinstance(pks, str) else list(pks)
     name = _stem(f"{table.system_id}_{table.name}_count")
+    aggregation = "count" if len(pk_list) > 1 else "count_distinct"
     return _doc(
         "metric_set",
         name,
@@ -769,8 +870,8 @@ def _count_metric(table: Table, pk: str) -> dict[str, Any]:
         {
             "aliases": [f"{table.name}_count"],
             "model": table.ref,
-            "measure": pk,
-            "aggregation": "count_distinct",
+            "measure": pk_list[0],
+            "aggregation": aggregation,
             "grain": table.grain or f"one row per {table.name}",
             "status": "candidate",
             "source": "ontology_profile",
@@ -907,7 +1008,9 @@ def _infer_implicit_fks(
 
 def _is_id_column(name: str, fk_cols: set[str]) -> bool:
     folded = name.casefold()
-    return name in fk_cols or folded == "id" or folded.endswith("_id")
+    if name in fk_cols or folded == "id" or folded.endswith("_id"):
+        return True
+    return len(name) > 2 and name.endswith("Id") and name[-3].islower()
 
 
 def _metric_drafts(
@@ -917,15 +1020,34 @@ def _metric_drafts(
     metric_question: str,
     *,
     fk_cols: set[str] | None = None,
+    non_measure_patterns: tuple[re.Pattern[str], ...] = (),
 ) -> list[dict[str, Any]]:
-    """每个非主键/非外键/非 ID 的数值列配每个少取值文本列的每个值，各写一份候选指标。不挑哪个值才算数。"""
+    """为每个非主键/非外键/非 ID/非序号的数值度量起草无过滤基础 SUM 候选，并按少取值文本列拆出按值候选。"""
     excluded = fk_cols or set()
     numeric = [
         name for name, typ, is_pk in columns
-        if not is_pk and not _is_id_column(name, excluded) and typ.casefold() in _NUMERIC
+        if not is_pk
+        and not _is_id_column(name, excluded)
+        and _base_type(typ) in _NUMERIC
+        and not _matches_any(name, non_measure_patterns)
     ]
     drafts: list[dict[str, Any]] = []
     for measure in numeric:
+        base_name = _stem(f"{table.system_id}_{table.name}_{measure}")
+        drafts.append(_doc(
+            "metric_set",
+            base_name,
+            table.system_id,
+            {
+                "aliases": list(dict.fromkeys([f"{table.name}_{measure}", measure])),
+                "model": table.ref,
+                "measure": measure,
+                "aggregation": "sum",
+                "grain": table.grain or f"one row per {table.name}",
+                "status": "candidate",
+                "source": "ontology_profile",
+            },
+        ))
         grouped: list[tuple[str, str]] = []
         for filter_column, values in labels.items():
             if filter_column == measure:
@@ -1111,6 +1233,8 @@ def enrich_proposals(
                 item["aggregation"] = spec.get("aggregation")
                 item["measure"] = spec.get("measure")
                 item["filters"] = spec.get("filters")
+                if not item["column_description"] and spec.get("measure"):
+                    item["column_description"] = col_desc.get(f"{tbl_ref}.{spec['measure']}", "")
             elif doc["kind"] == "entity_set_link":
                 to_ref = str(spec.get("to") or "")
                 item["from"] = spec.get("from")

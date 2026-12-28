@@ -32,6 +32,11 @@ def main(argv: list[str] | None = None) -> int:
     promote.add_argument("--reviewer", default="")
     promote.add_argument("--cardinality", default=None)
     promote.add_argument("--accept-suggested", action="store_true", help="Apply suggested_cardinality on promoted links")
+    promote.add_argument(
+        "--safe-only",
+        action="store_true",
+        help="When promoting a directory, skip candidate one_to_many links without role/current filter or fanout_warning",
+    )
     promote.add_argument("--dest", type=Path, default=None, help="Optional target pack directory (e.g. models)")
 
     validate = sub.add_parser("validate")
@@ -82,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             args.reviewer,
             args.cardinality,
             accept_suggested=bool(args.accept_suggested),
+            safe_only=bool(args.safe_only),
             dest=args.dest,
         )
     if args.command == "catalog":
@@ -268,6 +274,7 @@ def _promote(
     cardinality: str | None,
     *,
     accept_suggested: bool = False,
+    safe_only: bool = False,
     dest: Path | None = None,
 ) -> int:
     try:
@@ -277,6 +284,7 @@ def _promote(
                 reviewer,
                 cardinality=cardinality or None,
                 accept_suggested=accept_suggested,
+                safe_only=safe_only,
                 dest=dest,
             )
             print(f"promoted {len(promoted)} candidate files from {path}")

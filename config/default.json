@@ -92,6 +92,8 @@
     "sample_rows_max": 100,
     "max_distinct_labels": 6,
     "max_distinct_labels_max": 50,
+    "max_dimension_cardinality": 500,
+    "max_dimension_cardinality_max": 5000,
     "metric_question": "你说的“{term}”用哪一种取值？",
     "value_question": "你说的“{value}”是指哪一列？",
     "exclude_table_patterns": [
@@ -101,7 +103,12 @@
       "(_bak|_tmp|_temp|_backup)$"
     ],
     "non_dimension_column_patterns": [
-      "(^|_)(email|mail|phone|tel|mobile|name|full_name|username|password|token|secret|address|street|url|uri|text|note|memo|comment|description)(_|$)"
+      "(^|_)(email|mail|phone|tel|mobile|name|full_name|first_name|last_name|forename|surname|username|password|token|secret|address|street|url|uri|text|note|memo|comment|description)(_|$)"
+    ],
+    "non_measure_column_patterns": [
+      "^(year|month|day|week|quarter|lat|latitude|lng|lon|longitude|alt|altitude|rank|grid|position|number|num|lap|stop|round|zip|postal|code|status|type|flag|seq|sequence|index|idx|order|sort|priority|level|version|age)$",
+      "(^|_)(year|month|day|lat|latitude|lng|lon|longitude|alt|altitude|rank|grid|position|number|lap|stop|round|zip|postal|code|flag|seq|sequence|index|idx|order|version)$",
+      "^(is|has)_"
     ]
   },
   "clarification": {
