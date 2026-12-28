@@ -116,6 +116,12 @@ DATA_AGENT_MODEL_ENABLED=true
 OPENAI_BASE_URL=https://your-openai-compatible-endpoint/v1
 OPENAI_API_KEY=your-api-key
 OPENAI_MODEL=your-model-name
+
+# 可选：开启 Hybrid Search 向量召回（支持与 Chat 拆分成不同服务商/密钥；不填 URL/KEY 时自动复用上面的 OPENAI_*）
+# DATA_AGENT_EMBEDDING_ENABLED=true
+# OPENAI_EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1
+# OPENAI_EMBEDDING_API_KEY=your-embedding-api-key
+# OPENAI_EMBEDDING_MODEL=BAAI/bge-m3
 ```
 
 ### 3. 启动交互式问数 / 单轮查询

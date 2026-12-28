@@ -105,3 +105,31 @@ def test_ascii_alias_hit_no_ngram_false_collision_and_supports_plural(config):
     # 单复数正常对齐：customer <-> customers，account <-> accounts
     assert ret._alias_hit(qf, qg, (2, 3), ["customer"]) == "customer"
     assert ret._alias_hit("how many accounts are active?", qg, (2, 3), ["account"]) == "account"
+
+
+def test_embedding_supports_independent_base_url_and_api_key_with_fallback(monkeypatch):
+    """Chat 网关与 Embedding 网关可独立配置（如 Chat 走 CityU、Embedding 走 SiliconFlow），未设专用变量时自动回退 OPENAI_*。"""
+    from enterprise_data_agent.retrieve.retrieval import _embedding_settings
+
+    cfg = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
+    monkeypatch.setenv("DATA_AGENT_EMBEDDING_ENABLED", "true")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://chat.example.edu/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "chat-key")
+    monkeypatch.setenv("OPENAI_EMBEDDING_MODEL", "BAAI/bge-m3")
+    monkeypatch.delenv("OPENAI_EMBEDDING_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_EMBEDDING_API_KEY", raising=False)
+
+    # 1) 未设专用 Embedding 环境变量 -> 自动回退到 OPENAI_BASE_URL / OPENAI_API_KEY
+    fb = _embedding_settings(cfg["retrieval"])
+    assert fb["enabled"] is True
+    assert fb["base_url"] == "https://chat.example.edu/v1"
+    assert fb["api_key"] == "chat-key"
+    assert fb["model"] == "BAAI/bge-m3"
+
+    # 2) 设置了 OPENAI_EMBEDDING_BASE_URL / OPENAI_EMBEDDING_API_KEY -> 优先走独立网关与密钥
+    monkeypatch.setenv("OPENAI_EMBEDDING_BASE_URL", "https://api.siliconflow.cn/v1/")
+    monkeypatch.setenv("OPENAI_EMBEDDING_API_KEY", "emb-key")
+    sep = _embedding_settings(cfg["retrieval"])
+    assert sep["base_url"] == "https://api.siliconflow.cn/v1"
+    assert sep["api_key"] == "emb-key"
+    assert sep["model"] == "BAAI/bge-m3"

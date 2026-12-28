@@ -20,9 +20,11 @@
     "embedding": {
       "enabled": false,
       "enabled_env": "DATA_AGENT_EMBEDDING_ENABLED",
-      "base_url_env": "OPENAI_BASE_URL",
+      "base_url_env": "OPENAI_EMBEDDING_BASE_URL",
+      "fallback_base_url_env": "OPENAI_BASE_URL",
       "model_env": "OPENAI_EMBEDDING_MODEL",
-      "api_key_env": "OPENAI_API_KEY",
+      "api_key_env": "OPENAI_EMBEDDING_API_KEY",
+      "fallback_api_key_env": "OPENAI_API_KEY",
       "embeddings_path": "/embeddings",
       "timeout_seconds": 15,
       "cache_path": "out/embeddings_cache.json",

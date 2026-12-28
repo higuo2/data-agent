@@ -83,11 +83,20 @@ def _embedding_settings(settings: dict[str, Any]) -> dict[str, Any]:
         enabled = True
     elif env_flag in {"0", "false", "no", "off"}:
         enabled = False
+    def _env_first(*keys: str) -> str:
+        for key in keys:
+            env_name = str(raw.get(key) or "").strip()
+            if env_name:
+                val = os.environ.get(env_name, "").strip()
+                if val:
+                    return val
+        return ""
+
     return {
         "enabled": enabled,
-        "base_url": str(os.environ.get(str(raw.get("base_url_env") or ""), "") or raw.get("base_url") or "").strip().rstrip("/"),
-        "model": str(os.environ.get(str(raw.get("model_env") or ""), "") or raw.get("model") or "").strip(),
-        "api_key": str(os.environ.get(str(raw.get("api_key_env") or ""), "") or raw.get("api_key") or "").strip(),
+        "base_url": (_env_first("base_url_env", "fallback_base_url_env") or str(raw.get("base_url") or "").strip()).rstrip("/"),
+        "model": (_env_first("model_env") or str(raw.get("model") or "").strip()),
+        "api_key": (_env_first("api_key_env", "fallback_api_key_env") or str(raw.get("api_key") or "").strip()),
         "embeddings_path": str(raw.get("embeddings_path") or "/embeddings"),
         "timeout_seconds": timeout,
         "cache_path": str(raw.get("cache_path") or ""),
