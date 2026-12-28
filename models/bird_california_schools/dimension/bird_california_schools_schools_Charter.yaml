@@ -1,0 +1,26 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_Charter
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Charter
+  - 特许学校标志
+  - 是否特许学校
+  - charter flag
+  - is charter
+  field: bird_california_schools.schools.Charter
+  status: known
+  source: ontology_profile
+  value_labels:
+    '0':
+    - 非特许学校
+    - Not a charter
+    '1':
+    - 特许学校
+    - Charter
+  description: 是否特许学校 (identifies a charter school)

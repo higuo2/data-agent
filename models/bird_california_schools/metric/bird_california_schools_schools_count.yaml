@@ -1,0 +1,30 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_count
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - schools_count
+  - 学校数量
+  - 学校数
+  - School count
+  - Number of schools
+  - school count
+  - number of schools
+  - schools
+  - School Count
+  - Number of Schools
+  - 公立学校数
+  - 学校记录数
+  model: bird_california_schools.schools
+  measure: CDSCode
+  aggregation: count_distinct
+  grain: one row per school
+  status: known
+  source: ontology_profile
+  description: 记录数量（加州公立学校名录，包含学校、学区、县及联系方式与行政信息。 / California public schools directory
+    with school, district, county, contact and administrative details.）

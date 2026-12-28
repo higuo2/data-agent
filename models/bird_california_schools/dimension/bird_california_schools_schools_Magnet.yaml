@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_Magnet
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Magnet
+  - 磁石学校标识
+  - Magnet School Indicator
+  - 是否磁石学校
+  - Magnet Flag
+  - 磁石项目
+  field: bird_california_schools.schools.Magnet
+  status: known
+  source: ontology_profile
+  value_labels:
+    '1':
+    - 是磁石学校
+    - Magnet
+    '0':
+    - 非磁石学校
+    - Not Magnet
+  description: 标识学校是否为磁石学校或提供磁石项目 (Identifies whether a school is a magnet school
+    or offers a magnet program)

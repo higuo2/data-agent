@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_alignment
+  domain: bird_superhero
+  display_name: 阵营
+  reviewed_by: human_review_stage6
+spec:
+  description: 超级英雄道德阵营（Good/Neutral/Bad）目录 | Superhero moral alignment reference
+  canonical_key: bird_superhero.alignment.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - alignment
+  display_name: 阵营

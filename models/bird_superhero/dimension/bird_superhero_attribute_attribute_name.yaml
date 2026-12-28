@@ -1,0 +1,26 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_attribute_attribute_name
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - attribute_name
+  - Intelligence
+  - Strength
+  - Speed
+  - Durability
+  - Power
+  - Combat
+  - 属性名称
+  - 属性类型
+  - 能力属性
+  - Attribute name
+  - Attribute type
+  field: bird_superhero.attribute.attribute_name
+  status: known
+  source: ontology_profile
+  description: 超级英雄的属性名称 | Name of the superhero attribute

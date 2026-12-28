@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_gender_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - gender_count
+  - 性别数量
+  - 性别条目数
+  - gender count
+  - gender records
+  model: bird_superhero.gender
+  measure: id
+  aggregation: count_distinct
+  grain: one row per gender
+  status: known
+  source: ontology_profile
+  description: 记录数量（超级英雄性别参考目录（Superhero gender reference））

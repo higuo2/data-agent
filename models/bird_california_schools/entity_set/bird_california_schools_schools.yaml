@@ -1,0 +1,65 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools
+  domain: bird_california_schools
+  display_name: 学校
+  reviewed_by: human_review_stage6
+spec:
+  description: 加州公立学校名录，包含学校、学区、县及联系方式与行政信息。 / California public schools directory
+    with school, district, county, contact and administrative details.
+  canonical_key: bird_california_schools.schools.CDSCode
+  status: known
+  source: ontology_profile
+  attributes:
+  - NCESDist
+  - NCESSchool
+  - StatusType
+  - County
+  - District
+  - School
+  - Street
+  - StreetAbr
+  - City
+  - Zip
+  - State
+  - MailStreet
+  - MailStrAbr
+  - MailCity
+  - MailZip
+  - MailState
+  - Phone
+  - Ext
+  - Website
+  - OpenDate
+  - ClosedDate
+  - Charter
+  - CharterNum
+  - FundingType
+  - DOC
+  - DOCType
+  - SOC
+  - SOCType
+  - EdOpsCode
+  - EdOpsName
+  - EILCode
+  - EILName
+  - GSoffered
+  - GSserved
+  - Virtual
+  - Magnet
+  - Latitude
+  - Longitude
+  - AdmFName1
+  - AdmLName1
+  - AdmEmail1
+  - AdmFName2
+  - AdmLName2
+  - AdmEmail2
+  - AdmFName3
+  - AdmLName3
+  - AdmEmail3
+  - LastUpdate
+  display_name: 学校

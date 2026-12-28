@@ -1,0 +1,27 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superhero
+  domain: bird_superhero
+  display_name: 超级英雄
+  reviewed_by: human_review_stage6
+spec:
+  description: 超级英雄角色档案 (Superhero character profile)
+  canonical_key: bird_superhero.superhero.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - superhero_name
+  - full_name
+  - gender_id
+  - eye_colour_id
+  - hair_colour_id
+  - skin_colour_id
+  - race_id
+  - publisher_id
+  - alignment_id
+  - height_cm
+  - weight_kg
+  display_name: 超级英雄

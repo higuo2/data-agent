@@ -1,0 +1,19 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: value
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  value: +
+  candidate_roles:
+  - bird_thrombosis_prediction_examination_KCT
+  - bird_thrombosis_prediction_examination_RVVT
+  - bird_thrombosis_prediction_examination_LAC
+  - bird_thrombosis_prediction_laboratory_RA
+  - bird_thrombosis_prediction_patient_Admission
+  clarification_question: 你说的“{value}”是指哪一列？
+  status: known
+  source: ontology_profile

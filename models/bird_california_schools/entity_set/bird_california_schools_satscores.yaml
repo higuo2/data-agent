@@ -1,0 +1,28 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_satscores
+  domain: bird_california_schools
+  display_name: 学校SAT成绩
+  reviewed_by: human_review_stage6
+spec:
+  description: '加州公立学校SAT考试成绩统计，含阅读、数学、写作平均分、考生人数及高分人数 (SAT score statistics for California
+    public schools: average reading, math, and writing scores, number of test takers,
+    and count of high scorers)'
+  canonical_key: bird_california_schools.satscores.cds
+  status: known
+  source: ontology_profile
+  attributes:
+  - rtype
+  - sname
+  - dname
+  - cname
+  - enroll12
+  - NumTstTakr
+  - AvgScrRead
+  - AvgScrMath
+  - AvgScrWrite
+  - NumGE1500
+  display_name: 学校SAT成绩

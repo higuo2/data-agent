@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_patient_Birthday
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Birthday
+  - 出生日期
+  - 生日
+  - Birth date
+  - Date of birth
+  field: bird_thrombosis_prediction.patient.Birthday
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 出生日期 (birthday)

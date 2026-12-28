@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_gender
+  domain: bird_superhero
+  display_name: 性别
+  reviewed_by: human_review_stage6
+spec:
+  description: 超级英雄性别参考目录（Superhero gender reference）
+  canonical_key: bird_superhero.gender.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - gender
+  display_name: 性别

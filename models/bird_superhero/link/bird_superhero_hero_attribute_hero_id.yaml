@@ -1,0 +1,22 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_hero_attribute_hero_id
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  from: bird_superhero.hero_attribute.hero_id
+  to: bird_superhero.superhero.id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 超级英雄档案
+  - 英雄个人资料
+  - 英雄信息
+  - superhero profile
+  - hero record
+  description: 属性所属的超级英雄档案

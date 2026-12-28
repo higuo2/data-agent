@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superpower_power_name
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - power_name
+  - 超能力名称
+  - 能力名称
+  - 技能名称
+  - Superpower name
+  - Power name
+  field: bird_superhero.superpower.power_name
+  status: known
+  source: ontology_profile
+  description: 超能力名称 (Name of the superpower)

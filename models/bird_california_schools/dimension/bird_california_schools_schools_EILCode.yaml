@@ -1,0 +1,43 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_EILCode
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - EILCode
+  - 教育指导级别代码
+  - Educational Instruction Level Code
+  - 学校类型代码
+  - School Type Code
+  - 教学级别代码
+  field: bird_california_schools.schools.EILCode
+  status: known
+  source: ontology_profile
+  value_labels:
+    A:
+    - 成人学校
+    - Adult
+    ELEM:
+    - 小学
+    - Elementary
+    ELEMHIGH:
+    - 小学-高中混合
+    - Elementary-High Combination
+    HS:
+    - 高中
+    - High School
+    INTMIDJR:
+    - 中间/初中/初级中学
+    - Intermediate/Middle/Junior High
+    PS:
+    - 学前班
+    - Preschool
+    UG:
+    - 无年级
+    - Ungraded
+  description: 教育指导级别代码，描述学校相对所服务年级范围的类型 (Educational Instruction Level Code describing
+    institution type)

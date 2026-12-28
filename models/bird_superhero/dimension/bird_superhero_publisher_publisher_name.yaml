@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_publisher_publisher_name
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - publisher_name
+  - 出版社名称
+  - Publisher name
+  - 出版社
+  - Publisher
+  field: bird_superhero.publisher.publisher_name
+  status: known
+  source: ontology_profile
+  description: 出版社的名称 (Name of the publisher)

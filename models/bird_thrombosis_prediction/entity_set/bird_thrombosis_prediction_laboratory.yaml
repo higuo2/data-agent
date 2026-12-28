@@ -1,0 +1,60 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory
+  domain: bird_thrombosis_prediction
+  display_name: 实验室检验
+  reviewed_by: human_review_stage6
+spec:
+  description: 患者某日实验室检验结果记录，涵盖血液生化、血液学、凝血与免疫检验面板（Patient laboratory test result record
+    on a given date, covering blood chemistry, hematology, coagulation and immunology
+    panels）
+  canonical_key: bird_thrombosis_prediction.laboratory.ID
+  status: known
+  source: ontology_profile
+  attributes:
+  - GOT
+  - GPT
+  - LDH
+  - ALP
+  - TP
+  - ALB
+  - UA
+  - UN
+  - CRE
+  - T-BIL
+  - T-CHO
+  - TG
+  - CPK
+  - GLU
+  - WBC
+  - RBC
+  - HGB
+  - HCT
+  - PLT
+  - PT
+  - APTT
+  - FG
+  - PIC
+  - TAT
+  - TAT2
+  - U-PRO
+  - IGG
+  - IGA
+  - IGM
+  - CRP
+  - RA
+  - RF
+  - C3
+  - C4
+  - RNP
+  - SM
+  - SC170
+  - SSA
+  - SSB
+  - CENTROMEA
+  - DNA
+  - DNA-II
+  display_name: 实验室检验

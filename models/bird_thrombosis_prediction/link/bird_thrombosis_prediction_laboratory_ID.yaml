@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_ID
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  from: bird_thrombosis_prediction.laboratory.ID
+  to: bird_thrombosis_prediction.patient.ID
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 患者档案
+  - 病历主记录
+  - 患者主索引
+  - patient record
+  - patient master
+  - demographics
+  description: 实验室检验记录关联的患者主档案（patient master record with demographics）

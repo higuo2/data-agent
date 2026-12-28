@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_SOCType
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - SOCType
+  - 学校所有权类型
+  - 学校类型
+  - school ownership type
+  - school type
+  field: bird_california_schools.schools.SOCType
+  status: known
+  source: ontology_profile
+  description: 学校所有权代码的文本描述 (text description of school type)

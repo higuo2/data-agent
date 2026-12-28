@@ -1,0 +1,22 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_hero_power_power_id
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  from: bird_superhero.hero_power.power_id
+  to: bird_superhero.superpower.id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 超能力
+  - 能力类型
+  - 超能力定义
+  - power
+  - superpower
+  description: 将超级英雄能力关联到超能力定义的链接（关联超能力定义）

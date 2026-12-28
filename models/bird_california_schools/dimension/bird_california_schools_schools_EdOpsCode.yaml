@@ -1,0 +1,60 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_EdOpsCode
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - EdOpsCode
+  - 教育选项代码
+  - 办学模式代码
+  - education option code
+  - EdOps code
+  field: bird_california_schools.schools.EdOpsCode
+  status: known
+  source: ontology_profile
+  value_labels:
+    ALTSOC:
+    - 替代选择学校
+    - Alternative School of Choice
+    COMM:
+    - 县社区学校
+    - County Community School
+    COMMDAY:
+    - 社区走读学校
+    - Community Day School
+    CON:
+    - 继续学校
+    - Continuation School
+    JUV:
+    - 少年法庭学校
+    - Juvenile Court School
+    OPP:
+    - 机会学校
+    - Opportunity School
+    YTH:
+    - 青少年管教学校
+    - Youth Authority School
+    SSS:
+    - 州特殊学校
+    - State Special School
+    SPEC:
+    - 特殊教育学校
+    - Special Education School
+    TRAD:
+    - 传统学校
+    - Traditional
+    ROP:
+    - 区域职业项目
+    - Regional Occupational Program
+    HOMHOS:
+    - 家庭医院教育
+    - Home and Hospital
+    SPECON:
+    - 学区联合特殊教育学校
+    - District Consortia Special Education School
+  description: 教育选项代码，简述提供的教育类型 (education option code describing type of education
+    offered)

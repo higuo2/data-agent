@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_CENTROMEA
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - CENTROMEA
+  - 抗着丝点抗体
+  - 抗CENTROMEA
+  - Anti-centromere
+  - ACA
+  field: bird_thrombosis_prediction.laboratory.CENTROMEA
+  status: known
+  source: ontology_profile
+  description: 抗着丝点抗体结果 | Anti-centromere antibody result

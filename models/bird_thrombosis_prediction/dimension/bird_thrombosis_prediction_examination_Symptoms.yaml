@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_Symptoms
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Symptoms
+  - 症状
+  - 临床表现
+  - 症状描述
+  - Clinical symptoms
+  field: bird_thrombosis_prediction.examination.Symptoms
+  status: known
+  source: ontology_profile
+  description: 观察到的其他症状 (other symptoms observed)

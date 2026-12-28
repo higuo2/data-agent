@@ -1,0 +1,39 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_Virtual
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Virtual
+  - P
+  - N
+  - F
+  - 虚拟教学类型
+  - Virtual Instruction Type
+  - 虚拟教学标识
+  - Virtual Flag
+  - 授课模式
+  field: bird_california_schools.schools.Virtual
+  status: known
+  source: ontology_profile
+  value_labels:
+    F:
+    - 完全虚拟
+    - Exclusively Virtual
+    V:
+    - 主要虚拟
+    - Primarily Virtual
+    C:
+    - 主要面授
+    - Primarily Classroom
+    N:
+    - 非虚拟
+    - Not Virtual
+    P:
+    - 部分虚拟
+    - Partial Virtual
+  description: 学校提供的虚拟教学类型 (Type of virtual instruction offered by the school)

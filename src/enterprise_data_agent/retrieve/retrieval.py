@@ -213,7 +213,7 @@ class _EmbeddingIndex:
 
     def _clip(self, text: str) -> str:
         raw = (text or "").strip()
-        return raw[:self._max_chars] if len(raw) > self._max_chars else raw
+        return raw[:self._max_chars].strip() if len(raw) > self._max_chars else raw
 
     def _key(self, text: str) -> str:
         clipped = self._clip(text)

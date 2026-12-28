@@ -1,0 +1,29 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_count
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - frpm_count
+  - 免费餐资格学校记录数
+  - FRPM学校年记录数
+  - 学校餐食资格统计行数
+  - FRPM school-year records
+  - FRPM eligibility rows
+  - 免费餐资格统计数
+  - FRPM统计记录数
+  - 学校学年餐食记录数
+  - FRPM eligibility records
+  - meal eligibility statistics count
+  model: bird_california_schools.frpm
+  measure: CDSCode
+  aggregation: count_distinct
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: 记录数量（加州公立学校免费及减价餐资格统计，含按学校与学年的入学人数和餐食计数（FRPM eligibility statistics
+    for California public schools by school and academic year））

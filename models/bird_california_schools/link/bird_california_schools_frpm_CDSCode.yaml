@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_CDSCode
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  from: bird_california_schools.frpm.CDSCode
+  to: bird_california_schools.schools.CDSCode
+  cardinality: one_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: one_to_one
+  aliases:
+  - 学校
+  - 学校目录
+  - 加州学校
+  - school
+  - school directory
+  description: 链接FRPM统计数据到加州公立学校目录中的学校实体 (Links FRPM statistics to school entities
+    in the California public school directory)

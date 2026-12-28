@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_attribute_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - attribute_count
+  - 属性数量
+  - 属性类型数
+  - Attribute count
+  - Number of attribute types
+  model: bird_superhero.attribute
+  measure: id
+  aggregation: count_distinct
+  grain: one row per attribute
+  status: known
+  source: ontology_profile
+  description: 记录数量（超级英雄属性类型（如智力、力量）目录 | Superhero attribute type reference）

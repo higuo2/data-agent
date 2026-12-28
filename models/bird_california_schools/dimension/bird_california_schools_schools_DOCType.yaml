@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_DOCType
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - DOCType
+  - 学区所有权类型
+  - DOC类型
+  - district ownership type
+  - DOC type
+  field: bird_california_schools.schools.DOCType
+  status: known
+  source: ontology_profile
+  description: 学区所有权代码的文本描述 (text description of DOC category)

@@ -1,0 +1,25 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_satscores_count
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - satscores_count
+  - 学校SAT成绩记录数
+  - SAT成绩单数
+  - school SAT score records
+  - SAT score entries
+  - SAT结果行数
+  model: bird_california_schools.satscores
+  measure: cds
+  aggregation: count_distinct
+  grain: one row per school
+  status: known
+  source: ontology_profile
+  description: '记录数量（加州公立学校SAT考试成绩统计，含阅读、数学、写作平均分、考生人数及高分人数 (SAT score statistics
+    for California public schools: average reading, math, and writing scores, number
+    of test takers, and count of high scorers)）'

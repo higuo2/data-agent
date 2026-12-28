@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_publisher_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - publisher_count
+  - 出版社数量
+  - Publisher count
+  - 出版社数
+  - Number of publishers
+  - 出版社总量
+  model: bird_superhero.publisher
+  measure: id
+  aggregation: count_distinct
+  grain: one row per publisher
+  status: known
+  source: ontology_profile
+  description: 记录数量（漫画出版社 (Comic publisher)）

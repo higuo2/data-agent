@@ -1,0 +1,38 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_RA
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - RA
+  - '-'
+  - +
+  - +-
+  - 类风湿因子定性
+  - RA定性结果
+  - Rheumatoid factor qualitative
+  - RA qualitative
+  field: bird_thrombosis_prediction.laboratory.RA
+  status: known
+  source: ontology_profile
+  value_labels:
+    '-':
+    - 阴性
+    - Negative
+    +-:
+    - 弱阳性
+    - Weak positive
+    +:
+    - 阳性
+    - Positive
+    2+:
+    - 2+
+    - 2+
+    7-:
+    - 7-
+    - 7-
+  description: 类风湿因子定性结果 | Rheumatoid factor qualitative result

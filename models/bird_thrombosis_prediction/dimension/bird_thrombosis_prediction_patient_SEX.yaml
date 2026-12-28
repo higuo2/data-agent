@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_patient_SEX
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - SEX
+  - F
+  - M
+  - 性别
+  - 患者性别
+  - Sex
+  - Gender
+  field: bird_thrombosis_prediction.patient.SEX
+  status: known
+  source: ontology_profile
+  value_labels:
+    F:
+    - 女
+    - Female
+    M:
+    - 男
+    - Male
+  description: '性别，F女 M男 (sex: F female, M male)'

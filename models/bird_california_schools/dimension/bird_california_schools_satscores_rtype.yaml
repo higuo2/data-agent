@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_satscores_rtype
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - rtype
+  - D
+  - S
+  - 记录类型
+  - 学校类型代码
+  - record type
+  - school type code
+  field: bird_california_schools.satscores.rtype
+  status: known
+  source: ontology_profile
+  value_labels:
+    D:
+    - 区
+    - District
+    S:
+    - 学校
+    - School
+  description: '记录类型代码（D=区，S=学校） (record type code: D=District, S=School)'

@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_colour_colour
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - colour
+  - 颜色
+  - 色彩名称
+  - colour name
+  - color
+  field: bird_superhero.colour.colour
+  status: known
+  source: ontology_profile
+  description: 超级英雄皮肤/眼睛/头发等颜色（Colour of skin/eye/hair）

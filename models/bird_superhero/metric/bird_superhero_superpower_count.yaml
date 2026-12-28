@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superpower_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - superpower_count
+  - 超能力数量
+  - 能力种类数
+  - 超能力条目数
+  - Superpower count
+  - Power count
+  model: bird_superhero.superpower
+  measure: id
+  aggregation: count_distinct
+  grain: one row per superpower
+  status: known
+  source: ontology_profile
+  description: 记录数量（超能力定义 (Superpower definition)）

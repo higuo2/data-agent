@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_colour_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - colour_count
+  - 颜色数量
+  - 颜色条目数
+  - colour count
+  - colour records
+  model: bird_superhero.colour
+  measure: id
+  aggregation: count_distinct
+  grain: one row per colour
+  status: known
+  source: ontology_profile
+  description: 记录数量（颜色参考目录，含皮肤/眼睛/头发颜色（Colour reference for skin, eye, or hair））

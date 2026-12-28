@@ -1,0 +1,27 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_RVVT
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - RVVT
+  - '-'
+  - +
+  - RVVT结果
+  - 蝰蛇毒凝血时间
+  - Russell viper venom time
+  field: bird_thrombosis_prediction.examination.RVVT
+  status: known
+  source: ontology_profile
+  value_labels:
+    +:
+    - 阳性
+    - Positive
+    '-':
+    - 阴性
+    - Negative
+  description: '凝血程度指标，+阳性 -阴性 (coagulation measure: + positive, - negative)'

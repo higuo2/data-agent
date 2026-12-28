@@ -1,0 +1,34 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_Thrombosis
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Thrombosis
+  - 血栓程度
+  - 血栓分级
+  - 血栓状态
+  - Thrombosis degree
+  - Thrombosis grade
+  field: bird_thrombosis_prediction.examination.Thrombosis
+  status: known
+  source: ontology_profile
+  value_labels:
+    '0':
+    - 阴性（无血栓）
+    - Negative (no thrombosis)
+    '1':
+    - 阳性（最严重）
+    - Positive (most severe)
+    '2':
+    - 阳性（严重）
+    - Positive (severe)
+    '3':
+    - 阳性（轻度）
+    - Positive (mild)
+  description: '血栓程度分级，0阴性，1最严重，2严重，3轻度 (degree of thrombosis: 0 negative, 1 most
+    severe, 2 severe, 3 mild)'

@@ -1,0 +1,45 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm
+  domain: bird_california_schools
+  display_name: 免费餐资格统计
+  reviewed_by: human_review_stage6
+spec:
+  description: 加州公立学校免费及减价餐资格统计，含按学校与学年的入学人数和餐食计数（FRPM eligibility statistics for
+    California public schools by school and academic year）
+  canonical_key: bird_california_schools.frpm.CDSCode
+  status: known
+  source: ontology_profile
+  attributes:
+  - Academic Year
+  - County Code
+  - District Code
+  - School Code
+  - County Name
+  - District Name
+  - School Name
+  - District Type
+  - School Type
+  - Educational Option Type
+  - NSLP Provision Status
+  - Charter School (Y/N)
+  - Charter School Number
+  - Charter Funding Type
+  - IRC
+  - Low Grade
+  - High Grade
+  - Enrollment (K-12)
+  - Free Meal Count (K-12)
+  - Percent (%) Eligible Free (K-12)
+  - FRPM Count (K-12)
+  - Percent (%) Eligible FRPM (K-12)
+  - Enrollment (Ages 5-17)
+  - Free Meal Count (Ages 5-17)
+  - Percent (%) Eligible Free (Ages 5-17)
+  - FRPM Count (Ages 5-17)
+  - Percent (%) Eligible FRPM (Ages 5-17)
+  - 2013-14 CALPADS Fall 1 Certification Status
+  display_name: 免费餐资格统计

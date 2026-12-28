@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_satscores_cname
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - cname
+  - 县名称
+  - 县
+  - county name
+  - county
+  field: bird_california_schools.satscores.cname
+  status: known
+  source: ontology_profile
+  description: 县名称 (county name)

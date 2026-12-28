@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_attribute
+  domain: bird_superhero
+  display_name: 属性
+  reviewed_by: human_review_stage6
+spec:
+  description: 超级英雄属性类型（如智力、力量）目录 | Superhero attribute type reference
+  canonical_key: bird_superhero.attribute.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - attribute_name
+  display_name: 属性

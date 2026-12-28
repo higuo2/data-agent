@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_SM
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - SM
+  - 抗SM
+  - 抗Smith抗体
+  - Anti-SM
+  - Anti-Smith
+  field: bird_thrombosis_prediction.laboratory.SM
+  status: known
+  source: ontology_profile
+  description: 抗SM抗体结果 | Anti-SM antibody result

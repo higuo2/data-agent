@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_SC170
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - SC170
+  - 抗Scl70
+  - 抗硬皮病70抗体
+  - Anti-Scl70
+  - Anti-topoisomerase I
+  field: bird_thrombosis_prediction.laboratory.SC170
+  status: known
+  source: ontology_profile
+  description: 抗Scl70抗体结果 | Anti-Scl70 antibody result

@@ -1,0 +1,37 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_alignment_alignment
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - alignment
+  - Good
+  - Bad
+  - Neutral
+  - N/A
+  - 阵营
+  - 道德阵营
+  - 立场
+  - Alignment
+  - Moral alignment
+  field: bird_superhero.alignment.alignment
+  status: known
+  source: ontology_profile
+  value_labels:
+    Good:
+    - 善良
+    - Good
+    Bad:
+    - 邪恶
+    - Bad
+    Neutral:
+    - 中立
+    - Neutral
+    N/A:
+    - 未标注
+    - Not applicable
+  description: 超级英雄的道德立场分类 | Moral alignment category of the superhero

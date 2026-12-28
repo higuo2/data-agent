@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superhero_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - superhero_count
+  - 超级英雄数量
+  - 英雄档案数
+  - 角色数
+  - Superhero count
+  - Character count
+  model: bird_superhero.superhero
+  measure: id
+  aggregation: count_distinct
+  grain: one row per superhero
+  status: known
+  source: ontology_profile
+  description: 记录数量（超级英雄角色档案 (Superhero character profile)）

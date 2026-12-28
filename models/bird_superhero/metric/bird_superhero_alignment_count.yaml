@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_alignment_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - alignment_count
+  - 阵营数量
+  - 阵营条目数
+  - Alignment count
+  - Number of alignments
+  model: bird_superhero.alignment
+  measure: id
+  aggregation: count_distinct
+  grain: one row per alignment
+  status: known
+  source: ontology_profile
+  description: 记录数量（超级英雄道德阵营（Good/Neutral/Bad）目录 | Superhero moral alignment reference）

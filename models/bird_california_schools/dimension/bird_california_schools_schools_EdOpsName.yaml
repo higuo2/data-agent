@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_EdOpsName
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - EdOpsName
+  - 教育选项名称
+  - 办学模式
+  - education option name
+  - EdOps name
+  field: bird_california_schools.schools.EdOpsName
+  status: known
+  source: ontology_profile
+  description: 教育选项全称 (long text description of education type)

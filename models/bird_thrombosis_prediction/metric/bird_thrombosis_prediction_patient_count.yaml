@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_patient_count
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - patient_count
+  - 患者数
+  - 患者人数
+  - 患者记录数
+  - Patient count
+  - Number of patients
+  model: bird_thrombosis_prediction.patient
+  measure: ID
+  aggregation: count_distinct
+  grain: one row per patient
+  status: known
+  source: ontology_profile
+  description: 记录数量（患者主记录，含人口学特征、入院状态与诊断信息 (Patient master record with demographics,
+    admission status, and diagnosis)）

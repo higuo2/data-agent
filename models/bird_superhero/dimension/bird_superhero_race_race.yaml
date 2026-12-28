@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_race_race
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - race
+  - 种族
+  - Race
+  - 超级英雄种族
+  - Superhero race
+  field: bird_superhero.race.race
+  status: known
+  source: ontology_profile
+  description: 超级英雄的种族 (The race of the superhero)

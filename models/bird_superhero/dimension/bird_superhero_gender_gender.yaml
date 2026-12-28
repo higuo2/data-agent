@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_gender_gender
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - gender
+  - Male
+  - Female
+  - N/A
+  - 性别
+  - 性别类别
+  - gender category
+  field: bird_superhero.gender.gender
+  status: known
+  source: ontology_profile
+  value_labels:
+    Male:
+    - 男
+    - Male
+    Female:
+    - 女
+    - Female
+    N/A:
+    - 不适用
+    - N/A
+  description: 超级英雄的性别（Gender of the superhero）

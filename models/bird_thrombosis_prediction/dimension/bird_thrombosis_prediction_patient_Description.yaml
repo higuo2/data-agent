@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_patient_Description
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - Description
+  - 首次记录日期
+  - 数据记录日期
+  - First recorded date
+  - Record date
+  field: bird_thrombosis_prediction.patient.Description
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 患者数据首次记录日期 (the first date when patient data was recorded)

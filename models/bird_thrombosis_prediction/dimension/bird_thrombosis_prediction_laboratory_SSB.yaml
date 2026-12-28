@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_SSB
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - SSB
+  - 抗SSB
+  - 抗La抗体
+  - Anti-SSB
+  - Anti-La
+  field: bird_thrombosis_prediction.laboratory.SSB
+  status: known
+  source: ontology_profile
+  description: 抗SSB抗体结果 | Anti-SSB antibody result

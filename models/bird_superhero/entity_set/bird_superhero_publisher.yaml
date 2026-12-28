@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_publisher
+  domain: bird_superhero
+  display_name: 出版社
+  reviewed_by: human_review_stage6
+spec:
+  description: 漫画出版社 (Comic publisher)
+  canonical_key: bird_superhero.publisher.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - publisher_name
+  display_name: 出版社

@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superpower
+  domain: bird_superhero
+  display_name: 超能力
+  reviewed_by: human_review_stage6
+spec:
+  description: 超能力定义 (Superpower definition)
+  canonical_key: bird_superhero.superpower.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - power_name
+  display_name: 超能力

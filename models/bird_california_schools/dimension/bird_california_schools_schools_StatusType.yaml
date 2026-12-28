@@ -1,0 +1,36 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_StatusType
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - StatusType
+  - Active
+  - Closed
+  - Merged
+  - Pending
+  - 学区状态
+  - 运营状态
+  - District status
+  - Operating status
+  field: bird_california_schools.schools.StatusType
+  status: known
+  source: ontology_profile
+  value_labels:
+    Active:
+    - 活跃
+    - Active
+    Closed:
+    - 已关闭
+    - Closed
+    Merged:
+    - 已合并
+    - Merged
+    Pending:
+    - 待定
+    - Pending
+  description: 学区状态类型 / District status type

@@ -1,0 +1,23 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_patient
+  domain: bird_thrombosis_prediction
+  display_name: 患者
+  reviewed_by: human_review_stage6
+spec:
+  description: 患者主记录，含人口学特征、入院状态与诊断信息 (Patient master record with demographics, admission
+    status, and diagnosis)
+  canonical_key: bird_thrombosis_prediction.patient.ID
+  status: known
+  source: ontology_profile
+  attributes:
+  - SEX
+  - Birthday
+  - Description
+  - First Date
+  - Admission
+  - Diagnosis
+  display_name: 患者

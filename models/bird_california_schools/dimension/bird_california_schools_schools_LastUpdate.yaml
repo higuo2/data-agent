@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_LastUpdate
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - LastUpdate
+  - 最后更新日期
+  - 记录更新日期
+  - Last Update Date
+  - Record Updated On
+  field: bird_california_schools.schools.LastUpdate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: Date the record was last updated (记录最后更新日期)

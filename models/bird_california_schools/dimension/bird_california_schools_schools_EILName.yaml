@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_EILName
+  domain: bird_california_schools
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - EILName
+  - 教育指导级别名称
+  - Educational Instruction Level Name
+  - 学校类型名称
+  - School Type Name
+  - 教学级别名称
+  field: bird_california_schools.schools.EILName
+  status: known
+  source: ontology_profile
+  description: 教育指导级别名称，学校类型的详细文本描述 (Educational Instruction Level Name, long description
+    of institution type)

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_race_count
+  domain: bird_superhero
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - race_count
+  - 种族数量
+  - Race count
+  - 种族数
+  - Number of races
+  - 种族总量
+  model: bird_superhero.race
+  measure: id
+  aggregation: count_distinct
+  grain: one row per race
+  status: known
+  source: ontology_profile
+  description: 记录数量（超级英雄种族 (Superhero race)）

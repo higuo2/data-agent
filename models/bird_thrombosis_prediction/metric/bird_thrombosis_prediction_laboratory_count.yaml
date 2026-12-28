@@ -1,0 +1,29 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_count
+  domain: bird_thrombosis_prediction
+  reviewed_by: human_review_stage6
+spec:
+  aliases:
+  - laboratory_count
+  - 检验记录数
+  - 实验室检验次数
+  - 检验结果行数
+  - Lab test records
+  - Lab result count
+  - 检验例数
+  - Laboratory tests
+  - 检验行数
+  - Lab test count
+  model: bird_thrombosis_prediction.laboratory
+  measure: ID
+  aggregation: count
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 记录数量（患者某日实验室检验结果记录，涵盖血液生化、血液学、凝血与免疫检验面板（Patient laboratory test result
+    record on a given date, covering blood chemistry, hematology, coagulation and
+    immunology panels））
