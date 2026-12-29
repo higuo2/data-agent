@@ -221,7 +221,7 @@ def build_schema_payload(
             if any(link.get("aliases") for link in detail_links):
                 item["supports_detail_lookup"] = True
         entity_sets.append(item)
-    return {
+    payload: dict[str, Any] = {
         "tables": [
             {"ref": item.ref, "score": item.score, "system_id": item.system_id, "table_name": item.table_name}
             for item in tables
@@ -230,6 +230,52 @@ def build_schema_payload(
         "dimensions": dimensions,
         "entity_sets": entity_sets,
     }
+    if generator is not None:
+        blocked = _blocked_relations_for_tables(catalog, refs, generator)
+        if blocked:
+            payload["blocked_relations"] = blocked
+    return payload
+
+
+def _blocked_relations_for_tables(
+    catalog: Catalog,
+    refs: set[str],
+    generator: PlanGenerator,
+) -> list[dict[str, Any]]:
+    """静态暴露从命中表出发但不可安全聚合的受阻关系（平行多角色外键、fanout_warning 或未转正 candidate 边），避免模型误用无分组总计兜底。"""
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    for rel in catalog.ontology.get("relationships", []):
+        src_field = str(rel.get("from") or "")
+        dst_field = str(rel.get("to") or "")
+        src_table = src_field.rpartition(".")[0]
+        dst_table = dst_field.rpartition(".")[0]
+        if not src_table or not dst_table or src_table not in refs or src_table == dst_table:
+            continue
+        is_parallel = bool(rel.get("parallel_role_conflict"))
+        is_fanout_warn = bool(str(rel.get("fanout_warning") or "").strip())
+        is_candidate = str(rel.get("status") or "").casefold() == "candidate"
+        if not (is_parallel or is_fanout_warn or (is_candidate and dst_table in refs)):
+            continue
+        if generator.graph._bfs_safe(src_table, dst_table, None) is not None:
+            continue
+        reason = (
+            "parallel_role_conflict"
+            if is_parallel
+            else ("fanout_warning" if is_fanout_warn else "candidate_relationship")
+        )
+        pair = (src_table, dst_table)
+        bucket = grouped.setdefault(pair, {"from": src_table, "to": dst_table, "reason": reason, "via_columns": []})
+        if reason == "parallel_role_conflict":
+            bucket["reason"] = reason
+        elif reason == "fanout_warning" and bucket["reason"] == "candidate_relationship":
+            bucket["reason"] = reason
+        col = src_field.rpartition(".")[2]
+        if col and col not in bucket["via_columns"]:
+            bucket["via_columns"].append(col)
+    items = sorted(grouped.values(), key=lambda x: (x["from"], x["to"]))
+    for entry in items:
+        entry["via_columns"] = sorted(entry["via_columns"])
+    return items[:8]
 
 
 def _all_reasons(reason: str, expected: str) -> bool:

@@ -1554,3 +1554,98 @@ def test_phase5_onboarding_avg_parallel_fk_pii_and_system_description(tmp_path, 
         (prom_dir / "demo_hero" / "link" / name).write_text(yaml.safe_dump(obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
     probs = validate_pack(prom_dir, cat_path)
     assert any("parallel known links" in p for p in probs)
+
+
+def test_multi_step_redline_foreign_time_dim_blocked_relations_and_unresolved_refusal_lock(config):
+    """16 库实盘暴露的多步红线通用机制回归（离线零外网）：
+    1) 跨表 time_role 维（如 posts_Score 配 users_CreationDate）严禁在 _regular_dimension_ids 中被静默丢弃，必须走对象图触发 fanout_risk；
+    2) discover_schema 静态透出 blocked_relations（平行多角色外键 parallel_role_conflict 与 fanout_warning）；
+    3) 多步循环中先跑了无分组侧查、随后主请求被拒（last_refusal 未解除）时，调 final_answer 绝不能把本轮翻转为 decision=execute，必须以 refused 收口。"""
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
+    planner = QueryPlanner(coexist, config)
+
+    # 1) 跨表 time_role 维走对象图 -> fanout_risk（不再静默丢维编译成全表总计）
+    cc03_q = "按用户统计代码社区帖子的总得分（Score）分别是多少？"
+    cc03_plan = planner.plan(
+        cc03_q,
+        execute=False,
+        request=SemanticRequest.from_json({
+            "question": cc03_q,
+            "metric_id": "bird_codebase_community_posts_Score",
+            "dimension_ids": ["bird_codebase_community_users_CreationDate"],
+        }),
+    )
+    assert cc03_plan.decision == "refused"
+    assert cc03_plan.reason == "fanout_risk"
+
+    # 1b) 无分组侧查企图绕过平行多角色冲突（CC03 / SH05）也在编译期直接拒 fanout_risk，而合法带维查询（EF02）不受误伤
+    cc03_ungrouped = planner.plan(
+        cc03_q,
+        execute=False,
+        request=SemanticRequest.from_json({
+            "question": cc03_q,
+            "metric_id": "bird_codebase_community_posts_Score",
+        }),
+    )
+    assert cc03_ungrouped.decision == "refused" and cc03_ungrouped.reason == "fanout_risk"
+    sh05_q = "按颜色统计超级英雄的数量分别是多少？"
+    sh05_ungrouped = planner.plan(
+        sh05_q,
+        execute=False,
+        request=SemanticRequest.from_json({
+            "question": sh05_q,
+            "metric_id": "bird_superhero_superhero_count",
+        }),
+    )
+    assert sh05_ungrouped.decision == "refused" and sh05_ungrouped.reason == "fanout_risk"
+    ef02_q = "按惯用脚（preferred_foot）统计欧洲足球球员的平均综合评分（overall_rating）分别是多少？"
+    ef02_valid = planner.plan(
+        ef02_q,
+        execute=False,
+        request=SemanticRequest.from_json({
+            "question": ef02_q,
+            "metric_id": "bird_european_football_2_player_attributes_overall_rating_avg",
+            "dimension_ids": ["bird_european_football_2_player_attributes_preferred_foot"],
+        }),
+    )
+    assert ef02_valid.decision == "execute"
+
+    # 2) discover_schema 暴露受阻关系（parallel_role_conflict & fanout_warning）
+    probe_agent = DataAgent(coexist, config, model=FakeModel([]))
+    sh_schema = probe_agent.registry.call(
+        "discover_schema", {"question": "superhero colour", "system_id": "bird_superhero"},
+    )
+    sh_blocked = {(b["from"], b["to"]): b for b in sh_schema.get("blocked_relations") or []}
+    assert ("bird_superhero.superhero", "bird_superhero.colour") in sh_blocked
+    assert sh_blocked[("bird_superhero.superhero", "bird_superhero.colour")]["reason"] == "parallel_role_conflict"
+
+    cc_schema = probe_agent.registry.call(
+        "discover_schema", {"question": "posts users score", "system_id": "bird_codebase_community"},
+    )
+    cc_blocked = {(b["from"], b["to"]): b for b in cc_schema.get("blocked_relations") or []}
+    assert ("bird_codebase_community.posts", "bird_codebase_community.users") in cc_blocked
+    assert cc_blocked[("bird_codebase_community.posts", "bird_codebase_community.users")]["reason"] == "parallel_role_conflict"
+
+    # 3) FakeModel 侧查 + 未解除拒绝 -> 试图用 final_answer 包装“无法拆分但附参考总数”必须被代码层硬锁为 refused
+    fixture_cat = Catalog.load(FIXTURE / "catalog.json", umodel_pack=ROOT / "models")
+    model = FakeModel([
+        ToolChoice("discover_schema", {"question": "已签合同金额"}),
+        # Step 1: 侧查一次合法无分组汇总并执行
+        ToolChoice("submit_semantic_query", {
+            "question": "按不存在的维度统计已签合同金额",
+            "metric_id": "signed_contract_amount",
+        }),
+        ToolChoice("execute_plan", {}),
+        # Step 2: 随后提交不可达/不存在的维度被拒（可反馈一次，last_refusal 被置位）
+        ToolChoice("submit_semantic_query", {
+            "question": "按不存在的维度统计已签合同金额",
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["nonexistent_dim"],
+        }),
+        # Step 3: 模型不修复，直接试图调用 final_answer 借前序侧查把红线翻成 execute
+        ToolChoice("final_answer", {"summary": "无法按该维度拆分，但已查到总金额供参考。"}),
+    ])
+    agent = DataAgent(fixture_cat, config, model=model)
+    res = agent.run("按不存在的维度统计已签合同金额")
+    assert res.decision == "refused"
+    assert res.reason == "unknown_field"

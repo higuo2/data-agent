@@ -170,7 +170,8 @@ class AggregatePlanCompiler:
         fact: Table,
         slots: SemanticRequest,
     ) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None, str | None]:
-        if self._named_parent_fanout(question, fact.ref):
+        ungrouped = not (slots.dimension_ids or slots.dimension_filters or slots.entity_values)
+        if self._named_parent_fanout(question, fact.ref, ungrouped=ungrouped):
             return "", [], None, "fanout_risk"
         if metric.get("required_dimension") and not self.dimensions_by_id.get(str(metric.get("required_dimension"))):
             return "", [], None, "unsupported_metric_shape"
@@ -208,7 +209,7 @@ class AggregatePlanCompiler:
         currency_field: str,
         snapshot: dict[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, tuple[str, str] | None, str | None]:
-        regular_ids, dim_grain = self._regular_dimension_ids(slots.dimension_ids)
+        regular_ids, dim_grain = self._regular_dimension_ids(slots.dimension_ids, fact.ref)
         if not regular_ids:
             raw_defaults = metric.get("default_dimensions")
             if isinstance(raw_defaults, str):
@@ -217,7 +218,7 @@ class AggregatePlanCompiler:
                 raw_defaults = [metric.get("default_dimension")]
             default_ids = tuple(str(item).strip() for item in (raw_defaults or []) if str(item).strip())
             if default_ids:
-                regular_ids, default_grain = self._regular_dimension_ids(default_ids)
+                regular_ids, default_grain = self._regular_dimension_ids(default_ids, fact.ref)
                 dim_grain = dim_grain or default_grain
         dimensions, joins, dim_reason = self._dimensions_for_ids(
             regular_ids, fact.ref, strict=(slots.source == "model"),
@@ -409,18 +410,24 @@ class AggregatePlanCompiler:
             },
         }), "ready"
 
-    def _regular_dimension_ids(self, dimension_ids: tuple[str, ...]) -> tuple[tuple[str, ...], str | None]:
-        """时间维变成 bucket grain，快照维留给 _snapshot_filter，其余才去走图。"""
+    def _regular_dimension_ids(
+        self,
+        dimension_ids: tuple[str, ...],
+        fact_ref: str = "",
+    ) -> tuple[tuple[str, ...], str | None]:
+        """仅本事实表上的时间维变成 bucket grain、快照维留给 _snapshot_filter；跨表时间/快照维必须保留走对象图校验，严禁静默丢弃绕过 fanout_risk。"""
         regular: list[str] = []
         grain = None
         for ident in dimension_ids:
             dim = self.dimensions_by_id.get(ident)
-            if dim and dim.get("time_role"):
+            dim_table = str(dim.get("field") or "").rpartition(".")[0] if dim else ""
+            same_fact = (not fact_ref) or (dim_table == fact_ref)
+            if dim and same_fact and dim.get("time_role"):
                 declared = str(dim.get("bucket_grain") or "").casefold()
                 if declared:
                     grain = declared
                 continue
-            if dim and dim.get("snapshot_role"):
+            if dim and same_fact and dim.get("snapshot_role"):
                 continue
             regular.append(ident)
         return tuple(regular), grain
@@ -644,8 +651,6 @@ class AggregatePlanCompiler:
                 continue
             seen.add(ident)
             matched.append(dim)
-        if any(dim.get("time_role") for dim in matched):
-            return [], [], "unsupported_time_bucket"
         if not matched:
             return [], [], None
         dimensions: list[dict[str, Any]] = []
@@ -655,6 +660,8 @@ class AggregatePlanCompiler:
             field = str(dim.get("field") or "")
             table_ref = field.rpartition(".")[0]
             if table_ref == fact_ref:
+                if dim.get("time_role"):
+                    return [], [], "unsupported_time_bucket"
                 dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})
                 continue
             reason = self._append_path(joins, fact_ref, table_ref, dim)
@@ -664,6 +671,8 @@ class AggregatePlanCompiler:
                 # 同一个别名可能命中多张表。无模型词法路径丢掉走不到的维，留走得到的。
                 failed = failed or reason
                 continue
+            if dim.get("time_role"):
+                return [], [], "unsupported_time_bucket"
             dimensions.append({"dimension_id": str(dim.get("id") or ""), "field_id": field})
         if not dimensions:
             return [], [], failed or "dimension_not_reachable"
@@ -874,24 +883,27 @@ class AggregatePlanCompiler:
             return {"mode": "none"}
         return currency
 
-    def _named_parent_fanout(self, question: str, fact_ref: str) -> bool:
-        """问句里的名词对上一条带 fanout_warning、且 from 就是这张事实表的边。"""
+    def _named_parent_fanout(self, question: str, fact_ref: str, *, ungrouped: bool = False) -> bool:
+        """问句里的名词对上一条带 fanout_warning、双角色 1:N，或（无分组提交时）平行多角色冲突候选边。"""
         text = (question or "").casefold()
         approved = {
             str(item).casefold()
             for item in (self.config.get("planner", {}) or {}).get("approved_relationship_statuses", ["known"])
         }
+        parallel_targets: set[str] = set()
         for rel in self.catalog.ontology.get("relationships", []):
-            if str(rel.get("status") or "").casefold() not in approved:
-                continue
             if str(rel.get("from") or "").rpartition(".")[0] != fact_ref:
+                continue
+            to_table = str(rel.get("to") or "").rpartition(".")[0]
+            if ungrouped and rel.get("parallel_role_conflict") and to_table and to_table != fact_ref:
+                parallel_targets.add(to_table)
+            if str(rel.get("status") or "").casefold() not in approved:
                 continue
             if str(rel.get("fanout_warning") or "").strip():
                 aliases = [str(alias) for alias in rel.get("aliases") or [] if str(alias).strip()]
                 if any(term_in_question(text, alias.casefold()) for alias in aliases):
                     return True
             if str(rel.get("cardinality") or "").casefold() == "one_to_many":
-                to_table = str(rel.get("to") or "").rpartition(".")[0]
                 hit_roles: set[str] = set()
                 for dim in self.catalog.ontology.get("dimensions", []):
                     if str(dim.get("field") or "").rpartition(".")[0] != to_table:
@@ -904,7 +916,35 @@ class AggregatePlanCompiler:
                         hit_roles.add(rf)
                 if len(hit_roles) >= 2:
                     return True
+        if parallel_targets:
+            for target_table in sorted(parallel_targets):
+                if self.generator.graph._bfs_safe(fact_ref, target_table, None) is not None:
+                    continue
+                terms = self._table_semantic_terms(target_table)
+                if any(term_in_question(text, term.casefold()) for term in terms):
+                    return True
         return False
+
+    def _table_semantic_terms(self, table_ref: str) -> list[str]:
+        """收集目标表在本体中声明的实体显示名、别名与非时间维别名（长度 >= 2），用于识别平行外键目标点名。"""
+        terms: list[str] = []
+        for ent in self.catalog.ontology.get("canonical_entities", []):
+            if str(ent.get("canonical_key") or "").rpartition(".")[0] != table_ref:
+                continue
+            for raw in (ent.get("display_name"), *(ent.get("aliases") or [])):
+                s = str(raw or "").strip()
+                if len(s) >= 2 and s not in terms:
+                    terms.append(s)
+        for dim in self.catalog.ontology.get("dimensions", []):
+            if str(dim.get("field") or "").rpartition(".")[0] != table_ref:
+                continue
+            if dim.get("time_role") or dim.get("snapshot_role"):
+                continue
+            for raw in dim.get("aliases") or []:
+                s = str(raw or "").strip()
+                if len(s) >= 2 and s not in terms:
+                    terms.append(s)
+        return terms
 
     def _canonical_entity(self, table_ref: str, *, mapping_only: bool = False) -> dict[str, Any] | None:
         entities = self.catalog.ontology.get("canonical_entities") or []

@@ -251,6 +251,8 @@ class DataAgent:
                     return outcome
                 if outcome is not None:
                     last_refusal = outcome
+        if last_refusal is not None:
+            return self._finish(question, last_refusal[0], last_refusal[1])
         if self._turn.executions:
             if self._turn.caveat_reason:
                 return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
@@ -370,10 +372,10 @@ class DataAgent:
                     'model_output_rejected; reply with a single JSON object {"tool", "arguments"}',
                 )
                 return None, None
-            if self._turn.executions:
-                return None, self._finish(question, "execute", "ready")
             if last_refusal is not None:
                 return None, self._finish(question, last_refusal[0], last_refusal[1])
+            if self._turn.executions:
+                return None, self._finish(question, "execute", "ready")
             return None, self._finish(question, "refused", "model_output_rejected")
         return choice, None
 
@@ -402,9 +404,11 @@ class DataAgent:
             and not (self._turn.unknown_value_retried and last_refusal is None)
         )
         if is_repeated_submit or (self._turn.consecutive_repeats >= 2):
+            if last_refusal is not None:
+                return self._finish(question, last_refusal[0], last_refusal[1])
             if self._turn.executions:
                 return self._finish(question, "answer_with_caveat", self._turn.caveat_reason) if self._turn.caveat_reason else self._finish(question, "execute", "ready")
-            return self._finish(question, *(last_refusal or ("refused", f"repeated_tool_call:{choice.name}")))
+            return self._finish(question, "refused", f"repeated_tool_call:{choice.name}")
         if choice.name in {"discover_schema", "search_systems", "locate_value", "list_dimension_values"}:
             probe_args = dict(choice.arguments)
             if choice.name != "list_dimension_values" and not str(probe_args.get("question") or "").strip():
@@ -509,6 +513,8 @@ class DataAgent:
                 return None
             return arguments, None
         if choice.name == "final_answer":
+            if last_refusal is not None:
+                return self._finish(question, last_refusal[0], last_refusal[1])
             if not self._turn.executions:
                 self._record_not_accepted(
                     "final_answer", {},
