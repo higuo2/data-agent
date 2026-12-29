@@ -8,7 +8,7 @@ import json
 import re
 from typing import Any, Callable
 
-from .catalog import Table
+from ..catalog import Table
 from ..connector import ConnectorError, is_safe_identifier, open_connector, quote_identifier
 
 _ID_VALUE = re.compile(r"([A-Za-z]{1,8}[-_])\d{2,}")

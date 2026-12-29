@@ -3,18 +3,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
-from ..connector import ConnectorError, _validate_mysql_spec, is_safe_identifier, quote_identifier
+from typing import Any
+from ..connector import _validate_mysql_spec
 
 _SUPPORTED_ENGINES = frozenset({"sqlite", "mysql"})
-
-
-def load_config(path: Path) -> dict[str, Any]:
-    """加载 JSON 配置并校验顶层为对象。"""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"config must be a JSON object: {path}")
-    return raw
 
 
 @dataclass(frozen=True)
@@ -144,31 +136,6 @@ def resolve_identifier_table(item: dict[str, Any]) -> str:
     if table and "." not in table:
         table = f"{item.get('system_id', '')}.{table}".strip(".")
     return table
-
-
-def sample_distinct_values(
-    connector_for: Callable[[Any], Any],
-    table: Table,
-    column: str,
-    limit: int,
-    *,
-    where: str = "",
-    params: list[Any] | tuple[Any, ...] = (),
-    overfetch: int = 0,
-) -> list[str] | None:
-    """只读采样表上某列的 DISTINCT 非空字符串值；标识不合法、不在目录白名单内或读库异常返回 None。"""
-    col_allowlist = {c.name for c in table.columns}
-    if not is_safe_identifier(table.name) or column not in col_allowlist:
-        return None
-    cap = max(int(limit), 1) + max(int(overfetch), 0)
-    try:
-        qcol = quote_identifier(column, table.engine, allowlist=col_allowlist)
-        qtbl = quote_identifier(table.name, table.engine, allowlist={table.name})
-        sql = f"SELECT DISTINCT {qcol} FROM {qtbl}{where} LIMIT {cap}"
-        _, rows = connector_for(table.target).execute(sql, list(params))
-    except (ConnectorError, ValueError, OSError):
-        return None
-    return [str(row[0]) for row in rows if row and row[0] is not None]
 
 
 def _required_string(obj: dict[str, Any], key: str) -> str:

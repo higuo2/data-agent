@@ -5,11 +5,11 @@ import os
 from pathlib import Path
 import pytest
 from enterprise_data_agent.agent import DataAgent, FakeModel, ToolChoice
-from enterprise_data_agent.__main__ import merge_config
+from enterprise_data_agent.config import merge_config
 from enterprise_data_agent.agent.model import (
     ModelOutputError, choose_messages, load_env_file, model_config, open_model, phrase_messages,
 )
-from enterprise_data_agent.catalog.ontology_profile import _value_ambiguity
+from enterprise_data_agent.onboard.profile import _value_ambiguity
 from enterprise_data_agent.retrieve import AmbiguityDetector
 from enterprise_data_agent.catalog import Catalog
 from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
@@ -1721,7 +1721,7 @@ def test_batch1_string_attributes_distinct_values_and_filtered_rows(catalog, con
 
 def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_linking(catalog, config):
     from enterprise_data_agent.agent.discovery import build_actionable_feedback
-    from enterprise_data_agent.catalog import enrich_proposals
+    from enterprise_data_agent.onboard import enrich_proposals
     from enterprise_data_agent.retrieve.preflight import Preflight
 
     # 1) Hybrid Search：纯英文口语 "recruiting hiring headcount" 与中文 rms 无字面重叠，靠注入的向量检索仍召回 rms.candidates。

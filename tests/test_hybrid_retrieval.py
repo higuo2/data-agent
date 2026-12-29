@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.retrieve.retrieval import SemanticRetriever, _EmbeddingIndex
+from enterprise_data_agent.retrieve.embedding import _EmbeddingIndex
+from enterprise_data_agent.retrieve.retrieval import SemanticRetriever
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "testdata" / "fixture"
@@ -109,7 +110,7 @@ def test_ascii_alias_hit_no_ngram_false_collision_and_supports_plural(config):
 
 def test_embedding_supports_independent_base_url_and_api_key_with_fallback(monkeypatch):
     """Chat 网关与 Embedding 网关可独立配置（如 Chat 走 CityU、Embedding 走 SiliconFlow），未设专用变量时自动回退 OPENAI_*。"""
-    from enterprise_data_agent.retrieve.retrieval import _embedding_settings
+    from enterprise_data_agent.retrieve.embedding import _embedding_settings
 
     cfg = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
     monkeypatch.setenv("DATA_AGENT_EMBEDDING_ENABLED", "true")

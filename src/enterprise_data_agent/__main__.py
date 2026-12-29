@@ -7,28 +7,8 @@ from typing import Callable
 from .agent import DataAgent
 from .agent.model import load_env_file
 from .catalog import Catalog
+from .config import load_config, merge_config
 from .plan.slots import SessionState
-
-
-def merge_config(base: dict, overlay: dict) -> dict:
-    """本地配置盖住同名项。嵌套对象逐项合并，不把整个 model 段换成三行。"""
-    merged = dict(base)
-    for key, value in overlay.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = merge_config(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
-
-
-def load_config(path: Path) -> dict:
-    config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    local = Path("config/local.json")
-    if local.is_file() and local.resolve() != path.resolve():
-        overlay = json.loads(local.read_text(encoding="utf-8"))
-        if isinstance(overlay, dict):
-            config = merge_config(config, overlay)
-    return config
 
 
 def _brief_execution(item: dict) -> dict:

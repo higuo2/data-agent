@@ -1399,14 +1399,13 @@ def test_phase5_onboarding_avg_parallel_fk_pii_and_system_description(tmp_path, 
     3) enrich_catalog_descriptions 自动起草空库级 description，保留人工显式传入的库简介。"""
     import sqlite3
     import yaml
-    from enterprise_data_agent.catalog import (
-        Catalog,
+    from enterprise_data_agent.catalog import Catalog, validate_pack
+    from enterprise_data_agent.onboard import (
+        enrich_catalog_descriptions,
         profile_catalog,
         promote_directory,
-        validate_pack,
         write_proposals,
     )
-    from enterprise_data_agent.catalog.ingest import enrich_catalog_descriptions
 
     db = tmp_path / "clinic_hero.sqlite"
     con = sqlite3.connect(db)

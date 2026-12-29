@@ -4,8 +4,8 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 from .ambiguity import AmbiguityDetector
-from ..catalog import Catalog, sample_distinct_values
-from ..connector import is_safe_identifier, open_connector, open_sqlite, quote_identifier
+from ..catalog import Catalog
+from ..connector import is_safe_identifier, open_connector, open_sqlite, quote_identifier, sample_distinct_values
 from .linking import EntityMatch, ExactEntityLinker
 from .retrieval import Candidate, SemanticRetriever
 

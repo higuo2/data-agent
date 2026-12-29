@@ -9,7 +9,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 _SQLITE_ALLOWED = frozenset({"select", "pragma"})
 _MYSQL_ALLOWED = frozenset({"select"})
@@ -430,3 +430,28 @@ def _mysql_settings(config: dict[str, Any]) -> dict[str, Any]:
         "read_timeout_seconds": read_timeout,
         "charset": charset,
     }
+
+
+def sample_distinct_values(
+    connector_for: Callable[[Any], Any],
+    table: Any,
+    column: str,
+    limit: int,
+    *,
+    where: str = "",
+    params: list[Any] | tuple[Any, ...] = (),
+    overfetch: int = 0,
+) -> list[str] | None:
+    """只读采样表上某列的 DISTINCT 非空字符串值；标识不合法、不在目录白名单内或读库异常返回 None。"""
+    col_allowlist = {c.name for c in table.columns}
+    if not is_safe_identifier(table.name) or column not in col_allowlist:
+        return None
+    cap = max(int(limit), 1) + max(int(overfetch), 0)
+    try:
+        qcol = quote_identifier(column, table.engine, allowlist=col_allowlist)
+        qtbl = quote_identifier(table.name, table.engine, allowlist={table.name})
+        sql = f"SELECT DISTINCT {qcol} FROM {qtbl}{where} LIMIT {cap}"
+        _, rows = connector_for(table.target).execute(sql, list(params))
+    except (ConnectorError, ValueError, OSError):
+        return None
+    return [str(row[0]) for row in rows if row and row[0] is not None]

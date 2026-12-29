@@ -13,8 +13,8 @@ from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable
-from ..catalog import Catalog, Table, sample_distinct_values
-from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, is_safe_identifier, open_connector
+from ..catalog import Catalog, Table
+from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, is_safe_identifier, open_connector, sample_distinct_values
 from .plan_types import QueryPlan, composition_sides
 from .queryplan import QueryPlanValidator
 from .sql_renderer import SqlRenderer, _quote

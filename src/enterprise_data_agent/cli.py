@@ -4,15 +4,15 @@ import argparse
 import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from .catalog import (
-    Catalog,
+from .catalog import Catalog, validate_pack
+from .config import load_config
+from .onboard import (
     catalog_from_sources,
     enrich_catalog_descriptions,
     enrich_proposals,
     profile_catalog,
     promote_candidate,
     promote_directory,
-    validate_pack,
     write_proposals,
 )
 
@@ -120,7 +120,7 @@ def _catalog(
     descriptions: list[str] | None = None,
     enrich: bool = False,
 ) -> int:
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = load_config(config_path)
     try:
         sys_descs = _parse_kv_pairs(system_descriptions or [], "--description")
         desc_map = _parse_descriptions(descriptions or [])
@@ -258,7 +258,7 @@ def _profile(
     if any(part.casefold() == "models" for part in out.parts):
         print(f"refusing to write proposals into {out}")
         return 1
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = load_config(config_path)
     catalog = Catalog.load(catalog_path, require_ontology=False)
     client = None
     if enrich:

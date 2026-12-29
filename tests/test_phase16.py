@@ -16,7 +16,8 @@ import pytest
 import yaml
 
 from enterprise_data_agent.agent import DataAgent, FakeModel, ToolChoice
-from enterprise_data_agent.catalog import Catalog, catalog_from_sources, profile_catalog
+from enterprise_data_agent.catalog import Catalog
+from enterprise_data_agent.onboard import catalog_from_sources, profile_catalog
 from enterprise_data_agent.connector import (
     ConnectorError,
     MySQLConnector,
@@ -976,7 +977,7 @@ def test_cut1_redline_guards_and_cut2_iso_time_sort_order(config, tmp_path, monk
 
 
 def test_catalog_ingestion_table_comment_bird_and_generic_csv_and_cli_mysql(config, tmp_path, monkeypatch):
-    from enterprise_data_agent.catalog import load_column_descriptions
+    from enterprise_data_agent.onboard import load_column_descriptions
     from enterprise_data_agent.cli import main as cli_main
 
     # 1) MySQLConnector.list_tables reads TABLE_COMMENT and exposes table_comments()
@@ -1132,7 +1133,7 @@ def test_catalog_ingestion_table_comment_bird_and_generic_csv_and_cli_mysql(conf
 
     # 5) cli catalog --mysql works end-to-end with injected connector_for (monkeypatched open_connector)
     monkeypatch.setattr(
-        "enterprise_data_agent.catalog.ingest.open_connector",
+        "enterprise_data_agent.onboard.ingest.open_connector",
         lambda t, cfg: open_mysql(t, cfg, driver=_CommentDriver()),
     )
     mysql_out = tmp_path / "mysql_cli.json"
@@ -1155,7 +1156,7 @@ def test_catalog_ingestion_table_comment_bird_and_generic_csv_and_cli_mysql(conf
 
     # 6) Without tables.csv or TABLE_COMMENT, _table_dict auto-synthesizes description & grain from column descriptions,
     # and enrich_catalog_descriptions upgrades auto-synthesized descriptions while preserving native TABLE_COMMENT.
-    from enterprise_data_agent.catalog import enrich_catalog_descriptions
+    from enterprise_data_agent.onboard import enrich_catalog_descriptions
 
     no_tables_dir = tmp_path / "desc_cols_only"
     no_tables_dir.mkdir()
@@ -1199,7 +1200,8 @@ def test_catalog_ingestion_table_comment_bird_and_generic_csv_and_cli_mysql(conf
 def test_profile_excludes_fk_id_measures_preserves_underscore_domain_and_bisects_enrich(tmp_path):
     """通用采集回归：1) 禁止把外键/ID列当可加总指标；2) 下划线 system_id 歧义域不被截断；3) enrich 超长截断自动二分重试。"""
     import sqlite3
-    from enterprise_data_agent.catalog import Catalog, enrich_proposals, profile_catalog
+    from enterprise_data_agent.catalog import Catalog
+    from enterprise_data_agent.onboard import enrich_proposals, profile_catalog
 
     config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
     db = tmp_path / "fin.sqlite"
@@ -1455,7 +1457,8 @@ def test_auto_ontology_composite_pk_unfiltered_sum_medium_dims_and_safe_promote(
     3) 中基数分类文本列（>max_distinct_labels 且 <=max_dimension_cardinality）与整数 year 列自动起草普通分组维（不灌枚举值进 aliases），且排除数字占比过半的混合列与 url；
     4) cli promote --safe-only 自动跳过无保护的 one_to_many 反向边，升格后 cli validate 直接 0 error。"""
     import sqlite3
-    from enterprise_data_agent.catalog import Catalog, profile_catalog, validate_pack
+    from enterprise_data_agent.catalog import Catalog, validate_pack
+    from enterprise_data_agent.onboard import profile_catalog
     from enterprise_data_agent.cli import main as cli_main
     from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
 
@@ -1609,7 +1612,8 @@ def test_nvidia_style_semantic_compiler_pii_snapshot_entity_name_and_incremental
     3) 代码层白名单/类型/快照守卫拦截模型幻觉列、把文本列错标 additive_measure、或在 snapshot 表上强标 additive_measure；
     4) existing_pack 增量编译跳过已 certified 表，只对新表起草候选。"""
     import sqlite3
-    from enterprise_data_agent.catalog import Catalog, profile_catalog, promote_directory, validate_pack, write_proposals
+    from enterprise_data_agent.catalog import Catalog, validate_pack
+    from enterprise_data_agent.onboard import profile_catalog, promote_directory, write_proposals
     from enterprise_data_agent.cli import main as cli_main
 
     db = tmp_path / "mixed.sqlite"
@@ -1737,7 +1741,7 @@ def test_nvidia_style_semantic_compiler_pii_snapshot_entity_name_and_incremental
     assert inc_docs == []
 
     # 5) 宽表按列自动分片（>15 列拆片调用并合并列分类结果，防 JSON 截断）
-    from enterprise_data_agent.catalog import classify_table_semantics
+    from enterprise_data_agent.onboard import classify_table_semantics
     from enterprise_data_agent.catalog.catalog import Column, Table
 
     wide_cols = [("id", "BIGINT", True)] + [(f"metric_{i}", "DOUBLE", False) for i in range(18)]

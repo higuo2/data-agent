@@ -25,6 +25,7 @@ from typing import Any, Callable
 ROOT = Path(__file__).resolve().parents[3]
 from enterprise_data_agent.agent import DataAgent
 from enterprise_data_agent.catalog import Catalog
+from enterprise_data_agent.config import load_config
 from enterprise_data_agent.plan.slots import SessionState
 
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_])")
@@ -985,7 +986,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.mode == "live" or args.embedding:
         _load_dotenv(ROOT / ".env")
-    config = copy.deepcopy(json.loads(args.config.read_text(encoding="utf-8")))
+    config = copy.deepcopy(load_config(args.config))
     if args.embedding:
         config.setdefault("retrieval", {}).setdefault("embedding", {})["enabled"] = True
         os.environ["DATA_AGENT_EMBEDDING_ENABLED"] = "true"

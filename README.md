@@ -80,19 +80,22 @@ flowchart TB
 
 ## 三、代码框架与分层
 
-仓库严格执行**单向分层依赖**（由 `tests/test_phase12.py` 自动化守护，0 循环依赖）：
+仓库严格执行**单向分层依赖**（由 `tests/test_phase12.py` 自动化守护，含 AST 零循环依赖检测）：
 
 ```text
-agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py
+在线问数链路：agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py / config.py
+离线建模链路：cli.py ──▶ onboard/ ──▶ catalog/ ──▶ connector.py / config.py
 ```
 
 | 层级 / 模块 | 核心职责 |
 |---|---|
-| `src/enterprise_data_agent/connector.py` | 统一只读 `ReadOnlyConnector` 抽象、`SqliteConnector` 与 `MySQLConnector`（`password_env`、强制 `READ ONLY`、仅放行单条 `SELECT`）及元数据自省 |
-| `src/enterprise_data_agent/catalog/` | 目录与 UModel YAML 模型包加载/校验（`catalog.py`、`umodel.py`），只读扫库与外部数据字典入库（`ingest.py`），以及借鉴 NVIDIA Auto-Ontology 的离线统计探针/语义分类与候选包升格（`semantic_compiler.py`、`ontology_profile.py`） |
-| `src/enterprise_data_agent/retrieve/` | 三级词法 + 可选 Hybrid 向量检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、零词表 SQL 快闸与预检编排（`preflight.py`） |
+| `src/enterprise_data_agent/config.py` | 统一配置加载与嵌套覆盖入口（`load_config` / `merge_config`，合并 `config/local.json` 并校验顶层对象，零内部依赖） |
+| `src/enterprise_data_agent/connector.py` | 统一只读 `ReadOnlyConnector` 抽象、`SqliteConnector` 与 `MySQLConnector`（`password_env`、强制 `READ ONLY`、仅放行单条 `SELECT`）、标识符安全转义、元数据自省与列值去重采样（`sample_distinct_values`，零内部依赖） |
+| `src/enterprise_data_agent/catalog/` | 在线目录与 UModel YAML 模型包加载/合并/静态校验（`catalog.py`、`umodel.py`），严格与离线扫库解耦 |
+| `src/enterprise_data_agent/onboard/` | 离线新库接入流水线：只读扫库与外部数据字典入库（`ingest.py`）、借鉴 NVIDIA Auto-Ontology 的 SQL 统计探针与按表 LLM 语义分类（`semantic_compiler.py`）、候选包起草与增强（`profile.py`）、YAML 写出与人工安全升格（`promote.py`） |
+| `src/enterprise_data_agent/retrieve/` | 向量嵌入索引与失败回退词法适配器（`embedding.py`）、三级词法 + Hybrid 检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、零词表 SQL 快闸与预检编排（`preflight.py`） |
 | `src/enterprise_data_agent/plan/` | `SemanticRequest` 契约（`semantic.py`）、会话与值域校验（`slots.py`）、对象图 BFS（`plan_gen.py`）、聚合/组合与点查/抽样编译器（`aggregate_compiler.py`、`lookup_compiler.py`）、规划器状态机（`planner.py`）、独立校验器（`queryplan.py`）、双引擎 SQL 渲染器（`sql_renderer.py`）、只读执行器与 Top-N 并列处理（`executor.py`） |
-| `src/enterprise_data_agent/agent/` | 9 个只读/语义工具注册与 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影与会话上下文（`discovery.py`）、受控派生分析（`derived.py`）、语义标注/溯源/数值落地校验与洞察（`postprocess.py`）、主循环与有界恢复（`agent.py`） |
+| `src/enterprise_data_agent/agent/` | 工具注册表与 9 个只读/语义工具的声明式 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影与会话上下文（`discovery.py`）、受控派生分析（`derived.py`）、语义标注/溯源/数值落地校验与洞察（`postprocess.py`）、主循环与有界恢复（`agent.py`） |
 | `src/enterprise_data_agent/eval/` | 多引擎 Golden Eval v2 评测器（`python -m enterprise_data_agent.eval`，四本账独立计分：`Discovery` / `Decision` / `Outcome` / `Redline`） |
 | `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
 | `warehouse/` | 主运行时数据源地图（`catalog_coexist.json`）与本地只读 SQLite 仓库（`sqlite/*.sqlite`），与单测夹具 `testdata/` 彻底解耦 |

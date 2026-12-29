@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import pytest
 from enterprise_data_agent.catalog import Catalog
-from enterprise_data_agent.catalog import profile_catalog, promote_candidate, write_proposals
+from enterprise_data_agent.onboard import profile_catalog, promote_candidate, write_proposals
 from enterprise_data_agent.plan import ObjectGraph
 from enterprise_data_agent.plan import QueryPlanner
 from enterprise_data_agent.retrieve import Preflight

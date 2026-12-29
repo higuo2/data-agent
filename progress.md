@@ -32,8 +32,8 @@
 
 - **已完成范围**：**Phase 1 – Phase 16（全量闭环：统一 `ReadOnlyConnector` + 真实 MySQL 8.0.29 联调 + 11 套真实异构系统 / 71 张真实表共存 + 四本账 Golden Eval v2 大盘）** + **架构重构 P0-1 / P0-2 / P1 / P2-1 / P2-2** + **Agent 核心打磨（第一至四刀 + 组合 A + 彻底单轨化 + 组合 B + 借鉴 NVIDIA Auto-Ontology 的离线语义编译器 + 运行时去词表回扫 + 工具即路由 `respond_non_data` + 通用 Top-N `WITH TIES` 并列处理 + 第 0–6 段四本账闭环与 11 库零改代码扩容）** + **11 库分诊收口阶段 1–7 全量完结（红线锁定 + 最小权限投影 + 列名 quoting/列校验 + `FX07` 映射闭环 + 检索算法修复 + 接入流水线减负 + 真风险评测 11 库 90 题全量实盘 + 最终减法与文档收口）**。
 - **自动化验证基线**：
-  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **346 passed, 0 skipped**
-  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **345 passed, 1 skipped**（不读 API key、不访问外网）
+  - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **348 passed, 0 skipped**
+  - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **347 passed, 1 skipped**（不读 API key、不访问外网）
   - `python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json` → **0 errors**（**16 套真实系统 / 101 张真实表 / ~269 万+ 行**：已达成 **BIRD mini-dev 11/11 全量 MySQL 库**与 5 套 SQLite 库同目录共存，第二批新合入 `bird_card_games` 6 表 / `bird_toxicology` 4 表共 72 份 YAML，0 份手工删文件，全量表/列/平行边校验全绿）
   - **全量真库 + 真 LLM 四本账 Live 实测（2026-12-29，单一全量产物 `out/golden_eval_v2_live_11db_phase6.json`，不拼分；11 库 71 表 90 题；因 SiliconFlow `/embeddings` 返回 `http_402` 整路显式回退纯词法，`hybrid_active=false`）**：
     - **总计 85/90 passed (94.44%)**（较阶段 1–5 改造前的 79/86 = 91.86% 全面提升，且新加 4 道真风险题全满）｜`avg_latency=8.01s`
@@ -47,7 +47,7 @@
     - 离线纯词法检索（默认关闭 embedding，16 库 101 表，较 14 库零退化）：**68/75**（`ret_sys=69/75 = 92.00%`、`table_top5=71/75 = 94.67%`；11 库基线为 71/75，扩至 16 库 101 表后 `BF06` 已靠全局 IDF 恢复，仅剩 `BF11`/`FX06`（表仍在 Top-5）与 `SC03` 3 处诚实跨库词法冲突，及既有 `RMS02`/`RMS10`/`BF10`/`BF13`）
     - 可选 Hybrid Search 检索（`--mode retrieval --embedding`，`BAAI/bge-m3`，默认关闭保 CI 离线；当前因 SiliconFlow 402 余额不足自动显式回退纯词法，Hybrid 发现账记 `N/A`）；另在 **30 系统 / 544 表合成元数据压测目录**（仅元数据干扰、不造业务行）上检索召回 `system_acc=100%`、`table_top5=100%`
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（自动守护：零夹具实例编号硬编码、零 5 字以上长业务问句硬编码、零删减指标过滤口径；另已将 `umodel._export_stem` 夹具前缀、Schema 年份字面量与 6 项散落阈值收口进 `config/default.json`）
-  - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
+  - `python -m pytest tests/test_phase12.py -v` → **5 passed**（包结构、单向分层依赖、在线/离线 `onboard/` 隔离、AST 全仓零循环依赖与统一 `load_config` 全绿）
   - `python -m pytest tests/test_phase14.py -v` → **5 passed**（零密钥泄漏与 CI 无 MySQL 依赖守护全绿）
   - 架构健康度：按职责划分模块与单向分层（取消人为 800 行文件上限），AST 内部导入环检测 **0 circular dependencies**。
   - **单轨模型路径 + 工具即路由**：已彻底删除无模型词法猜槽路径、`config/lexical_legacy.json`、手写繁简 `char_fold`、前置词表路由器 `retrieve/routing.py` 及 `config/default.json` 整段 `routing` 词表（`greetings`/`weather`/`data_signals`/`mutation_verbs`/`deny_phrases`）与 `agent.data_intents`，以及运行时所有“背着模型回扫原问句猜业务语义”的旧词表/正则；入口仅保留零词表 `sql_mutation_guard`（空输入 + 明文 SQL DDL/DML 0ms 快闸），其余非问数请求统一由模型调 `respond_non_data` 收口（并禁止已查库后误调或把未建模问数错塞进 `respond_non_data`）；全部安全红线（只读 Connector、禁 `run_sql`、多币种 `group_by_currency` 防混加、`_named_parent_fanout` 扇出拦截、角色/口径 `AmbiguityDetector`、`fx_phrases`、`check_answer_grounding`）零削弱保留；未启用模型且未注入模型时 `DataAgent.run()` 明确返回 `refused: model_required`。
@@ -59,20 +59,26 @@
 
 ### 运行时分层与模块布局
 
-严格单向依赖：`agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py`（全仓问数路径唯一 `sqlite3.connect` 入口）。
+严格单向依赖（在线与离线彻底解耦，AST 零循环依赖）：
+- 在线问数链路：`agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py / config.py`
+- 离线建模链路：`cli.py ──▶ onboard/ ──▶ catalog/ ──▶ connector.py / config.py`
 
 ```text
 src/enterprise_data_agent/
-  connector.py                   # 统一只读 ReadOnlyConnector 抽象 + SqliteConnector + MySQLConnector（password_env + READ ONLY）与工厂
+  config.py                      # 统一配置加载与嵌套覆盖入口（load_config / merge_config，合并 config/local.json，零内部依赖）
+  connector.py                   # 统一只读 ReadOnlyConnector 抽象 + SqliteConnector + MySQLConnector、标识符转义与 sample_distinct_values（零内部依赖）
   cli.py                         # 运维 CLI（catalog / profile / promote / validate）
   catalog/
-    catalog.py                   # 目录加载、路径边界校验、公共 identifier/采样工具
-    ingest.py                    # 只读扫库反推 catalog.json、合并外部 CSV 数据字典与 LLM 表描述补全
-    umodel.py                    # UModel YAML pack 加载、合并与 pack 合法性校验
-    ontology_profile.py          # 候选包起草（离线兜底）、增量过滤、YAML 写出与安全批量 promote
+    catalog.py                   # 在线目录加载、路径边界校验与 resolve_identifier_table
+    umodel.py                    # UModel YAML pack 加载、合并与 pack 静态合法性校验
+  onboard/
+    ingest.py                    # 只读扫库反推 catalog.json、合并外部 CSV 数据字典与 LLM 库/表描述补全
     semantic_compiler.py         # 借鉴 NVIDIA Auto-Ontology：SQL 客观统计探针（含 PII 样本扣留）+ 按表 LLM 语义分类与宽表按列分片
+    profile.py                   # 候选包起草（含 AVG/PII/平行边检测）、增量过滤与候选增强
+    promote.py                   # 候选 YAML 写出（write_proposals）与人工安全升格（promote_candidate / promote_directory）
   retrieve/
-    retrieval.py                 # 三级词法检索（含关系别名 IDF 加权与 source_keys 传播）
+    embedding.py                 # 向量嵌入索引、磁盘缓存、相对分融合与失败原子回退纯词法适配器
+    retrieval.py                 # 三级词法 + Hybrid 检索（含关系别名 IDF 加权与 source_keys 传播）
     linking.py                   # 参数化只读精确编号核对
     ambiguity.py                 # 角色/口径歧义检测（按需懒加载列值样本）
     preflight.py                 # 零词表 SQL 快闸（sql_mutation_guard）与预检编排
@@ -81,19 +87,21 @@ src/enterprise_data_agent/
     semantic.py                  # SemanticRequest（metric_ids/dimension_filters/having/sort_by；禁物理键）
     slots.py                     # SessionState、澄清合并、值域/兄弟维校验与未建模约束抽取
     plan_gen.py                  # ObjectGraph（沿 status:known 边有界 BFS 生成 JOIN）
-    queryplan.py                 # QueryPlanValidator（独立重算校验、HAVING 与防扇出不变式）
-    sql_renderer.py              # 无状态 SqlRenderer（SQLite/MySQL 双引擎方言、完整表达式 HAVING 与参数绑定）
-    executor.py                  # QueryExecutor（只读执行、组合运算、跨源映射与主从拼装）
+    queryplan.py                 # QueryPlanValidator（独立重算校验、HAVING 与防扇出/PII 不变式）
+    sql_renderer.py              # 无状态 SqlRenderer（SQLite/MySQL 双引擎方言、目录列白名单严格转义与参数绑定）
+    executor.py                  # QueryExecutor（只读执行、Top-N 并列处理、组合运算、跨源映射与主从拼装）
     aggregate_compiler.py        # 无状态聚合/组合计划编译器（图路径、同表多指标、HAVING、时间、币种、规范映射）
-    lookup_compiler.py           # 无状态点查/抽样/主从/未决编译器、值域澄清与结果格式化
+    lookup_compiler.py           # 无状态点查/抽样/主从/未决编译器、最小权限投影、值域澄清与结果格式化
     planner.py                   # QueryPlanner 会话状态机、模型请求准入与双指标编排
   agent/
-    tools.py                     # 工具注册表与 OpenAI JSON Schema 导出（硬禁 run_sql）
+    tools.py                     # 工具注册表与 9 个只读/语义工具的声明式 OpenAI JSON Schema（build_default_tool_specs，硬禁 run_sql）
     model.py                     # 标准库 OpenAI 兼容 HttpModel（native FC + JSON 降级）与 FakeModel
     discovery.py                 # discover_schema 视图、可操作错误反馈、多轮会话上下文与 AgentResult DTO
     derived.py                   # 受控派生分析引擎（compare_results：diff/growth_rate/ratio/share）
     postprocess.py               # 结果语义标注（含 Top-N 并列提示）、溯源卡片、数值落地校验与集中度洞察
     agent.py                     # DataAgent 主循环、_TurnState、多轮记忆与有界自愈/0 行自检
+  eval/
+    golden_eval.py               # 多引擎 Golden Eval v2 评测器（四本账独立计分：Discovery / Decision / Outcome / Redline）
 ```
 
 ---
@@ -161,7 +169,7 @@ src/enterprise_data_agent/
 ## 五、未完成项与已知限制
 
 - **引擎与多库共存**：真实业务库目前已扩至 **16 系统 / 101 表**，达成 **BIRD mini-dev 11/11 全量覆盖**（SQLite 4 夹具 + `rms` 2 表 + MySQL 8.0.29 全部 11 套 BIRD 库：`bird_financial`、`bird_student_club`、`bird_formula_1`、`bird_california_schools`、`bird_superhero`、`bird_thrombosis_prediction`、`bird_debit_card_specializing`、`bird_codebase_community`、`bird_european_football_2`、`bird_card_games`、`bird_toxicology`）；30 系统 / 544 表为合成元数据检索压测目录（不造业务行）。16 库 75 题离线纯词法检索 68/75（11 库 90 题最新四本账 Live 实测 **85/90 = 94.44%**，产物 `out/golden_eval_v2_live_11db_phase6.json`；新接入 5 库补题与 16 库全量 Live 待后续统一重跑）。BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
-- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 346 项自动化单测（离线 CI 345 passed, 1 skipped）锁定。
+- **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 348 项自动化单测（离线 CI 347 passed, 1 skipped）锁定。
 - **生产控制**：尚无 HTTP 服务（Phase 17）及审计、预算、取消、模式漂移、行/列权限（Phase 18）。
 - **夹具已知边界**：`Q009`「今年每月」在 2026 年夹具数据可为 0 行；`Q037` 认证 `net_sales` 含 `PAID/SHIPPED` 口径过滤，对 `CANCELLED` 订单 `O0007` 返回 `-2318.13 CNY`（按规则不删认证过滤凑 gold）；`Q008` 合同头表无「审批中」状态，按配置信号拒绝。
 
@@ -183,6 +191,7 @@ src/enterprise_data_agent/
   - **阶段 6（已完成，2026-12-29）**：为 3 套最新 BIRD 库补齐 4 道真风险评测题（`CS04` 含空格/括号宽表列、`TP04` 临床检验 `AVG(ALB)`、`SH04` 超英身高 `AVG(height_cm)`、`SH05` 平行颜色 `candidate` 外键拒静默 JOIN，共 90 题），完成一轮干净的 11 库 90 题四本账 Live 评测（`out/golden_eval_v2_live_11db_phase6.json`）：**85/90 (94.44%)**，发现账 `67/71 (94.37%)` / 二次召回 `62/62 (100%)` / 执行选库 `65/65 (100%)` / Hybrid `N/A (http_402)`，决策账 `79/82 (96.34%)`，结果账 `79/82 (96.34%)`（`value_acc=62/64=96.88%`、`multi_turn=5/5`），红线账 **`20/20 (100%, 0 breaches)`**；4 道新真风险题 **4/4 全满**。
   - **阶段 7（已完成，2026-12-29）**：最终减法清理（删除 `umodel.py` 中 2 个已被 `_catalog_schema` 替代的零引用死函数 `_catalog_table_grains`/`_catalog_tables`，核查全仓 AST 零意外未用导入与提示词长度 `native=888 / legacy=1464`）、同步更新 `README.md`（保留架构图与核心流程）与 `progress.md`、全量门禁复检通过并 commit & push（`80e20a9`）。
   - **工程目录重构 批 A（已完成，2026-12-29）**：① 新建 `warehouse/`（主运行时地图 `warehouse/catalog_coexist.json` + 本地只读 SQLite `warehouse/sqlite/*.sqlite`），删除过渡冗余的 `testdata/catalog_with_rms.json` 与 `testdata/rms/`，`testdata/` 彻底退回纯单元测试夹具，`catalog.py` 报错文案同步为 `escapes catalog root`；② 考卷迁至 `benchmarks/golden_eval.json`，评测器从 `scripts/run_golden_eval.py` 收编为可安装模块 `src/enterprise_data_agent/eval/`（`python -m enterprise_data_agent.eval`），`scripts/build_rms_db.py` 参数化去掉本机绝对路径硬编码；③ 统一 `models/bird_financial/link/` 与 `models/bird_student_club/link/` 命名并在 `test_phase12.py` 守护；④ 运行缓存从 `out/` 拆至 `.cache/embeddings_cache.json`（已 `.gitignore`），同步更新 `Makefile`、`.env.example`（`test_phase14.py` 同步守护全 12 个环境变量防泄密）、`.github/workflows/test.yml`（CI 新增 `cli validate` 门禁）与 `README.md`。
+  - **工程代码模块解耦 批 B（已完成，2026-12-29）**：① 新增零内部依赖叶子模块 `src/enterprise_data_agent/config.py`，统一 `__main__.py`、`cli.py`、`eval/golden_eval.py` 的 3 份重复配置加载入口并补齐 `config/local.json` 嵌套覆盖与 JSON 顶层校验；② 将执行 `SELECT DISTINCT` 的 `sample_distinct_values` 从 `catalog/catalog.py` 下沉至 `connector.py`（保持 `connector.py` 零内部依赖）；③ 将离线新库接入流水线从 `catalog/` 拆分为独立包 `src/enterprise_data_agent/onboard/`（`ingest.py`、`semantic_compiler.py`、`profile.py`、`promote.py`），`catalog/` 仅留在线目录加载与 UModel 静态校验（`catalog.py`、`umodel.py`），且由 `test_phase12.py` 强制守护在线链路与 `onboard/` 互相零耦合；④ 瘦身两处大文件：`retrieve/retrieval.py`（907 → 567 行）拆出 `retrieve/embedding.py`（345 行），`agent/agent.py`（1330 → 1136 行）将 9 个工具的声明式 OpenAI JSON Schema 迁至 `agent/tools.py`（`build_default_tool_specs`）；⑤ `tests/test_phase12.py` 新增 AST 全仓零循环依赖守护与 `load_config` 回归测试；全量验证通过（Live MySQL `348 passed, 0 skipped`、离线 CI `347 passed, 1 skipped`、`cli validate` 0 errors、16 库检索基线 `68/75` 零退化）。
 
 ### Phase 17 — HTTP 服务（已暂缓，按需重启）
 

@@ -193,7 +193,8 @@ def test_profile_drafts_metrics_roles_and_identifiers_without_executing(tmp_path
 
 
 def test_profile_drafts_count_time_attributes_fk_hint_and_enrich(tmp_path):
-    from enterprise_data_agent.catalog import Catalog, enrich_proposals, profile_catalog
+    from enterprise_data_agent.catalog import Catalog
+    from enterprise_data_agent.onboard import enrich_proposals, profile_catalog
     from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
 
     db = tmp_path / "billing.sqlite"
@@ -285,7 +286,8 @@ def test_auto_ontology_upgrades_pk_identifier_pii_filter_bidirectional_and_batch
     4) 外键（含无物理 FK 的隐式推断）起草双向边，子表 FK=PK 时精确建议 one_to_one；
     5) enrich_proposals 携带 catalog 注释并覆盖 entity_set 与 entity_set_link；
     6) cli promote 支持目录批量升格 + --accept-suggested + --dest 归位。"""
-    from enterprise_data_agent.catalog import Catalog, enrich_proposals, profile_catalog
+    from enterprise_data_agent.catalog import Catalog
+    from enterprise_data_agent.onboard import enrich_proposals, profile_catalog
 
     db = tmp_path / "hr.sqlite"
     conn = sqlite3.connect(db)
