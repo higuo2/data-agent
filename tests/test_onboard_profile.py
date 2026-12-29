@@ -149,7 +149,7 @@ def test_profile_settings_are_bounded(catalog, config):
 
 
 def test_candidate_alias_changes_large_catalog_top5(config, tmp_path):
-    from test_phase6 import _load_generate
+    from test_retrieval_large_catalog import _load_generate
     root = _load_generate().write_fixture(tmp_path, CATALOG, PACK)
     catalog = Catalog.load(root / "catalog.json", umodel_pack=PACK)
     question = "QX7口径汇总"

@@ -80,7 +80,7 @@ flowchart TB
 
 ## 三、代码框架与分层
 
-仓库严格执行**单向分层依赖**（由 `tests/test_phase12.py` 自动化守护，含 AST 零循环依赖检测）：
+仓库严格执行**单向分层依赖**（由 `tests/test_architecture_layering.py` 自动化守护，含 AST 零循环依赖检测）：
 
 ```text
 在线问数链路：agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py / config.py

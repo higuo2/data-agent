@@ -66,6 +66,8 @@ def test_fixture_and_pack_live_outside_the_old_tree():
     assert (ROOT / "testdata" / "fixture" / "legacy" / "semantic_model.json").is_file()
     assert not (ROOT / "testdata" / "enterprise-data-agent-fixture").exists()
     assert (ROOT / "Makefile").is_file()
+    assert not list((ROOT / "tests").glob("test_phase*.py"))
+    assert not list((ROOT / "tests").glob("test_combo_*.py"))
 
 
 def test_zero_circular_imports_across_src():
