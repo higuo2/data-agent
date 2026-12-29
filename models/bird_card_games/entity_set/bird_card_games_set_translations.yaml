@@ -1,0 +1,19 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_set_translations
+  domain: bird_card_games
+  display_name: 系列翻译
+  reviewed_by: human_review_batch2
+spec:
+  description: 卡牌系列在不同语言下的翻译名称 | Translated names of card sets by language
+  canonical_key: bird_card_games.set_translations.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - language
+  - setCode
+  - translation
+  display_name: 系列翻译

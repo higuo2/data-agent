@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets_parentCode
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - parentCode
+  - 父系列代码
+  - Parent Set Code
+  - 上级系列代码
+  - Parent Code
+  field: bird_card_games.sets.parentCode
+  status: known
+  source: ontology_profile
+  description: The parent set code for set variations like promotions, guild kits,
+    etc. | 用于促销、公会套装等变体系列的父系列代码。

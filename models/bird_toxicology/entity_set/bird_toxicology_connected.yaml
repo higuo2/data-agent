@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_connected
+  domain: bird_toxicology
+  display_name: 原子连接
+  reviewed_by: human_review_batch2
+spec:
+  description: 原子间的键连接关系。Connectivity relationship between two atoms and their bond.
+  canonical_key: bird_toxicology.connected.atom_id
+  status: known
+  source: ontology_profile
+  attributes:
+  - bond_id
+  display_name: 原子连接

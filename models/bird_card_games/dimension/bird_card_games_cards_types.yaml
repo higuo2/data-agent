@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_types
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - types
+  - 所有卡牌类型
+  - 类型列表
+  - Card types
+  - Types list
+  field: bird_card_games.cards.types
+  status: known
+  source: ontology_profile
+  description: 卡牌的所有类型列表。 | A list of all card types of the card.

@@ -1,0 +1,19 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_rulings
+  domain: bird_card_games
+  display_name: 卡牌裁定
+  reviewed_by: human_review_batch2
+spec:
+  description: 卡牌的官方裁定与说明记录 | Official rulings and clarifications for cards
+  canonical_key: bird_card_games.rulings.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - date
+  - text
+  - uuid
+  display_name: 卡牌裁定

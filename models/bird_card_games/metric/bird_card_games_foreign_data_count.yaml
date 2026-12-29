@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_foreign_data_count
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - foreign_data_count
+  - 外语翻译记录数
+  - localized card entry count
+  - 翻译条目数
+  - foreign data row count
+  - 外语卡牌数
+  model: bird_card_games.foreign_data
+  measure: id
+  aggregation: count_distinct
+  grain: one row per card foreign language entry
+  status: known
+  source: ontology_profile
+  description: 记录数量（Foreign-language localized details of cards including name, type,
+    flavor text, and rules text. | 卡牌的外语本地化信息，包括名称、类型、风味文字和规则文字。）

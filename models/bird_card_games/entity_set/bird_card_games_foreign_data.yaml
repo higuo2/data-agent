@@ -1,0 +1,24 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_foreign_data
+  domain: bird_card_games
+  display_name: 卡牌外语翻译
+  reviewed_by: human_review_batch2
+spec:
+  description: Foreign-language localized details of cards including name, type, flavor
+    text, and rules text. | 卡牌的外语本地化信息，包括名称、类型、风味文字和规则文字。
+  canonical_key: bird_card_games.foreign_data.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - flavorText
+  - language
+  - multiverseid
+  - name
+  - text
+  - type
+  - uuid
+  display_name: 卡牌外语翻译

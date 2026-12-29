@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_convertedManaCost_avg
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - cards_convertedManaCost_avg
+  - convertedManaCost
+  - 法术力值
+  - 转换法术力费用
+  - Mana Value
+  - Converted Mana Cost
+  model: bird_card_games.cards
+  measure: convertedManaCost
+  aggregation: avg
+  grain: one row per card printing
+  status: known
+  source: ontology_profile
+  description: 卡牌的平均转换法术力费用 | Average converted mana cost of cards

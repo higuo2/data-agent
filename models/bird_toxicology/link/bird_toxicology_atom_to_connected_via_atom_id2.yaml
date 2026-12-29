@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_atom_to_connected_via_atom_id2
+  domain: bird_toxicology
+spec:
+  from: bird_toxicology.atom.atom_id
+  to: bird_toxicology.connected.atom_id2
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_toxicology.connected reference
+    bird_toxicology.atom; assign distinct role or keep candidate
+  aliases:
+  - 连接关系
+  - connectivity
+  - 原子连接
+  - 原子关联
+  description: 以该原子为终点的连接关系 Connectivity relationship involving this atom as second
+    atom

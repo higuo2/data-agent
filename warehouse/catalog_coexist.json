@@ -7281,6 +7281,1020 @@
           ]
         }
       ]
+    },
+    {
+      "system_id": "bird_card_games",
+      "description": "A Magic: The Gathering card game database storing card details, printings, sets, formats, rulings, and foreign language translations. | 一个万智牌卡牌游戏数据库，存储卡牌详情、印刷信息、系列、赛制、裁定和外语翻译。",
+      "engine": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "bird_card_games",
+      "user": "bird_ro",
+      "password_env": "BIRD_MYSQL_PASSWORD",
+      "tables": [
+        {
+          "name": "cards",
+          "description": "Individual Magic: The Gathering card printings with attributes such as artist, mana cost, rarity, and legality indicators. | 万智牌单张卡牌印刷版本，包含画师、法术力费用、稀有度及合法性指示等属性。",
+          "grain": "one row per card printing",
+          "columns": [
+            {
+              "name": "id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id number identifying the cards"
+            },
+            {
+              "name": "artist",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The name of the artist that illustrated the card art."
+            },
+            {
+              "name": "asciiName",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "ascii Name; The ASCII(opens new window) (Basic/128) code formatted card name with no special unicode characters."
+            },
+            {
+              "name": "availability",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A list of the card's available printing types.; Values: \"arena\", \"dreamcast\", \"mtgo\", \"paper\", \"shandalar\""
+            },
+            {
+              "name": "borderColor",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "border Color; The color of the card border.; Values: \"black\", \"borderless\", \"gold\", \"silver\", \"white\""
+            },
+            {
+              "name": "cardKingdomFoilId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "card Kingdom Foil Id; Values: commonsense evidence:cardKingdomFoilId, when paired with cardKingdomId that is not Null, is incredibly powerful."
+            },
+            {
+              "name": "cardKingdomId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "card Kingdom Id; Values: A list of all the colors in the color indicator"
+            },
+            {
+              "name": "colorIdentity",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "color Identity; A list of all the colors found in manaCost, colorIndicator, and text"
+            },
+            {
+              "name": "colorIndicator",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "color Indicator; A list of all the colors in the color indicator (The symbol prefixed to a card's types)."
+            },
+            {
+              "name": "colors",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A list of all the colors in manaCost and colorIndicator.; Values: Some cards may not have values, such as cards with \"Devoid\" in its text."
+            },
+            {
+              "name": "convertedManaCost",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": "converted Mana Cost; The converted mana cost of the card. Use the manaValue property.; Values: if value is higher, it means that this card cost more converted mana"
+            },
+            {
+              "name": "duelDeck",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "duel Deck; The indicator for which duel deck the card is in."
+            },
+            {
+              "name": "edhrecRank",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "rec Rank in edh; The card rank on EDHRec"
+            },
+            {
+              "name": "faceConvertedManaCost",
+              "type": "double",
+              "nullable": true,
+              "primary_key": false,
+              "description": "face Converted Mana Cost; The converted mana cost or mana value for the face for either half or part of the card.; Values: if value is higher, it means that this card cost more converted mana for the face"
+            },
+            {
+              "name": "faceName",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "face Name; The name on the face of the card."
+            },
+            {
+              "name": "flavorName",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "flavor Name; The promotional card name printed above the true card name on special cards that has no game function."
+            },
+            {
+              "name": "flavorText",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "flavor Text; The italicized text found below the rules text that has no game function."
+            },
+            {
+              "name": "frameEffects",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "frame Effects; The visual frame effects.; Values: \"colorshifted\", \"companion\", \"compasslanddfc\", \"devoid\", \"draft\", \"etched\", \"extendedart\", \"fullart\", \"inverted\", \"legendary\", \"lesson\", \"miracle\", \"mooneldrazidfc\", \"nyxtouched\", \"originpwdfc\", \"showcase\", \"snow\", \"sunmoondfc\", \"textless\", \"tombstone\", \"waxingandwaningmoondfc\""
+            },
+            {
+              "name": "frameVersion",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "frame Version; The version of the card frame style.; Values: \"1993\", \"1997\", \"2003\", \"2015\", \"future\""
+            },
+            {
+              "name": "hand",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The starting maximum hand size total modifier.; Values: A + or - character precedes an integer. commonsense evidence:positive maximum hand size: +1, +2, ....negative maximum hand size: -1, ....neural maximum hand size: 0...."
+            },
+            {
+              "name": "hasAlternativeDeckLimit",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "has Alternative Deck Limit; If the card allows a value other than 4 copies in a deck.; Values: 0: disallow 1: allow"
+            },
+            {
+              "name": "hasContentWarning",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "has Content Warning; If the card marked by Wizards of the Coast (opens new window) for having sensitive content. See this official article (opens new window) for more information.; Values: 0: doesn't have 1: has sensitve content or Wizards of the Coastcommonsense evidence:Cards with this property may have missing or degraded properties and values."
+            },
+            {
+              "name": "hasFoil",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "has Foil; If the card can be found in foil; Values: 0: cannot be found 1: can be found"
+            },
+            {
+              "name": "hasNonFoil",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "has Non Foil; If the card can be found in non-foil; Values: 0: cannot be found 1: can be found"
+            },
+            {
+              "name": "isAlternative",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Alternative; If the card is an alternate variation to an original printing; Values: 0: is not 1: is"
+            },
+            {
+              "name": "isFullArt",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Full Art; If the card has full artwork.; Values: 0: doesn't have, 1: has full artwork"
+            },
+            {
+              "name": "isOnlineOnly",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Online Only; If the card is only available in online game variations.; Values: 0: is not 1: is"
+            },
+            {
+              "name": "isOversized",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Oversized; If the card is oversized.; Values: 0: is not 1: is"
+            },
+            {
+              "name": "isPromo",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Promotion; If the card is a promotional printing.; Values: 0: is not 1: is"
+            },
+            {
+              "name": "isReprint",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Reprint; If the card has been reprinted.; Values: 0: has not 1: has not been"
+            },
+            {
+              "name": "isReserved",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Reserved; If the card is on the Magic: The Gathering Reserved List (opens new window); Values: If the card is on the Magic, it will appear in The Gathering Reserved List"
+            },
+            {
+              "name": "isStarter",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Starter; If the card is found in a starter deck such as Planeswalker/Brawl decks.; Values: 0: is not 1: is"
+            },
+            {
+              "name": "isStorySpotlight",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Story Spotlight; If the card is a Story Spotlight card.; Values: 0: is not 1: is"
+            },
+            {
+              "name": "isTextless",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Text less; If the card does not have a text box.; Values: commonsense evidence:0: has a text box;1: doesn't have a text box;"
+            },
+            {
+              "name": "isTimeshifted",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Time shifted; If the card is time shifted; Values: commonsense evidence:If the card is \"timeshifted\", a feature of certain sets where a card will have a different frameVersion."
+            },
+            {
+              "name": "keywords",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A list of keywords found on the card."
+            },
+            {
+              "name": "layout",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The type of card layout. For a token card, this will be \"token\""
+            },
+            {
+              "name": "leadershipSkills",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "leadership Skills; A list of formats the card is legal to be a commander in"
+            },
+            {
+              "name": "life",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The starting life total modifier. A plus or minus character precedes an integer."
+            },
+            {
+              "name": "loyalty",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The starting loyalty value of the card.; Values: Used only on cards with \"Planeswalker\" in its types. empty means unkown"
+            },
+            {
+              "name": "manaCost",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "mana Cost; The mana cost of the card wrapped in brackets for each value.; Values: commonsense evidence:manaCost is unconverted mana cost"
+            },
+            {
+              "name": "mcmId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "mcmMetaId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "mtgArenaId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "mtgjsonV4Id",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "mtgoFoilId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "mtgoId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "multiverseId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The name of the card.; Values: Cards with multiple faces, like \"Split\" and \"Meld\" cards are given a delimiter."
+            },
+            {
+              "name": "number",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The number of the card"
+            },
+            {
+              "name": "originalReleaseDate",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "original Release Date; Values: The original release date in ISO 8601(opens new window) format for a promotional card printed outside of a cycle window, such as Secret Lair Drop promotions."
+            },
+            {
+              "name": "originalText",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "original Text; Values: The text on the card as originally printed."
+            },
+            {
+              "name": "originalType",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "original Type; Values: The type of the card as originally printed. Includes any supertypes and subtypes."
+            },
+            {
+              "name": "otherFaceIds",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "other Face Ids; Values: A list of card UUID's to this card's counterparts, such as transformed or melded faces."
+            },
+            {
+              "name": "power",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The power of the card.; Values: commonsense evidence:∞ means infinite powernull or * refers to unknown power"
+            },
+            {
+              "name": "printings",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A list of set printing codes the card was printed in, formatted in uppercase."
+            },
+            {
+              "name": "promoTypes",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "promo Types; A list of promotional types for a card.; Values: \"arenaleague\", \"boosterfun\", \"boxtopper\", \"brawldeck\", \"bundle\", \"buyabox\", \"convention\", \"datestamped\", \"draculaseries\", \"draftweekend\", \"duels\", \"event\", \"fnm\", \"gameday\", \"gateway\", \"giftbox\", \"gilded\", \"godzillaseries\", \"instore\", \"intropack\", \"jpwalker\", \"judgegift\", \"league\", \"mediainsert\", \"neonink\", \"openhouse\", \"planeswalkerstamped\", \"playerrewards\", \"playpromo\", \"premiereshop\", \"prerelease\", \"promopack\", \"release\", \"setpromo\", \"stamped\", \"textured\", \"themepack\", \"thick\", \"tourney\", \"wizardsplaynetwork\""
+            },
+            {
+              "name": "purchaseUrls",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "purchase Urls; Links that navigate to websites where the card can be purchased."
+            },
+            {
+              "name": "rarity",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The card printing rarity."
+            },
+            {
+              "name": "scryfallId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "scryfallIllustrationId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "scryfallOracleId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: NOT USEFUL"
+            },
+            {
+              "name": "setCode",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Set Code; The set printing code that the card is from."
+            },
+            {
+              "name": "side",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The identifier of the card side.; Values: Used on cards with multiple faces on the same card.commonsense evidence:if this value is empty, then it means this card doesn't have multiple faces on the same card."
+            },
+            {
+              "name": "subtypes",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A list of card subtypes found after em-dash."
+            },
+            {
+              "name": "supertypes",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "super types; A list of card supertypes found before em-dash.; Values: commonsense evidence:list of all types should be the union of subtypes and supertypes"
+            },
+            {
+              "name": "tcgplayerProductId",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "tcg player ProductId"
+            },
+            {
+              "name": "text",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The rules text of the card."
+            },
+            {
+              "name": "toughness",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The toughness of the card."
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The type of the card as visible, including any supertypes and subtypes.; Values: \"Artifact\", \"Card\", \"Conspiracy\", \"Creature\", \"Dragon\", \"Dungeon\", \"Eaturecray\", \"Elemental\", \"Elite\", \"Emblem\", \"Enchantment\", \"Ever\", \"Goblin\", \"Hero\", \"Instant\", \"Jaguar\", \"Knights\", \"Land\", \"Phenomenon\", \"Plane\", \"Planeswalker\", \"Scariest\", \"Scheme\", \"See\", \"Sorcery\", \"Sticker\", \"Summon\", \"Token\", \"Tribal\", \"Vanguard\", \"Wolf\", \"You’ll\", \"instant\""
+            },
+            {
+              "name": "types",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A list of all card types of the card, including Un‑sets and gameplay variants."
+            },
+            {
+              "name": "uuid",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": false,
+              "description": "The universal unique identifier (v5) generated by MTGJSON. Each entry is unique.; Values: NOT USEFUL"
+            },
+            {
+              "name": "variations",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            },
+            {
+              "name": "watermark",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The name of the watermark on the card."
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "foreign_data",
+          "description": "Foreign-language localized details of cards including name, type, flavor text, and rules text. | 卡牌的外语本地化信息，包括名称、类型、风味文字和规则文字。",
+          "grain": "one row per card foreign language entry",
+          "columns": [
+            {
+              "name": "id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id number identifying this row of data"
+            },
+            {
+              "name": "flavorText",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "flavor Text; The foreign flavor text of the card."
+            },
+            {
+              "name": "language",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The foreign language of card."
+            },
+            {
+              "name": "multiverseid",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The foreign multiverse identifier of the card."
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The foreign name of the card."
+            },
+            {
+              "name": "text",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The foreign text ruling of the card."
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The foreign type of the card. Includes any supertypes and subtypes."
+            },
+            {
+              "name": "uuid",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "legalities",
+          "description": "Legality status of a card in various play formats such as Standard, Modern, or Commander. | 卡牌在各种赛制（如标准、近代、指挥官）中的合法性状态。",
+          "grain": "one row per card format legality",
+          "columns": [
+            {
+              "name": "id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id identifying this legality"
+            },
+            {
+              "name": "format",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "format of play; Values: each value refers to different rules to play"
+            },
+            {
+              "name": "status",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "Values: • legal• banned• restricted"
+            },
+            {
+              "name": "uuid",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "rulings",
+          "description": "Official rulings and clarifications for a card, including dates and explanatory text. | 卡牌的官方裁定与说明，包括日期和解释文字。",
+          "grain": "one row per card ruling",
+          "columns": [
+            {
+              "name": "id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id identifying this ruling"
+            },
+            {
+              "name": "date",
+              "type": "date",
+              "nullable": true,
+              "primary_key": false,
+              "description": "date"
+            },
+            {
+              "name": "text",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "description about this ruling"
+            },
+            {
+              "name": "uuid",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": ""
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "set_translations",
+          "description": "Translated names of card sets for different languages. | 卡牌系列在不同语言下的翻译名称。",
+          "grain": "one row per set language translation",
+          "columns": [
+            {
+              "name": "id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id identifying this set"
+            },
+            {
+              "name": "language",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "language of this card"
+            },
+            {
+              "name": "setCode",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "set code; the set code for this set"
+            },
+            {
+              "name": "translation",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "translation of this card"
+            }
+          ],
+          "foreign_keys": []
+        },
+        {
+          "name": "sets",
+          "description": "Magic: The Gathering expansion sets with metadata such as release date, block, set size, and booster composition. | 万智牌扩展系列，包含发行日期、环境、系列规模及补充包构成等元数据。",
+          "grain": "one row per set",
+          "columns": [
+            {
+              "name": "id",
+              "type": "int",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id identifying this set"
+            },
+            {
+              "name": "baseSetSize",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "base Set Size; The number of cards in the set."
+            },
+            {
+              "name": "block",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The block name the set was in."
+            },
+            {
+              "name": "booster",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "A breakdown of possibilities and weights of cards in a booster pack."
+            },
+            {
+              "name": "code",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": false,
+              "description": "The set code for the set."
+            },
+            {
+              "name": "isFoilOnly",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Foil Only; If the set is only available in foil."
+            },
+            {
+              "name": "isForeignOnly",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Foreign Only; If the set is available only outside the United States of America."
+            },
+            {
+              "name": "isNonFoilOnly",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Non Foil Only; If the set is only available in non-foil."
+            },
+            {
+              "name": "isOnlineOnly",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Online Only; If the set is only available in online game variations."
+            },
+            {
+              "name": "isPartialPreview",
+              "type": "int",
+              "nullable": false,
+              "primary_key": false,
+              "description": "is Partial Preview; If the set is still in preview (spoiled). Preview sets do not have complete data."
+            },
+            {
+              "name": "keyruneCode",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "keyrune Code; The matching Keyrune code for set image icons."
+            },
+            {
+              "name": "mcmId",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "magic card market id; The Magic Card Marketset identifier."
+            },
+            {
+              "name": "mcmIdExtras",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "magic card market ID Extras; The split Magic Card Market set identifier if a set is printed in two sets. This identifier represents the second set's identifier."
+            },
+            {
+              "name": "mcmName",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "magic card market name"
+            },
+            {
+              "name": "mtgoCode",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "magic the gathering online code; The set code for the set as it appears on Magic: The Gathering Online; Values: commonsense evidence:if the value is null or empty, then it doesn't appear on Magic: The Gathering Online"
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The name of the set."
+            },
+            {
+              "name": "parentCode",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "parent Code; The parent set code for set variations like promotions, guild kits, etc."
+            },
+            {
+              "name": "releaseDate",
+              "type": "date",
+              "nullable": true,
+              "primary_key": false,
+              "description": "release Date; The release date in ISO 8601 format for the set."
+            },
+            {
+              "name": "tcgplayerGroupId",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "tcg player Group Id; The group identifier of the set on TCGplayer"
+            },
+            {
+              "name": "totalSetSize",
+              "type": "int",
+              "nullable": true,
+              "primary_key": false,
+              "description": "total Set Size; The total number of cards in the set, including promotional and related supplemental products but excluding Alchemy modifications - however those cards are included in the set itself."
+            },
+            {
+              "name": "type",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "The expansion type of the set.; Values: \"alchemy\", \"archenemy\", \"arsenal\", \"box\", \"commander\", \"core\", \"draft_innovation\", \"duel_deck\", \"expansion\", \"from_the_vault\", \"funny\", \"masterpiece\", \"masters\", \"memorabilia\", \"planechase\", \"premium_deck\", \"promo\", \"spellbook\", \"starter\", \"token\", \"treasure_chest\", \"vanguard\""
+            }
+          ],
+          "foreign_keys": []
+        }
+      ]
+    },
+    {
+      "system_id": "bird_toxicology",
+      "description": "A chemical toxicology database storing molecules, their atoms, chemical bonds, atom-bond connectivity, and carcinogenicity labels. 化学毒理学数据库，包含分子、原子、化学键连接关系及致癌性标签。",
+      "engine": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "bird_toxicology",
+      "user": "bird_ro",
+      "password_env": "BIRD_MYSQL_PASSWORD",
+      "tables": [
+        {
+          "name": "atom",
+          "description": "Atom entity recording element type and belonging molecule. 原子实体，记录元素类型和所属分子。",
+          "grain": "one row per atom",
+          "columns": [
+            {
+              "name": "atom_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": "atom id; the unique id of atoms"
+            },
+            {
+              "name": "molecule_id",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": "molecule id; identifying the molecule to which the atom belongs; Values: commonsense evidence:TRXXX_i represents ith atom of molecule TRXXX"
+            },
+            {
+              "name": "element",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "the element of the toxicology; Values:  cl: chlorine c: carbon h: hydrogen o: oxygen s: sulfur n: nitrogen p: phosphorus na: sodium br: bromine f: fluorine i: iodine sn: Tin pb: lead te: tellurium ca: Calcium"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "molecule_id",
+              "references_table": "molecule",
+              "references_column": "molecule_id"
+            }
+          ]
+        },
+        {
+          "name": "bond",
+          "description": "Chemical bond entity representing bond type and containing molecule. 化学键实体，表示键类型和所属分子。",
+          "grain": "one row per bond",
+          "columns": [
+            {
+              "name": "bond_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": "unique id representing bonds; Values: TRxxx_A1_A2:TRXXX refers to which moleculeA1 and A2 refers to which atom"
+            },
+            {
+              "name": "molecule_id",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": "identifying the molecule in which the bond appears"
+            },
+            {
+              "name": "bond_type",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "type of the bond; Values: commonsense evidence:-: single bond'=': double bond'#': triple bond"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "molecule_id",
+              "references_table": "molecule",
+              "references_column": "molecule_id"
+            }
+          ]
+        },
+        {
+          "name": "connected",
+          "description": "Connectivity relationship between two atoms and their bond. 两个原子及其化学键之间的连接关系。",
+          "grain": "one row per atom-atom bond connection",
+          "columns": [
+            {
+              "name": "atom_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": "atom id; id of the first atom"
+            },
+            {
+              "name": "atom_id2",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": "atom id 2; id of the second atom"
+            },
+            {
+              "name": "bond_id",
+              "type": "varchar",
+              "nullable": true,
+              "primary_key": false,
+              "description": "bond id; bond id representing bond between two atoms"
+            }
+          ],
+          "foreign_keys": [
+            {
+              "column": "atom_id",
+              "references_table": "atom",
+              "references_column": "atom_id"
+            },
+            {
+              "column": "atom_id2",
+              "references_table": "atom",
+              "references_column": "atom_id"
+            },
+            {
+              "column": "bond_id",
+              "references_table": "bond",
+              "references_column": "bond_id"
+            }
+          ]
+        },
+        {
+          "name": "molecule",
+          "description": "Molecule entity with unique identifier and carcinogenicity label. 分子实体，具有唯一标识符和致癌性标签。",
+          "grain": "one row per molecule",
+          "columns": [
+            {
+              "name": "molecule_id",
+              "type": "varchar",
+              "nullable": false,
+              "primary_key": true,
+              "description": "molecule id; unique id of molecule; Values: \"+\" --> this molecule / compound is carcinogenic'-' this molecule is not / compound carcinogenic"
+            },
+            {
+              "name": "label",
+              "type": "text",
+              "nullable": true,
+              "primary_key": false,
+              "description": "whether this molecule is carcinogenic or not"
+            }
+          ],
+          "foreign_keys": []
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,18 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_atom
+  domain: bird_toxicology
+  display_name: 原子
+  reviewed_by: human_review_batch2
+spec:
+  description: 原子实体，记录元素类型和所属分子。Atom entity recording element type and belonging molecule.
+  canonical_key: bird_toxicology.atom.atom_id
+  status: known
+  source: ontology_profile
+  attributes:
+  - molecule_id
+  - element
+  display_name: 原子

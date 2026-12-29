@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_legalities_count
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - legalities_count
+  - 合法性记录数
+  - legality entry count
+  - 赛制合法性条目数
+  - card legality count
+  - 合法性数量
+  model: bird_card_games.legalities
+  measure: id
+  aggregation: count_distinct
+  grain: one row per card format legality
+  status: known
+  source: ontology_profile
+  description: 记录数量（Legality status of a card in various play formats such as Standard,
+    Modern, or Commander. | 卡牌在各种赛制（如标准、近代、指挥官）中的合法性状态。）

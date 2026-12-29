@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_legalities_status
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - status
+  - Legal
+  - Banned
+  - Restricted
+  - 合法性状态
+  - legality status
+  - 状态
+  field: bird_card_games.legalities.status
+  status: known
+  source: ontology_profile
+  value_labels:
+    Legal:
+    - 合法
+    - Legal
+    Banned:
+    - 禁用
+    - Banned
+    Restricted:
+    - 限制
+    - Restricted
+  description: 'Values: • legal• banned• restricted. | 赛制合法性状态：合法、禁用、限制。'

@@ -1,0 +1,27 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_isTextless
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - isTextless
+  - 无文字框标志
+  - 无文本框标志
+  - Textless flag
+  - Is textless
+  field: bird_card_games.cards.isTextless
+  status: known
+  source: ontology_profile
+  value_labels:
+    '0':
+    - 否
+    - 'No'
+    '1':
+    - 是
+    - 'Yes'
+  description: '是否无文字框。 Values: 0: 有文字框 1: 无文字框 | If the card does not have a text
+    box.'

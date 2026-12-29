@@ -1,0 +1,19 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_bond
+  domain: bird_toxicology
+  display_name: 化学键
+  reviewed_by: human_review_batch2
+spec:
+  description: 化学键实体，表示键类型和所属分子。Chemical bond entity representing bond type and containing
+    molecule.
+  canonical_key: bird_toxicology.bond.bond_id
+  status: known
+  source: ontology_profile
+  attributes:
+  - molecule_id
+  - bond_type
+  display_name: 化学键

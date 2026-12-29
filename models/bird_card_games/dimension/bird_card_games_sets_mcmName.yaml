@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets_mcmName
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - mcmName
+  - MCM系列名称
+  - 魔术卡市场系列名
+  - MCM Name
+  - Magic Card Market Name
+  field: bird_card_games.sets.mcmName
+  status: known
+  source: ontology_profile
+  description: 魔术卡市场的系列名称。 | The Magic Card Market set name.

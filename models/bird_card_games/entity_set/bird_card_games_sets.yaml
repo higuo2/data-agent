@@ -1,0 +1,37 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets
+  domain: bird_card_games
+  display_name: 系列
+  reviewed_by: human_review_batch2
+spec:
+  description: 万智牌扩展系列实体，包含发行日期、环境、系列规模及补充包构成等元数据。 | MTG expansion set entity with
+    metadata such as release date, block, set size, and booster composition.
+  canonical_key: bird_card_games.sets.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - baseSetSize
+  - block
+  - booster
+  - code
+  - isFoilOnly
+  - isForeignOnly
+  - isNonFoilOnly
+  - isOnlineOnly
+  - isPartialPreview
+  - keyruneCode
+  - mcmId
+  - mcmIdExtras
+  - mcmName
+  - mtgoCode
+  - name
+  - parentCode
+  - releaseDate
+  - tcgplayerGroupId
+  - totalSetSize
+  - type
+  display_name: 系列

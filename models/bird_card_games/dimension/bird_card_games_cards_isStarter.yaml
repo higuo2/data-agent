@@ -1,0 +1,27 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_isStarter
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - isStarter
+  - 新手包标志
+  - 起始牌标志
+  - Starter deck flag
+  - Is starter
+  field: bird_card_games.cards.isStarter
+  status: known
+  source: ontology_profile
+  value_labels:
+    '0':
+    - 否
+    - 'No'
+    '1':
+    - 是
+    - 'Yes'
+  description: '是否为新手包/起始牌。 Values: 0: 否 1: 是 | If the card is found in a starter
+    deck.'

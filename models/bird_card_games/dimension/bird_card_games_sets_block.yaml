@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets_block
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - block
+  - 环境
+  - 系列环境
+  - Block
+  - Block Name
+  field: bird_card_games.sets.block
+  status: known
+  source: ontology_profile
+  description: 系列所属的环境名称。 | The block name the set was in.

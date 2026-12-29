@@ -1,0 +1,16 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: value_b
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  value: b
+  candidate_roles:
+  - bird_card_games_cards_duelDeck
+  - bird_card_games_cards_side
+  clarification_question: 你说的“{value}”是指哪一列？
+  status: known
+  source: ontology_profile

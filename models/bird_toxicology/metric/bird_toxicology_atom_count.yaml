@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_atom_count
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - atom_count
+  - 原子数量
+  - 原子记录数
+  - 原子计数
+  - Atom Count
+  - Number of Atoms
+  model: bird_toxicology.atom
+  measure: atom_id
+  aggregation: count_distinct
+  grain: one row per atom
+  status: known
+  source: ontology_profile
+  description: 记录数量（原子实体，记录元素类型和所属分子。Atom entity recording element type and belonging
+    molecule.）

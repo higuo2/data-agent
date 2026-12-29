@@ -1,0 +1,20 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_legalities
+  domain: bird_card_games
+  display_name: 赛制合法性
+  reviewed_by: human_review_batch2
+spec:
+  description: Legality status of a card in various play formats such as Standard,
+    Modern, or Commander. | 卡牌在各种赛制（如标准、近代、指挥官）中的合法性状态。
+  canonical_key: bird_card_games.legalities.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - format
+  - status
+  - uuid
+  display_name: 赛制合法性

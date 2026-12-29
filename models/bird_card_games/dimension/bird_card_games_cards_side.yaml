@@ -1,0 +1,41 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_side
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - side
+  - a
+  - b
+  - c
+  - d
+  - e
+  - 卡面面
+  - 面标识
+  - Side
+  - Card side
+  field: bird_card_games.cards.side
+  status: known
+  source: ontology_profile
+  value_labels:
+    a:
+    - A面
+    - Side A
+    b:
+    - B面
+    - Side B
+    c:
+    - C面
+    - Side C
+    d:
+    - D面
+    - Side D
+    e:
+    - E面
+    - Side E
+  description: 多面卡牌的侧面标识，空值表示单面卡。 | The identifier of the card side; empty if card
+    has no multiple faces.

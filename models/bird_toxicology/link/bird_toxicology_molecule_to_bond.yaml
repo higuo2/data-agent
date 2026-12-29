@@ -1,0 +1,19 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_molecule_to_bond
+  domain: bird_toxicology
+spec:
+  from: bird_toxicology.molecule.molecule_id
+  to: bird_toxicology.bond.molecule_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 化学键
+  - bond
+  - 键
+  - 连接键
+  description: 分子中的化学键实体 Chemical bond entity within a molecule

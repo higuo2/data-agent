@@ -1,0 +1,38 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_borderColor
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - borderColor
+  - black
+  - white
+  - borderless
+  - silver
+  - gold
+  - 边框颜色
+  - Border Color
+  field: bird_card_games.cards.borderColor
+  status: known
+  source: ontology_profile
+  value_labels:
+    black:
+    - 黑色
+    - Black
+    borderless:
+    - 无边框
+    - Borderless
+    gold:
+    - 金色
+    - Gold
+    silver:
+    - 银色
+    - Silver
+    white:
+    - 白色
+    - White
+  description: 卡牌边框的颜色。 | The color of the card border.

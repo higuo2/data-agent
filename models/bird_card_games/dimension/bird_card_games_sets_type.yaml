@@ -1,0 +1,86 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets_type
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - type
+  - 系列类型
+  - Set Type
+  - 扩展类型
+  - Expansion Type
+  field: bird_card_games.sets.type
+  status: known
+  source: ontology_profile
+  value_labels:
+    alchemy:
+    - 炼金
+    - Alchemy
+    archenemy:
+    - 魔王
+    - Archenemy
+    arsenal:
+    - 武器库
+    - Arsenal
+    box:
+    - 盒装
+    - Box
+    commander:
+    - 指挥官
+    - Commander
+    core:
+    - 核心
+    - Core
+    draft_innovation:
+    - 轮抽创新
+    - Draft Innovation
+    duel_deck:
+    - 对决套牌
+    - Duel Deck
+    expansion:
+    - 扩展
+    - Expansion
+    from_the_vault:
+    - 秘库
+    - From the Vault
+    funny:
+    - 搞笑
+    - Funny
+    masterpiece:
+    - 杰作
+    - Masterpiece
+    masters:
+    - 大师
+    - Masters
+    memorabilia:
+    - 纪念品
+    - Memorabilia
+    planechase:
+    - 竞逐时空
+    - Planechase
+    premium_deck:
+    - 高级套牌
+    - Premium Deck
+    promo:
+    - 促销
+    - Promo
+    spellbook:
+    - 法术书
+    - Spellbook
+    starter:
+    - 入门
+    - Starter
+    token:
+    - 衍生物
+    - Token
+    treasure_chest:
+    - 宝箱
+    - Treasure Chest
+    vanguard:
+    - 先锋
+    - Vanguard
+  description: The expansion type of the set. | 系列的扩展类型。

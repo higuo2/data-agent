@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_flavorName
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - flavorName
+  - 风味名称
+  - 促销名称
+  - Flavor Name
+  - 推广名称
+  field: bird_card_games.cards.flavorName
+  status: known
+  source: ontology_profile
+  description: 特殊卡牌上方印刷的促销名称，无游戏功能 | Promotional card name printed above the true
+    name on special cards, no game function

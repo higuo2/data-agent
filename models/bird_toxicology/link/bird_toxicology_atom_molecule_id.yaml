@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_atom_molecule_id
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  from: bird_toxicology.atom.molecule_id
+  to: bird_toxicology.molecule.molecule_id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 分子
+  - Molecule
+  - 分子信息
+  - 分子实体
+  description: 原子所属的分子实体 | Molecule entity that the atom belongs to

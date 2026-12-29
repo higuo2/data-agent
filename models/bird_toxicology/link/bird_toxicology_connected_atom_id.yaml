@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_connected_atom_id
+  domain: bird_toxicology
+spec:
+  from: bird_toxicology.connected.atom_id
+  to: bird_toxicology.atom.atom_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_toxicology.connected reference
+    bird_toxicology.atom; assign distinct role or keep candidate
+  aliases:
+  - 原子
+  - atom
+  - 化学原子
+  - 元素原子
+  description: 连接关系中的第一个原子实体 First atom entity in a connectivity relationship

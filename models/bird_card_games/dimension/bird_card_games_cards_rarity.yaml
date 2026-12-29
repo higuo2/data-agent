@@ -1,0 +1,34 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_rarity
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - rarity
+  - uncommon
+  - common
+  - rare
+  - mythic
+  - 稀有度
+  - 稀有等级
+  field: bird_card_games.cards.rarity
+  status: known
+  source: ontology_profile
+  value_labels:
+    common:
+    - 普通
+    - common
+    uncommon:
+    - 非普通
+    - uncommon
+    rare:
+    - 稀有
+    - rare
+    mythic:
+    - 秘稀
+    - mythic
+  description: The card printing rarity. | 卡牌印刷稀有度。

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_faceConvertedManaCost_avg
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - cards_faceConvertedManaCost_avg
+  - faceConvertedManaCost
+  - 面法术力值
+  - Face Mana Value
+  - 单面法术力值
+  - 面转换法术力费用
+  model: bird_card_games.cards
+  measure: faceConvertedManaCost
+  aggregation: avg
+  grain: one row per card printing
+  status: known
+  source: ontology_profile
+  description: 卡牌单面部分的平均转换法术力费用 | Average converted mana cost for the face of a card

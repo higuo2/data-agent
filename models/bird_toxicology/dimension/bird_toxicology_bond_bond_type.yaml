@@ -1,0 +1,32 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_bond_bond_type
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - bond_type
+  - '-'
+  - '='
+  - '#'
+  - 键类型
+  - 化学键类型
+  - 键型
+  - Bond Type
+  field: bird_toxicology.bond.bond_type
+  status: known
+  source: ontology_profile
+  value_labels:
+    '-':
+    - 单键
+    - Single Bond
+    '=':
+    - 双键
+    - Double Bond
+    '#':
+    - 三键
+    - Triple Bond
+  description: 化学键的类型（单键、双键、三键）。The type of the chemical bond (single, double, triple).

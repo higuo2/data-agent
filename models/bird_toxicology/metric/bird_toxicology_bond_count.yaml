@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_bond_count
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - bond_count
+  - 化学键数量
+  - 键记录数
+  - 键计数
+  - Bond Count
+  - Number of Bonds
+  model: bird_toxicology.bond
+  measure: bond_id
+  aggregation: count_distinct
+  grain: one row per bond
+  status: known
+  source: ontology_profile
+  description: 记录数量（化学键实体，表示键类型和所属分子。Chemical bond entity representing bond type and
+    containing molecule.）

@@ -3,7 +3,7 @@
 基于 **UModel 语义层 + 对象图计划生成器 + 纯 Python 多步 Agent** 实现的智能问数 Data Agent。
 
 - **模型不写 SQL**：大模型只提交含认证对象/指标/维度/过滤的 `SemanticRequest`，物理表、JOIN 路径、认证口径过滤与方言 SQL 全部由计划生成器与只读 Connector 确定性产出。
-- **一套 Agent 适配多系统多引擎**：当前已实测 **SQLite + MySQL 8.0.29 共 14 套业务系统 / 91 张真实表**同目录共存（覆盖 CRM、合同、销售、财务、招聘、银行、社团、F1 赛车、加州教育宽表、超级英雄目录、临床血栓医疗宽表、加油站借记卡消费、技术问答社区、欧洲足球 115 列宽表），另以 **30 系统 / 544 表合成元数据目录**压测检索抗干扰能力；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
+- **一套 Agent 适配多系统多引擎**：当前已实测 **SQLite + MySQL 8.0.29 共 16 套业务系统 / 101 张真实表**同目录共存（完整覆盖 **BIRD mini-dev 11/11 全部 MySQL 库** + CRM/合同/销售/财务/招聘 5 套 SQLite 库，跨金融、教育、医疗、体育、社交、卡牌、化学毒理等 16 个领域），另以 **30 系统 / 544 表合成元数据目录**压测检索抗干扰能力；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
 - **纯 Python 原生实现**：不依赖 LangGraph 等编排框架，核心循环、工具注册、原生 Function Calling、会话记忆、计划编译、安全校验与执行器全部手写可控。
 
 > 详细阶段进度与评测记录见 [`progress.md`](progress.md)，开发与安全红线见 [`AGENTS.md`](AGENTS.md)。
@@ -96,7 +96,7 @@ agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connecto
 | `src/enterprise_data_agent/eval/` | 多引擎 Golden Eval v2 评测器（`python -m enterprise_data_agent.eval`，四本账独立计分：`Discovery` / `Decision` / `Outcome` / `Redline`） |
 | `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
 | `warehouse/` | 主运行时数据源地图（`catalog_coexist.json`）与本地只读 SQLite 仓库（`sqlite/*.sqlite`），与单测夹具 `testdata/` 彻底解耦 |
-| `models/` | 版本化 UModel YAML 模型包（全系统统一 `link/` 目录规范，当前共存 14 个真实系统 / 91 张表） |
+| `models/` | 版本化 UModel YAML 模型包（全系统统一 `link/` 目录规范，当前共存 16 个真实系统 / 101 张表，含 BIRD mini-dev 11/11 全量） |
 | `benchmarks/` | 正式多引擎评测考卷（`golden_eval.json`） |
 | `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、安全上限与工具提示词；运行缓存落 `.cache/`，无自然语言路由词表、无密钥及业务硬编码） |
 
@@ -150,7 +150,7 @@ PYTHONPATH=src python -m enterprise_data_agent \
 # 运行离线自动化测试（零 API key、零外网依赖；配置 BIRD_MYSQL_* 后自动连真 MySQL 跑全量）
 pytest
 
-# 校验 14 系统 / 91 表模型包与主运行时目录一致性
+# 校验 16 系统 / 101 表模型包与主运行时目录一致性
 PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json
 
 # 运行 90 题多引擎 Golden Eval v2（四本账独立计分：Discovery / Decision / Outcome / Redline；支持 --embedding 与 --bucket）

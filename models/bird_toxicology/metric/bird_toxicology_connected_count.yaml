@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_connected_count
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - connected_count
+  - 连接数
+  - 键连接数
+  - 原子键数
+  - Bond connections
+  - Atom connections
+  model: bird_toxicology.connected
+  measure: atom_id
+  aggregation: count
+  grain: one row per atom-atom bond connection
+  status: known
+  source: ontology_profile
+  description: 记录数量（原子间的键连接关系。Connectivity relationship between two atoms and their
+    bond.）

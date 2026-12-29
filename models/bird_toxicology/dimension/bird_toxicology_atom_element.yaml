@@ -1,0 +1,66 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_atom_element
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - element
+  - 元素
+  - 元素类型
+  - 化学元素
+  - Element
+  - Element Type
+  field: bird_toxicology.atom.element
+  status: known
+  source: ontology_profile
+  value_labels:
+    cl:
+    - 氯
+    - Chlorine
+    c:
+    - 碳
+    - Carbon
+    h:
+    - 氢
+    - Hydrogen
+    o:
+    - 氧
+    - Oxygen
+    s:
+    - 硫
+    - Sulfur
+    n:
+    - 氮
+    - Nitrogen
+    p:
+    - 磷
+    - Phosphorus
+    na:
+    - 钠
+    - Sodium
+    br:
+    - 溴
+    - Bromine
+    f:
+    - 氟
+    - Fluorine
+    i:
+    - 碘
+    - Iodine
+    sn:
+    - 锡
+    - Tin
+    pb:
+    - 铅
+    - Lead
+    te:
+    - 碲
+    - Tellurium
+    ca:
+    - 钙
+    - Calcium
+  description: 原子的元素类型。The element type of the atom.

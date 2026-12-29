@@ -1,0 +1,32 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_count
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - cards_count
+  - 卡牌数量
+  - 卡牌数
+  - Card Count
+  - Number of Cards
+  - 印刷版本数
+  - 卡牌印刷数量
+  - Card printing count
+  - Number of card printings
+  - Card count
+  - 卡牌记录数
+  - card count
+  - number of cards
+  - 卡片数
+  model: bird_card_games.cards
+  measure: id
+  aggregation: count_distinct
+  grain: one row per card printing
+  status: known
+  source: ontology_profile
+  description: '记录数量（单张万智牌卡牌印刷属性维度 | Individual Magic: The Gathering card printing
+    attributes）'

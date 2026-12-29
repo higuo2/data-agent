@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_bond_to_connected
+  domain: bird_toxicology
+spec:
+  from: bird_toxicology.bond.bond_id
+  to: bird_toxicology.connected.bond_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 连接关系
+  - 原子连接
+  - 成键关系
+  - connectivity
+  - atom connection
+  description: 原子之间的连接关系，包含化学键类型。 Connectivity relationship between atoms, including
+    bond type.

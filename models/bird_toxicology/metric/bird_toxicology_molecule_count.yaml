@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_molecule_count
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - molecule_count
+  - 分子数
+  - 分子数量
+  - Molecule count
+  - Number of molecules
+  - Molecule records
+  model: bird_toxicology.molecule
+  measure: molecule_id
+  aggregation: count_distinct
+  grain: one row per molecule
+  status: known
+  source: ontology_profile
+  description: 记录数量（分子实体及其致癌性标签。Molecule entity with unique identifier and carcinogenicity
+    label.）

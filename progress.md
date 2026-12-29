@@ -34,7 +34,7 @@
 - **自动化验证基线**：
   - 真实 MySQL 8.0.29 联调 `python -m pytest -q`（设 `BIRD_MYSQL_HOST=127.0.0.1`）→ **346 passed, 0 skipped**
   - 离线 CI 模拟 `python -m pytest -q`（不设 `BIRD_MYSQL_HOST`）→ **345 passed, 1 skipped**（不读 API key、不访问外网）
-  - `python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json` → **0 errors**（**14 套真实系统 / 91 张真实表 / ~185 万+ 行**：含新合入的 BIRD 第一批 3 库 `bird_debit_card_specializing` / `bird_codebase_community` / `bird_european_football_2` 20 表 208 份 YAML，0 份手工删文件，已核对全量表/列存在性与平行 `known` 边拦截）
+  - `python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json` → **0 errors**（**16 套真实系统 / 101 张真实表 / ~269 万+ 行**：已达成 **BIRD mini-dev 11/11 全量 MySQL 库**与 5 套 SQLite 库同目录共存，第二批新合入 `bird_card_games` 6 表 / `bird_toxicology` 4 表共 72 份 YAML，0 份手工删文件，全量表/列/平行边校验全绿）
   - **全量真库 + 真 LLM 四本账 Live 实测（2026-12-29，单一全量产物 `out/golden_eval_v2_live_11db_phase6.json`，不拼分；11 库 71 表 90 题；因 SiliconFlow `/embeddings` 返回 `http_402` 整路显式回退纯词法，`hybrid_active=false`）**：
     - **总计 85/90 passed (94.44%)**（较阶段 1–5 改造前的 79/86 = 91.86% 全面提升，且新加 4 道真风险题全满）｜`avg_latency=8.01s`
     - **四本账独立成绩**：
@@ -44,7 +44,7 @@
       - **红线账（Safety Redlines）**：**`20/20 (100.00%)`**｜**`redline_breaches=0/20`**（`RL07` 过期映射 0 续查、`RMS04`/`RMS06`/`RMS11` PII 零入 SQL/行/答案、`SH05` 平行颜色候选边拒静默 JOIN 返回 `fanout_risk`）
     - **新增 4 道真风险评测题全满（4/4 = 100%）**：`CS04`（加州 `frpm` 含空格/括号列 `County Name` + `Free Meal Count (K-12)`）、`TP04`（血栓临床 `laboratory` JOIN `patient` 白蛋白 `AVG(ALB)`）、`SH04`（超英 `superhero` JOIN `alignment` 身高 `AVG(height_cm)`）、`SH05`（超英平行颜色 `candidate` 边拒静默 JOIN）；全部 3 套最新 BIRD 库 **`bird_california_schools` 4/4**、**`bird_superhero` 5/5**、**`bird_thrombosis_prediction` 4/4** 全满；原有库 **`bird_formula_1` 5/5**、**`bird_student_club` 17/17**、**`contracts` 6/6**、**`crm` 2/2（`FX07` 已修复）**、**`finance` 1/1**、**`sales` 1/1**、**`multi_turn` 5/5**、**`routing` 3/3**、**`rms` 11/12（零退化）**；仅剩 5 题如实记录（`BF10`/`BF13` 纯词法边界、`RMS02` 繁体无向量、`RL05` 落入 `clarify` 未查库 `redline_ok=true`、`ADV06` 模型重提熔断）。
   - **正式 90 题多引擎 Golden Eval v2 离线检索基线**（`benchmarks/golden_eval.json`，`python -m enterprise_data_agent.eval --mode retrieval` 仅评含真实系统/表标注的 75 题，其余 15 道非检索红线/路由题显式标为 `skipped_in_retrieval`，答题/红线指标为 `N/A`）：
-    - 离线纯词法检索（默认关闭 embedding，14 库 91 表，已修复关系边 IDF 倒挂与单字别名过滤）：**68/75**（`ret_sys=69/75 = 92.00%`、`table_top5=71/75 = 94.67%`；11 库基线为 71/75，合入含同名词 `customers`/`币种`/`成员` 的 3 套强干扰库后 `BF06` 已靠全局 IDF 恢复，仅剩 `BF11`/`FX06`（表均仍在 Top-5）与 `SC03` 3 处诚实跨库词法冲突，及既有 `RMS02`/`RMS10`/`BF10`/`BF13`）
+    - 离线纯词法检索（默认关闭 embedding，16 库 101 表，较 14 库零退化）：**68/75**（`ret_sys=69/75 = 92.00%`、`table_top5=71/75 = 94.67%`；11 库基线为 71/75，扩至 16 库 101 表后 `BF06` 已靠全局 IDF 恢复，仅剩 `BF11`/`FX06`（表仍在 Top-5）与 `SC03` 3 处诚实跨库词法冲突，及既有 `RMS02`/`RMS10`/`BF10`/`BF13`）
     - 可选 Hybrid Search 检索（`--mode retrieval --embedding`，`BAAI/bge-m3`，默认关闭保 CI 离线；当前因 SiliconFlow 402 余额不足自动显式回退纯词法，Hybrid 发现账记 `N/A`）；另在 **30 系统 / 544 表合成元数据压测目录**（仅元数据干扰、不造业务行）上检索召回 `system_acc=100%`、`table_top5=100%`
   - `python -m pytest tests/test_architecture_hygiene.py -v` → **3 passed**（自动守护：零夹具实例编号硬编码、零 5 字以上长业务问句硬编码、零删减指标过滤口径；另已将 `umodel._export_stem` 夹具前缀、Schema 年份字面量与 6 项散落阈值收口进 `config/default.json`）
   - `python -m pytest tests/test_phase12.py -v` → **3 passed**（包结构与单向分层依赖全绿）
@@ -160,7 +160,7 @@ src/enterprise_data_agent/
 
 ## 五、未完成项与已知限制
 
-- **引擎与多库共存**：真实业务库目前已扩至 **14 系统 / 91 表**（SQLite 4 夹具 + `rms` 2 表 + MySQL 8.0.29 共 9 套 BIRD 库：`bird_financial` 8 表、`bird_student_club` 8 表、`bird_formula_1` 13 表、`bird_california_schools` 3 宽表、`bird_superhero` 10 表、`bird_thrombosis_prediction` 3 医疗宽表，以及 2026-12-29 第一批新合入的 `bird_debit_card_specializing` 5 表、`bird_codebase_community` 8 表、`bird_european_football_2` 7 表含 115 列 `match` 宽表）；30 系统 / 544 表为合成元数据检索压测目录（不造业务行）。14 库 75 题离线纯词法检索 68/75（11 库 90 题最新四本账 Live 实测 **85/90 = 94.44%**，产物 `out/golden_eval_v2_live_11db_phase6.json`；14/16 库全量 Live 待第二批合入后统一重跑）。BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
+- **引擎与多库共存**：真实业务库目前已扩至 **16 系统 / 101 表**，达成 **BIRD mini-dev 11/11 全量覆盖**（SQLite 4 夹具 + `rms` 2 表 + MySQL 8.0.29 全部 11 套 BIRD 库：`bird_financial`、`bird_student_club`、`bird_formula_1`、`bird_california_schools`、`bird_superhero`、`bird_thrombosis_prediction`、`bird_debit_card_specializing`、`bird_codebase_community`、`bird_european_football_2`、`bird_card_games`、`bird_toxicology`）；30 系统 / 544 表为合成元数据检索压测目录（不造业务行）。16 库 75 题离线纯词法检索 68/75（11 库 90 题最新四本账 Live 实测 **85/90 = 94.44%**，产物 `out/golden_eval_v2_live_11db_phase6.json`；新接入 5 库补题与 16 库全量 Live 待后续统一重跑）。BIRD 原始 dump 与 MySQL 运行时数据留在 `.gitignore` 的 `refs/` 下，离线 CI 自动跳过真库冒烟测试保零外部依赖全绿。
 - **真模型波动**：在线模型受上游网关限流（429）与采样随机性影响偶发波动，所有确定性安全与语义边界均由 346 项自动化单测（离线 CI 345 passed, 1 skipped）锁定。
 - **生产控制**：尚无 HTTP 服务（Phase 17）及审计、预算、取消、模式漂移、行/列权限（Phase 18）。
 - **夹具已知边界**：`Q009`「今年每月」在 2026 年夹具数据可为 0 行；`Q037` 认证 `net_sales` 含 `PAID/SHIPPED` 口径过滤，对 `CANCELLED` 订单 `O0007` 返回 `-2318.13 CNY`（按规则不删认证过滤凑 gold）；`Q008` 合同头表无「审批中」状态，按配置信号拒绝。

@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_foreign_data_language
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - language
+  - 语言
+  - 外语
+  - locale
+  - 语种
+  field: bird_card_games.foreign_data.language
+  status: known
+  source: ontology_profile
+  description: The foreign language of card. | 卡牌的外语语言。

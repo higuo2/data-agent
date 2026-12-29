@@ -1,0 +1,26 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets_isNonFoilOnly
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - isNonFoilOnly
+  - 仅非闪卡
+  - 非闪卡限定
+  - Non-Foil Only
+  - Is Non-Foil Only
+  field: bird_card_games.sets.isNonFoilOnly
+  status: known
+  source: ontology_profile
+  value_labels:
+    '0':
+    - 否
+    - 'No'
+    '1':
+    - 是
+    - 'Yes'
+  description: 系列是否仅以非闪卡形式提供。 | If the set is only available in non-foil.

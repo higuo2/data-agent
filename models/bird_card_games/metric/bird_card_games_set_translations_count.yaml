@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_set_translations_count
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - set_translations_count
+  - 系列翻译数量
+  - 翻译条目数
+  - Set translation count
+  - Translated set names
+  model: bird_card_games.set_translations
+  measure: id
+  aggregation: count_distinct
+  grain: one row per set language translation
+  status: known
+  source: ontology_profile
+  description: 记录数量（卡牌系列在不同语言下的翻译名称 | Translated names of card sets by language）

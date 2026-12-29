@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_legalities_format
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - format
+  - 赛制
+  - 游戏格式
+  - play format
+  field: bird_card_games.legalities.format
+  status: known
+  source: ontology_profile
+  description: 'format of play; Values: each value refers to different rules to play.
+    | 游戏赛制；每个值对应不同的游戏规则。'

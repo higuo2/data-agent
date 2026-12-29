@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_sets_releaseDate
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - releaseDate
+  - 发行日期
+  - Release Date
+  - 发布日期
+  - Release Day
+  field: bird_card_games.sets.releaseDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: The release date in ISO 8601 format for the set. | 系列的发行日期（ISO 8601格式）。

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_rulings_count
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - rulings_count
+  - 裁定数量
+  - 裁定条数
+  - Ruling count
+  - Number of rulings
+  - Official rulings
+  model: bird_card_games.rulings
+  measure: id
+  aggregation: count_distinct
+  grain: one row per card ruling
+  status: known
+  source: ontology_profile
+  description: 记录数量（卡牌的官方裁定与说明记录 | Official rulings and clarifications for cards）

@@ -1,0 +1,35 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_card_games_cards_availability
+  domain: bird_card_games
+  reviewed_by: human_review_batch2
+spec:
+  aliases:
+  - availability
+  - 可用平台
+  - 印刷类型
+  - Availability
+  - Available Platforms
+  field: bird_card_games.cards.availability
+  status: known
+  source: ontology_profile
+  value_labels:
+    arena:
+    - 竞技场
+    - Arena
+    dreamcast:
+    - Dreamcast
+    - Dreamcast
+    mtgo:
+    - 万智牌线上版
+    - MTGO
+    paper:
+    - 纸质版
+    - Paper
+    shandalar:
+    - Shandalar
+    - Shandalar
+  description: 卡牌可用的印刷平台类型列表。 | List of the card's available printing platforms.

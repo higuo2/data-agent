@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_connected_bond_id
+  domain: bird_toxicology
+  reviewed_by: human_review_batch2
+spec:
+  from: bird_toxicology.connected.bond_id
+  to: bird_toxicology.bond.bond_id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 化学键
+  - 分子键
+  - 键连接
+  - chemical bond
+  - molecular bond
+  description: 化学键实体，表示两个原子之间的连接关系。 Chemical bond entity representing connectivity
+    between two atoms.

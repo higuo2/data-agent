@@ -1,0 +1,18 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_toxicology_molecule
+  domain: bird_toxicology
+  display_name: 分子
+  reviewed_by: human_review_batch2
+spec:
+  description: 分子实体及其致癌性标签。Molecule entity with unique identifier and carcinogenicity
+    label.
+  canonical_key: bird_toxicology.molecule.molecule_id
+  status: known
+  source: ontology_profile
+  attributes:
+  - label
+  display_name: 分子
