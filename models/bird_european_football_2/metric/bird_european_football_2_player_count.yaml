@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_count
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_count
+  - 球员数
+  - player count
+  - 运动员数量
+  - number of players
+  - 球员记录数
+  model: bird_european_football_2.player
+  measure: id
+  aggregation: count_distinct
+  grain: one row per player (每位运动员一行)
+  status: known
+  source: ontology_profile
+  description: 记录数量（足球运动员主数据，含姓名、生日、身高、体重 (Football player master data with name,
+    birthday, height, weight)）

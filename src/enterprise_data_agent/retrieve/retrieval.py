@@ -742,20 +742,20 @@ class SemanticRetriever:
         records: list[tuple[list[str], set[str], bool]] = []
         for ent in self.catalog.ontology.get("canonical_entities", []):
             table = str(ent.get("canonical_key") or ent.get("business_identifier") or "").rpartition(".")[0]
-            aliases = [str(a) for a in (ent.get("aliases") or []) if a]
+            aliases = [str(a).strip() for a in (ent.get("aliases") or []) if len(str(a or "").strip()) >= 2]
             disp = str(ent.get("display_name") or "").strip()
-            if disp and disp not in aliases:
+            if len(disp) >= 2 and disp not in aliases:
                 aliases.append(disp)
             if table and aliases:
                 records.append((aliases, {table}, True))
         for dim in self.catalog.ontology.get("dimensions", []):
             table = str(dim.get("field") or "").rpartition(".")[0]
-            aliases = [str(a) for a in dim.get("aliases", []) if a]
+            aliases = [str(a).strip() for a in dim.get("aliases", []) if len(str(a or "").strip()) >= 2]
             aliases.extend(_dim_value_labels(dim))
             if table and aliases:
                 records.append((aliases, {table}, True))
         for rel in self.catalog.ontology.get("relationships", []):
-            aliases = [str(a) for a in rel.get("aliases", []) if a]
+            aliases = [str(a).strip() for a in rel.get("aliases", []) if len(str(a or "").strip()) >= 2]
             tables = {
                 str(rel.get(end) or "").rpartition(".")[0]
                 for end in ("from", "to")
@@ -766,22 +766,24 @@ class SemanticRetriever:
         return records
 
     def _scoped_table_alias_weights(self, q: str, qgrams: set[str], ngram_sizes: tuple[int, ...]) -> dict[str, float]:
-        """对命中问句的实体/维度/关系别名按覆盖表数做 IDF 稀释：本表直接实体/维度不被外键引用边稀释。"""
+        """对命中问句的实体/维度/关系别名按覆盖表数做 IDF 稀释：
+        本表直接实体/维度按直接表数稀释（不被外键边稀释）；关系边按全局表数（直接+关系）稀释且折半，绝不倒挂压过直接实体表。"""
         direct_tables: dict[str, set[str]] = {}
-        rel_tables: dict[str, set[str]] = {}
+        global_tables: dict[str, set[str]] = {}
         matched_aliases: list[tuple[str, set[str], bool]] = []
         for aliases, tables, is_direct in self._alias_records_with_tables():
-            bucket = direct_tables if is_direct else rel_tables
             for alias in aliases:
                 key = alias.casefold()
                 if key:
-                    bucket.setdefault(key, set()).update(tables)
+                    global_tables.setdefault(key, set()).update(tables)
+                    if is_direct:
+                        direct_tables.setdefault(key, set()).update(tables)
             hit = self._alias_hit(q, qgrams, ngram_sizes, aliases)
             if hit:
                 matched_aliases.append((hit.casefold(), tables, is_direct))
         weights: dict[str, float] = {}
         for key, tables, is_direct in matched_aliases:
-            pool = (direct_tables if is_direct else rel_tables).get(key) or tables
+            pool = (direct_tables if is_direct else global_tables).get(key) or tables
             w = (1.0 if is_direct else 0.5) / max(1, len(pool))
             for table in tables:
                 weights[table] = max(weights.get(table, 0.0), w)

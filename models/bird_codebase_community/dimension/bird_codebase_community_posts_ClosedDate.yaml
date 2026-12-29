@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_ClosedDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - ClosedDate
+  - 关闭日期
+  - 关闭时间
+  - closed date
+  - closed at
+  - 帖子关闭日期
+  field: bird_codebase_community.posts.ClosedDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 帖子的关闭日期时间，空值表示未关闭；The closed date of the post, null if not closed.

@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_defenceDefenderLineClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - defenceDefenderLineClass
+  - Cover
+  - Offside Trap
+  - 防线策略
+  - Defender line class
+  - 防守线类型
+  - Defence line type
+  field: bird_european_football_2.team_attributes.defenceDefenderLineClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Cover:
+    - 协防
+    - Cover
+    Offside Trap:
+    - 越位陷阱
+    - Offside Trap
+  description: 防线策略分类 (Defender line strategy class)

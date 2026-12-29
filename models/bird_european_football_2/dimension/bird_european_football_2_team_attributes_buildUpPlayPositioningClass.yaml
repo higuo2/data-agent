@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlayPositioningClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - buildUpPlayPositioningClass
+  - Organised
+  - Free Form
+  - 组织站位等级
+  - 前两区跑位自由度
+  - build up positioning class
+  field: bird_european_football_2.team_attributes.buildUpPlayPositioningClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Organised:
+    - 有序
+    - Organised
+    Free Form:
+    - 自由
+    - Free Form
+  description: 球队在前场三分之二区域的跑位自由度 (Team's freedom of movement in the first two thirds
+    of the pitch)

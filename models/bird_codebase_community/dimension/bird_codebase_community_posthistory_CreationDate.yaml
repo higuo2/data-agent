@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posthistory_CreationDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - CreationDate
+  - 创建日期
+  - 修订时间
+  - 创建时间
+  - creation date
+  - revision date
+  field: bird_codebase_community.posthistory.CreationDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 帖子修订的创建日期。The creation date of the post revision.

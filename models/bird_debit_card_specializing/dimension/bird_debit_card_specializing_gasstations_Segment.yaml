@@ -1,0 +1,42 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_gasstations_Segment
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - Segment
+  - Value for money
+  - Premium
+  - Other
+  - Noname
+  - Discount
+  - 连锁细分
+  - 连锁类型
+  - 站点类别
+  - chain segment
+  - station segment
+  - segment
+  field: bird_debit_card_specializing.gasstations.Segment
+  status: known
+  source: ontology_profile
+  value_labels:
+    Value for money:
+    - 经济型
+    - Value for money
+    Premium:
+    - 高端型
+    - Premium
+    Other:
+    - 其他
+    - Other
+    Noname:
+    - 无品牌
+    - Noname
+    Discount:
+    - 折扣型
+    - Discount
+  description: 连锁市场细分 / Chain market segment

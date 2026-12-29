@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_comments_count
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - comments_count
+  - 评论数量
+  - 评论数
+  - 评论条数
+  - comment count
+  - number of comments
+  model: bird_codebase_community.comments
+  measure: Id
+  aggregation: count_distinct
+  grain: one row per comment
+  status: known
+  source: ontology_profile
+  description: 记录数量（用户对帖子发表的评论，包含评分和评论内容。Comments posted by users on posts, including
+    rating score and comment text.）

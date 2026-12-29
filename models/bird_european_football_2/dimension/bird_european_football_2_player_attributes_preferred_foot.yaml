@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_preferred_foot
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - preferred_foot
+  - right
+  - left
+  - 惯用脚
+  - preferred foot
+  - 踢球脚
+  - 优势脚
+  field: bird_european_football_2.player_attributes.preferred_foot
+  status: known
+  source: ontology_profile
+  value_labels:
+    right:
+    - 右脚
+    - Right
+    left:
+    - 左脚
+    - Left
+  description: 球员的惯用脚 (Player's preferred foot)

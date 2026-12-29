@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_chanceCreationPassing_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_attributes_chanceCreationPassing_avg
+  - chanceCreationPassing
+  - 创造机会传球评分
+  - 传球冒险评分
+  - chance creation passing
+  model: bird_european_football_2.team_attributes
+  measure: chanceCreationPassing
+  aggregation: avg
+  grain: one row per team per date (每支球队每个日期一行)
+  status: known
+  source: ontology_profile
+  description: '创造机会传球评分，衡量传球冒险程度与跑动支援 (Chance creation passing score: risk in pass
+    decision and run support)'

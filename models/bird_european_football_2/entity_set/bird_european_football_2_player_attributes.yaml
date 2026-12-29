@@ -1,0 +1,58 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes
+  domain: bird_european_football_2
+  display_name: 球员属性评分
+  reviewed_by: human_review_batch1
+spec:
+  description: 球员在特定日期的FIFA属性评分快照 (FIFA attribute rating snapshot of a player at a
+    specific date)
+  canonical_key: bird_european_football_2.player_attributes.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - player_fifa_api_id
+  - player_api_id
+  - date
+  - overall_rating
+  - potential
+  - preferred_foot
+  - attacking_work_rate
+  - defensive_work_rate
+  - crossing
+  - finishing
+  - heading_accuracy
+  - short_passing
+  - volleys
+  - dribbling
+  - curve
+  - free_kick_accuracy
+  - long_passing
+  - ball_control
+  - acceleration
+  - sprint_speed
+  - agility
+  - reactions
+  - balance
+  - shot_power
+  - jumping
+  - stamina
+  - strength
+  - long_shots
+  - aggression
+  - interceptions
+  - positioning
+  - vision
+  - penalties
+  - marking
+  - standing_tackle
+  - sliding_tackle
+  - gk_diving
+  - gk_handling
+  - gk_kicking
+  - gk_positioning
+  - gk_reflexes
+  display_name: 球员属性评分

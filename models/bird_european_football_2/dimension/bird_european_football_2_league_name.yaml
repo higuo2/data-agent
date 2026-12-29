@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_league_name
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - name
+  - 联赛名称
+  - 联赛
+  - League name
+  - League
+  - Competition
+  field: bird_european_football_2.league.name
+  status: known
+  source: ontology_profile
+  description: 联赛名称 (League name)

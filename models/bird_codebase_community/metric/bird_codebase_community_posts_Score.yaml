@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_Score
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - posts_Score
+  - Score
+  - 评分
+  - 得分
+  - score
+  - post score
+  - 帖子评分
+  model: bird_codebase_community.posts
+  measure: Score
+  aggregation: sum
+  grain: one row per post
+  status: known
+  source: ontology_profile
+  description: 帖子的评分，可跨行求和得到总评分；The score of the post, additive across rows.

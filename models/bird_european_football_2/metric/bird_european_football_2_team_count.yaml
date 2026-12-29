@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_count
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_count
+  - 球队数
+  - team count
+  - 队伍数量
+  - number of teams
+  - 球队记录数
+  model: bird_european_football_2.team
+  measure: id
+  aggregation: count_distinct
+  grain: one row per team (每支球队一行)
+  status: known
+  source: ontology_profile
+  description: 记录数量（足球队主数据，含全名与简称 (Football team master data with long and short names)）

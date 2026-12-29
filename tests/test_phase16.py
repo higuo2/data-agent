@@ -28,7 +28,7 @@ from enterprise_data_agent.connector import (
 )
 from enterprise_data_agent.plan import QueryPlan, QueryPlanValidator, QueryPlanner
 from enterprise_data_agent.plan.sql_renderer import SqlRenderer
-from scripts.run_golden_eval import evaluate_golden_cases
+from enterprise_data_agent.eval import evaluate_golden_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -381,10 +381,11 @@ def _build_coexist_workspace(tmp_path: Path, config: dict[str, Any], driver: Fak
         },
     })
 
-    # Copy existing catalog_with_rms.json + SQLite DB files into tmp_path so relative paths stay inside root
-    base_cat = json.loads((ROOT / "testdata" / "catalog_with_rms.json").read_text(encoding="utf-8"))
+    # Copy existing SQLite systems from warehouse/catalog_coexist.json into tmp_path so relative paths stay inside root
+    full_cat = json.loads((ROOT / "warehouse" / "catalog_coexist.json").read_text(encoding="utf-8"))
+    base_cat = {"systems": [s for s in full_cat["systems"] if str(s.get("engine") or "sqlite").casefold() == "sqlite"]}
     for sys_item in base_cat["systems"]:
-        src_db = (ROOT / "testdata" / sys_item["database_file"]).resolve()
+        src_db = (ROOT / "warehouse" / sys_item["database_file"]).resolve()
         dst_db = tmp_path / sys_item["database_file"]
         dst_db.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_db, dst_db)
@@ -820,7 +821,7 @@ def test_real_mysql_readonly_smoke(config):
     assert len(cols) >= 1
 
     # Full 7-system real MySQL (bird_financial + bird_student_club) + SQLite (rms + fixtures) coexistence smoke
-    coexist_path = ROOT / "testdata" / "catalog_coexist_bird_mysql.json"
+    coexist_path = ROOT / "warehouse" / "catalog_coexist.json"
     if coexist_path.is_file() and (ROOT / "models" / "bird_financial").is_dir():
         cat = Catalog.load(coexist_path, umodel_pack=ROOT / "models")
         enabled = copy.deepcopy(config)
@@ -1334,7 +1335,7 @@ def test_validate_pack_catches_metric_grain_conflict_and_embedding_rescues_zero_
 
     # 2) Zero-evidence gate embedding fallback (Traditional Chinese passes, unrelated headcount stays blocked)
     config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
-    catalog = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    catalog = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # Offline (no embedder): Traditional Chinese without char_fold has 0 lexical evidence
     planner_lex = QueryPlanner(catalog, config)
@@ -1373,9 +1374,9 @@ def test_validate_pack_catches_metric_grain_conflict_and_embedding_rescues_zero_
 
 def test_golden_eval_v2_expected_values_multi_turn_and_buckets(config):
     """验证 Golden Eval v2：结果值断言（expected_values）、多轮会话（turns）、5 维度分桶统计与 --bucket 过滤。"""
-    from scripts.run_golden_eval import main as eval_main
+    from enterprise_data_agent.eval import main as eval_main
 
-    catalog = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    catalog = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     enabled = json.loads(json.dumps(config))
     enabled["model"]["enabled"] = True
 

@@ -1,0 +1,21 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_postlinks
+  domain: bird_codebase_community
+  display_name: 帖子链接
+  reviewed_by: human_review_batch1
+spec:
+  description: 将帖子与相关帖子按链接类型关联的链接记录 / Post link records associating a post with a
+    related post of a given link type
+  canonical_key: bird_codebase_community.postlinks.Id
+  status: known
+  source: ontology_profile
+  attributes:
+  - CreationDate
+  - PostId
+  - RelatedPostId
+  - LinkTypeId
+  display_name: 帖子链接

@@ -1,0 +1,18 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_league
+  domain: bird_european_football_2
+  display_name: 联赛
+  reviewed_by: human_review_batch1
+spec:
+  description: 属于某个国家的足球联赛参考表 (Football league belonging to a country)
+  canonical_key: bird_european_football_2.league.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - country_id
+  - name
+  display_name: 联赛

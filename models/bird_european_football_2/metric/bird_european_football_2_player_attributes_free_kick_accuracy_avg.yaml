@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_free_kick_accuracy_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_free_kick_accuracy_avg
+  - free_kick_accuracy
+  - 任意球精度
+  - 任意球评分
+  - free kick accuracy
+  - 任意球能力
+  model: bird_european_football_2.player_attributes
+  measure: free_kick_accuracy
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 球员的任意球精度评分（0-100） (Player's free kick accuracy score, 0-100)

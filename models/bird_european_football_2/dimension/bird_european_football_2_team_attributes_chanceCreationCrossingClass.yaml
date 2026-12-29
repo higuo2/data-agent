@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_chanceCreationCrossingClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - chanceCreationCrossingClass
+  - Normal
+  - Lots
+  - Little
+  - 传中等级
+  - 传中频率等级
+  - crossing class
+  field: bird_european_football_2.team_attributes.chanceCreationCrossingClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Little:
+    - 少
+    - Little
+    Normal:
+    - 正常
+    - Normal
+    Lots:
+    - 多
+    - Lots
+  description: 创造机会传中频率等级 (Chance creation crossing class)

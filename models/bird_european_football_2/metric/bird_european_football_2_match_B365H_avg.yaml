@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_B365H_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_B365H_avg
+  - B365H
+  - Bet365主胜赔率
+  - B365主胜
+  - Bet365 home odds
+  - home win odds
+  model: bird_european_football_2.match
+  measure: B365H
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: Bet365主胜赔率（Bet365 home win odds）

@@ -104,7 +104,7 @@ class Catalog:
                 rel_db = _required_string(system, "database_file")
                 db_path = (root / rel_db).resolve()
                 if not db_path.is_relative_to(root.resolve()):
-                    raise ValueError(f"database file escapes fixture root: {rel_db}")
+                    raise ValueError(f"database file escapes catalog root: {rel_db}")
             else:
                 conn_raw = system.get("connection") if isinstance(system.get("connection"), dict) else system
                 validated = _validate_mysql_spec(conn_raw)

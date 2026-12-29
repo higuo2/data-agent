@@ -1,27 +1,32 @@
-"""One-off read-only importer: convert RMS_demo seed JSON files into testdata/rms/rms.sqlite.
+"""One-off read-only importer: convert RMS seed JSON files into a local SQLite database.
 
-Never modifies RMS_demo; only reads candidates.json and resumes.json to create a local
-SQLite database for onboarding via `enterprise_data_agent.cli`.
+Never modifies the source directory; only reads candidates.json and resumes.json to create
+a local SQLite database for onboarding via `enterprise_data_agent.cli`.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sqlite3
 from pathlib import Path
 
-RMS_DATA = Path(r"C:\Users\s2489\Documents\agent-loop-github-umodel-umodel-agent\RMS_demo\apps\backend\src\data")
-OUT_DB = Path("testdata/rms/rms.sqlite")
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build local RMS SQLite database from seed JSON files.")
+    parser.add_argument("--source", type=Path, required=True, help="Directory containing candidates.json and resumes.json")
+    parser.add_argument("--out", type=Path, default=Path("warehouse/sqlite/rms.sqlite"), help="Output SQLite file path")
+    args = parser.parse_args(argv)
 
-def main() -> None:
-    OUT_DB.parent.mkdir(parents=True, exist_ok=True)
-    if OUT_DB.exists():
-        OUT_DB.unlink()
+    src_dir = args.source
+    out_db = args.out
+    out_db.parent.mkdir(parents=True, exist_ok=True)
+    if out_db.exists():
+        out_db.unlink()
 
-    candidates = json.loads((RMS_DATA / "candidates.json").read_text(encoding="utf-8"))
-    resumes = json.loads((RMS_DATA / "resumes.json").read_text(encoding="utf-8"))
+    candidates = json.loads((src_dir / "candidates.json").read_text(encoding="utf-8"))
+    resumes = json.loads((src_dir / "resumes.json").read_text(encoding="utf-8"))
 
-    conn = sqlite3.connect(OUT_DB)
+    conn = sqlite3.connect(out_db)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(
         """
@@ -63,8 +68,9 @@ def main() -> None:
     )
     conn.commit()
     conn.close()
-    print(f"Created {OUT_DB}: {len(candidates)} candidates, {len(resumes)} resumes")
+    print(f"Created {out_db}: {len(candidates)} candidates, {len(resumes)} resumes")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,0 +1,34 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_customers_Segment
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - Segment
+  - SME
+  - LAM
+  - KAM
+  - 客户细分
+  - 客户类别
+  - 客户分层
+  - customer segment
+  - client segment
+  - segment
+  field: bird_debit_card_specializing.customers.Segment
+  status: known
+  source: ontology_profile
+  value_labels:
+    SME:
+    - 中小企业
+    - SME
+    LAM:
+    - 大客户
+    - Large Account
+    KAM:
+    - 重点客户
+    - Key Account
+  description: 客户细分 / Client segment

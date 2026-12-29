@@ -35,7 +35,7 @@ def test_catalog_rejects_database_path_escape(tmp_path):
     raw["systems"][0]["database_file"] = "../../../../etc/passwd"
     path = tmp_path / "catalog.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(ValueError, match="escapes fixture root"):
+    with pytest.raises(ValueError, match="escapes catalog root"):
         Catalog.load(path, fixture.parent.parent / "models")
 
 def test_sql_mutation_guard_blocks_only_empty_and_raw_sql():

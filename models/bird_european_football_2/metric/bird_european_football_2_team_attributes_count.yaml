@@ -1,0 +1,26 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_count
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_attributes_count
+  - 球队属性记录数
+  - 球队属性快照数
+  - 战术评分记录数
+  - team attribute snapshots
+  - team attribute records
+  - Team attribute snapshots
+  - Tactical rating records
+  model: bird_european_football_2.team_attributes
+  measure: id
+  aggregation: count_distinct
+  grain: one row per team per date (每支球队每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 记录数量（球队在特定日期的FIFA战术属性评分快照 (FIFA tactical attribute ratings snapshot
+    of a team at a specific date)）

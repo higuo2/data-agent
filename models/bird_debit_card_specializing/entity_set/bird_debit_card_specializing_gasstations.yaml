@@ -1,0 +1,20 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_gasstations
+  domain: bird_debit_card_specializing
+  display_name: 加油站
+  reviewed_by: human_review_batch1
+spec:
+  description: 加油站详情（连锁ID、国家、连锁细分） / Gas station master with chain ID, country, and
+    chain segment
+  canonical_key: bird_debit_card_specializing.gasstations.GasStationID
+  status: known
+  source: ontology_profile
+  attributes:
+  - ChainID
+  - Country
+  - Segment
+  display_name: 加油站

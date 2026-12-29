@@ -1,0 +1,27 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_PostTypeId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - PostTypeId
+  - 帖子类型
+  - 类型ID
+  - post type
+  - post type id
+  - 类型
+  field: bird_codebase_community.posts.PostTypeId
+  status: known
+  source: ontology_profile
+  value_labels:
+    '1':
+    - 问题
+    - Question
+    '2':
+    - 回答
+    - Answer
+  description: 帖子类型标识（1=问题，2=回答）；Post type identifier (1=Question, 2=Answer).

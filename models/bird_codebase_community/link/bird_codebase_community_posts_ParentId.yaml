@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_ParentId
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.ParentId
+  to: bird_codebase_community.posts.Id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 父帖子
+  - 父问题
+  - parent post
+  - parent question
+  description: 父帖子，关联到同一帖子表中的另一帖子 Parent post, linked to another post in the same
+    table

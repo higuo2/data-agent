@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlayDribblingClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - buildUpPlayDribblingClass
+  - Little
+  - Normal
+  - Lots
+  - 盘带等级
+  - 盘带频率等级
+  - dribbling class
+  field: bird_european_football_2.team_attributes.buildUpPlayDribblingClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Little:
+    - 少
+    - Little
+    Normal:
+    - 正常
+    - Normal
+    Lots:
+    - 多
+    - Lots
+  description: 盘带频率等级 (Build-up play dribbling class)

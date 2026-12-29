@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_BWH_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_BWH_avg
+  - BWH
+  - BW主胜赔率
+  - BW主胜
+  - BW home odds
+  - home win odds
+  model: bird_european_football_2.match
+  measure: BWH
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: Bet&Win主胜赔率（Bet&Win home win odds）

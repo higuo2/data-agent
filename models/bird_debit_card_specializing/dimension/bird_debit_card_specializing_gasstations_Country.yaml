@@ -1,0 +1,28 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_gasstations_Country
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - Country
+  - CZE
+  - SVK
+  - 国家
+  - 国别
+  - country
+  - nation
+  field: bird_debit_card_specializing.gasstations.Country
+  status: known
+  source: ontology_profile
+  value_labels:
+    CZE:
+    - 捷克
+    - Czech Republic
+    SVK:
+    - 斯洛伐克
+    - Slovakia
+  description: 所在国家 / Country of the gas station

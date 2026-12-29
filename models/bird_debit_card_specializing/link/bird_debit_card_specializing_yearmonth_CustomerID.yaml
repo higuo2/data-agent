@@ -1,0 +1,24 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_yearmonth_CustomerID
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_debit_card_specializing.yearmonth.CustomerID
+  to: bird_debit_card_specializing.customers.CustomerID
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 客户
+  - 客户主数据
+  - 客户信息
+  - 客户资料
+  - customer
+  - customer master
+  description: 月度消费记录关联的客户主数据，包含客户细分和货币；customer master data linked to monthly consumption
+    records, including client segment and currency

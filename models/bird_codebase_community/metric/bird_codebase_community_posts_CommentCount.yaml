@@ -1,0 +1,25 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_CommentCount
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - posts_CommentCount
+  - CommentCount
+  - 评论数
+  - 评论数量
+  - comment count
+  - number of comments
+  - 评论总数
+  model: bird_codebase_community.posts
+  measure: CommentCount
+  aggregation: sum
+  grain: one row per post
+  status: known
+  source: ontology_profile
+  description: 该帖子的评论总数，可跨行求和得到总评论数；The total number of comments of the post, additive
+    across rows.

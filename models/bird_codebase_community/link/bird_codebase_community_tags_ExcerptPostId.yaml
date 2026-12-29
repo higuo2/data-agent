@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_tags_ExcerptPostId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_codebase_community.tags.ExcerptPostId
+  to: bird_codebase_community.posts.Id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 帖子
+  - 摘要帖子
+  - 维基帖子
+  - post
+  - excerpt post
+  - wiki post
+  description: 标签关联的摘要或维基帖子 The excerpt or wiki post associated with a tag

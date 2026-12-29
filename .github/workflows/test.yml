@@ -13,4 +13,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
+      - name: validate UModel pack against runtime coexistence catalog
+        run: python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json
       - run: python -m pytest

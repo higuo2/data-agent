@@ -1,0 +1,35 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_attacking_work_rate
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - attacking_work_rate
+  - 进攻跑动频率
+  - 攻击工作率
+  - attacking work rate
+  - 进攻积极性
+  field: bird_european_football_2.player_attributes.attacking_work_rate
+  status: known
+  source: ontology_profile
+  value_labels:
+    high:
+    - 高
+    - High
+    medium:
+    - 中
+    - Medium
+    low:
+    - 低
+    - Low
+    None:
+    - 无
+    - None
+    le:
+    - 低
+    - Low
+  description: 球员的进攻工作率 (Player's attacking work rate)

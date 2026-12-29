@@ -1,0 +1,21 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_weight_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_weight_avg
+  - weight
+  - 体重
+  - 球员体重
+  model: bird_european_football_2.player
+  measure: weight
+  aggregation: avg
+  grain: one row per player (每位运动员一行)
+  status: known
+  source: ontology_profile
+  description: 球员体重，可求平均不可求和 (Player weight, averageable not summable)

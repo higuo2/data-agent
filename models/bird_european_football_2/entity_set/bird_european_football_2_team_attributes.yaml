@@ -1,0 +1,41 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes
+  domain: bird_european_football_2
+  display_name: 球队属性
+  reviewed_by: human_review_batch1
+spec:
+  description: 球队在特定日期的FIFA战术属性评分快照 (FIFA tactical attribute ratings snapshot of a
+    team at a specific date)
+  canonical_key: bird_european_football_2.team_attributes.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - team_fifa_api_id
+  - team_api_id
+  - date
+  - buildUpPlaySpeed
+  - buildUpPlaySpeedClass
+  - buildUpPlayDribbling
+  - buildUpPlayDribblingClass
+  - buildUpPlayPassing
+  - buildUpPlayPassingClass
+  - buildUpPlayPositioningClass
+  - chanceCreationPassing
+  - chanceCreationPassingClass
+  - chanceCreationCrossing
+  - chanceCreationCrossingClass
+  - chanceCreationShooting
+  - chanceCreationShootingClass
+  - chanceCreationPositioningClass
+  - defencePressure
+  - defencePressureClass
+  - defenceAggression
+  - defenceAggressionClass
+  - defenceTeamWidth
+  - defenceTeamWidthClass
+  - defenceDefenderLineClass
+  display_name: 球队属性

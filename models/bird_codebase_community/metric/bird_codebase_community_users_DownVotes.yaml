@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users_DownVotes
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - users_DownVotes
+  - DownVotes
+  - 反对票数
+  - 踩数
+  - Downvotes
+  - Downvote count
+  model: bird_codebase_community.users
+  measure: DownVotes
+  aggregation: sum
+  grain: one row per user
+  status: known
+  source: ontology_profile
+  description: 用户投出的反对票数 / Number of downvotes cast

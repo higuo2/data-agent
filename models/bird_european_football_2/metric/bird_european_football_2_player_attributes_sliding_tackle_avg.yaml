@@ -1,0 +1,25 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_sliding_tackle_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_sliding_tackle_avg
+  - sliding_tackle
+  - 滑铲评分
+  - 滑铲能力
+  - sliding tackle score
+  - sliding tackle rating
+  - sliding tackle ability
+  model: bird_european_football_2.player_attributes
+  measure: sliding_tackle
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 'the player''s sliding tackle score; Values: 0-100 which is calculated
+    by FIFA (球员滑铲评分，0-100)'

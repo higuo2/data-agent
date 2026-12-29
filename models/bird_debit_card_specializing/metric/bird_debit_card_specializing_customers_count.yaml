@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_customers_count
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - customers_count
+  - 客户数
+  - 客户数量
+  - customer count
+  - number of customers
+  - 客户总数
+  model: bird_debit_card_specializing.customers
+  measure: CustomerID
+  aggregation: count_distinct
+  grain: one row per customer
+  status: known
+  source: ontology_profile
+  description: 记录数量（客户主数据（客户细分与货币） / Customer master data with segment and currency）

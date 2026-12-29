@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlayPassing_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_attributes_buildUpPlayPassing_avg
+  - buildUpPlayPassing
+  - 传球评分
+  - 组织传球评分
+  - passing score
+  - build up passing
+  model: bird_european_football_2.team_attributes
+  measure: buildUpPlayPassing
+  aggregation: avg
+  grain: one row per team per date (每支球队每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 进攻组织传球评分，影响传球距离与队友支援 (Build-up play passing score, affecting pass distance
+    and support)

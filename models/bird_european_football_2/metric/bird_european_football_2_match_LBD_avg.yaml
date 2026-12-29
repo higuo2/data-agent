@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_LBD_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_LBD_avg
+  - LBD
+  - 平局赔率
+  - LBD赔率
+  - Draw Odds
+  model: bird_european_football_2.match
+  measure: LBD
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: 平局赔率（Draw odds）

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_jumping_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_jumping_avg
+  - jumping
+  - 跳跃评分
+  - 弹跳能力
+  - Jumping Score
+  - Jumping Rating
+  model: bird_european_football_2.player_attributes
+  measure: jumping
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: the player's jumping score; 0-100 (球员跳跃评分，0-100)

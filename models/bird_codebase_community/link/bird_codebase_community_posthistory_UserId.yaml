@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posthistory_UserId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_codebase_community.posthistory.UserId
+  to: bird_codebase_community.users.Id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 用户
+  - 会员
+  - 用户账户
+  - member
+  - user account
+  description: 执行历史变更的用户，指向社区用户账户。User who performed the revision, referencing a community
+    user account.

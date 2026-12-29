@@ -1,0 +1,35 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_votes_VoteTypeId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - VoteTypeId
+  - 投票类型
+  - 票种
+  - Vote type
+  - Vote type ID
+  field: bird_codebase_community.votes.VoteTypeId
+  status: known
+  source: ontology_profile
+  value_labels:
+    '1':
+    - 赞成票
+    - Upvote
+    '2':
+    - 反对票
+    - Downvote
+    '3':
+    - 收藏
+    - Favorite
+    '4':
+    - 离线
+    - Offline
+    '5':
+    - 赏金
+    - Bounty
+  description: 投票类型ID / Vote type identifier

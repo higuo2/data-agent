@@ -1,0 +1,17 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_to_tags
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.Id
+  to: bird_codebase_community.tags.ExcerptPostId
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 标签
+  - tag
+  description: 帖子使用的标签 Tags used by a post

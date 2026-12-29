@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_team_short_name
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_short_name
+  - 球队简称
+  - team short name
+  - 队伍缩写
+  - 球队代码
+  field: bird_european_football_2.team.team_short_name
+  status: known
+  source: ontology_profile
+  description: 球队简称 (Team short name)

@@ -1,0 +1,22 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_to_player_attributes_via_player_api_id
+  domain: bird_european_football_2
+spec:
+  from: bird_european_football_2.player.player_api_id
+  to: bird_european_football_2.player_attributes.player_api_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_european_football_2.player_attributes
+    reference bird_european_football_2.player; assign distinct role or keep candidate
+  aliases:
+  - 球员属性评分
+  - FIFA评分
+  - player attribute rating
+  - FIFA attributes
+  description: 球员档案与其在特定日期的FIFA属性评分之间的对应（Player to FIFA attribute ratings at a date）

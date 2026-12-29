@@ -1,0 +1,25 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_gk_reflexes_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_gk_reflexes_avg
+  - gk_reflexes
+  - 门将反应评分
+  - 门将反应能力
+  - goalkeeper reflexes score
+  - GK reflexes rating
+  - GK reflexes ability
+  model: bird_european_football_2.player_attributes
+  measure: gk_reflexes
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 'the player''s goalkeep reflexes score; Values: 0-100 which is calculated
+    by FIFA (门将反应评分，0-100)'

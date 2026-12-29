@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_to_posts
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.Id
+  to: bird_codebase_community.posts.ParentId
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 子帖子
+  - 回答
+  - 评论
+  - child post
+  - answer
+  - comment
+  description: 父帖子下的子帖子（回答或评论） Child posts (answers or comments) under a parent post

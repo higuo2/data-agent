@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_badges_count
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - badges_count
+  - 徽章授予数
+  - 徽章数
+  - badge awards
+  - badges granted
+  - award count
+  model: bird_codebase_community.badges
+  measure: Id
+  aggregation: count_distinct
+  grain: one row per badge award
+  status: known
+  source: ontology_profile
+  description: 记录数量（Badge award records granted to community users (用户获得的徽章记录)）

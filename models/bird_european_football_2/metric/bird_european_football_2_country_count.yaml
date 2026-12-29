@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_country_count
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - country_count
+  - 国家数量
+  - 国家数
+  - Country count
+  - Number of countries
+  - Nations
+  model: bird_european_football_2.country
+  measure: id
+  aggregation: count_distinct
+  grain: one row per country (每个国家一行)
+  status: known
+  source: ontology_profile
+  description: 记录数量（国家参考表，每行一个国家 (Country reference table, one row per country)）

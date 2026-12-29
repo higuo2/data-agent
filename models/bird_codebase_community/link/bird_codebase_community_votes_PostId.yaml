@@ -1,0 +1,24 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_votes_PostId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_codebase_community.votes.PostId
+  to: bird_codebase_community.posts.Id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 帖子
+  - 问题
+  - 回答
+  - post
+  - question
+  - answer
+  description: 投票记录所指向的社区帖子（问题或回答） / Community post (question or answer) referenced
+    by a vote record

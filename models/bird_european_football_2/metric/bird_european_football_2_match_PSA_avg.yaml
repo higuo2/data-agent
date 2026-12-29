@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_PSA_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_PSA_avg
+  - PSA
+  - 客胜赔率(PSA)
+  - PSA赔率
+  - Away Win Odds (PSA)
+  model: bird_european_football_2.match
+  measure: PSA
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: 客胜赔率（PSA away win odds）

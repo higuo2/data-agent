@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_votes_CreationDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - CreationDate
+  - 投票日期
+  - 创建日期
+  - Vote date
+  - Creation date
+  field: bird_codebase_community.votes.CreationDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 投票创建日期 / Vote creation date

@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_tags_count
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - tags_count
+  - 标签数量
+  - 标签数
+  - Tag count
+  - Number of tags
+  - Tags
+  model: bird_codebase_community.tags
+  measure: Id
+  aggregation: count_distinct
+  grain: one row per tag
+  status: known
+  source: ontology_profile
+  description: 记录数量（标签定义，包含标签名称、帖子数量和关联的摘要/维基帖子 / Tag definitions with tag name, post
+    count, and associated excerpt/wiki post）

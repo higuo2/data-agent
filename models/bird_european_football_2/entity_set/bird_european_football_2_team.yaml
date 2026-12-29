@@ -1,0 +1,20 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team
+  domain: bird_european_football_2
+  display_name: 球队
+  reviewed_by: human_review_batch1
+spec:
+  description: 足球队主数据，含全名与简称 (Football team master data with long and short names)
+  canonical_key: bird_european_football_2.team.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - team_api_id
+  - team_fifa_api_id
+  - team_long_name
+  - team_short_name
+  display_name: 球队

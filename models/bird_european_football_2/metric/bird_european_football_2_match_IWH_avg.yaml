@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_IWH_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_IWH_avg
+  - IWH
+  - IW主胜赔率
+  - IW主胜
+  - IW home odds
+  - home win odds
+  model: bird_european_football_2.match
+  measure: IWH
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: Interwetten主胜赔率（Interwetten home win odds）

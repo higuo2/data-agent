@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users_Views
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - users_Views
+  - Views
+  - 浏览量
+  - 查看次数
+  - 主页访问量
+  - Profile views
+  model: bird_codebase_community.users
+  measure: Views
+  aggregation: sum
+  grain: one row per user
+  status: known
+  source: ontology_profile
+  description: 用户主页浏览量 / Number of profile views

@@ -1,0 +1,24 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_postlinks_LinkTypeId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - LinkTypeId
+  - 链接类型
+  - 关联类型
+  - Link type
+  - Link type id
+  - Relationship type
+  field: bird_codebase_community.postlinks.LinkTypeId
+  status: known
+  source: ontology_profile
+  value_labels:
+    '1':
+    - 链接
+    - Link
+  description: 链接类型的标识 / The id of the link type

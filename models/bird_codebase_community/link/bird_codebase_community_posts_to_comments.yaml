@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_to_comments
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.Id
+  to: bird_codebase_community.comments.PostId
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 评论
+  - 评论文本
+  - 评论内容
+  - comment
+  - comments
+  description: 用户对帖子发表的评论，包含评分和评论内容；comments posted by users on posts, including rating
+    score and comment text

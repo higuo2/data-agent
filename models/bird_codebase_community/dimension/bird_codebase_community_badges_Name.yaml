@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_badges_Name
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - Name
+  - 徽章名称
+  - 徽章类型
+  - badge name
+  - badge type
+  - award name
+  field: bird_codebase_community.badges.Name
+  status: known
+  source: ontology_profile
+  description: the badge name the user obtained (用户获得的徽章名称)

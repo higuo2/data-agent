@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlayPassingClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - buildUpPlayPassingClass
+  - Mixed
+  - Long
+  - Short
+  - 传球等级
+  - 组织传球等级
+  - passing class
+  field: bird_european_football_2.team_attributes.buildUpPlayPassingClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Short:
+    - 短传
+    - Short
+    Mixed:
+    - 混合
+    - Mixed
+    Long:
+    - 长传
+    - Long
+  description: 进攻组织传球等级 (Build-up play passing class)

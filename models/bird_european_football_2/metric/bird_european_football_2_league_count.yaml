@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_league_count
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - league_count
+  - 联赛数量
+  - 联赛数
+  - League count
+  - Number of leagues
+  - Leagues
+  model: bird_european_football_2.league
+  measure: id
+  aggregation: count_distinct
+  grain: one row per league (每个联赛一行)
+  status: known
+  source: ontology_profile
+  description: 记录数量（属于某个国家的足球联赛参考表 (Football league belonging to a country)）

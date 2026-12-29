@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_to_votes
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.Id
+  to: bird_codebase_community.votes.PostId
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 投票
+  - 投票记录
+  - 票
+  - vote
+  - votes
+  - voting record
+  description: 用户对帖子投出的投票记录 / Vote records cast by users on posts

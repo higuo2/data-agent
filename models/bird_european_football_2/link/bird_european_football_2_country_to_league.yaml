@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_country_to_league
+  domain: bird_european_football_2
+spec:
+  from: bird_european_football_2.country.id
+  to: bird_european_football_2.league.country_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 联赛
+  - 足球联赛
+  - 赛事
+  - league
+  - football league
+  - competition
+  description: 属于某个国家的足球联赛 / Football league belonging to a country

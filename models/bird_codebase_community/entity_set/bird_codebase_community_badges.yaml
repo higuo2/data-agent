@@ -1,0 +1,19 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_badges
+  domain: bird_codebase_community
+  display_name: 徽章
+  reviewed_by: human_review_batch1
+spec:
+  description: Badge award records granted to community users (用户获得的徽章记录)
+  canonical_key: bird_codebase_community.badges.Id
+  status: known
+  source: ontology_profile
+  attributes:
+  - UserId
+  - Name
+  - Date
+  display_name: 徽章

@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_WHA_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_WHA_avg
+  - WHA
+  - 客胜赔率(WHA)
+  - WHA赔率
+  - Away Win Odds (WHA)
+  model: bird_european_football_2.match
+  measure: WHA
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: 客胜赔率（WHA away win odds）

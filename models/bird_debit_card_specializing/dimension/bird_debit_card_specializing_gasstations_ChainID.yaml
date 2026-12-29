@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_gasstations_ChainID
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - ChainID
+  - 连锁ID
+  - 连锁品牌
+  - 链号
+  - chain ID
+  - chain identifier
+  - chain
+  field: bird_debit_card_specializing.gasstations.ChainID
+  status: known
+  source: ontology_profile
+  description: 加油站所属连锁ID / Chain identifier of the gas station

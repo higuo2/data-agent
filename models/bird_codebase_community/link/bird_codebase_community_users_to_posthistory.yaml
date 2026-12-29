@@ -1,0 +1,21 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users_to_posthistory
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.users.Id
+  to: bird_codebase_community.posthistory.UserId
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  aliases:
+  - 帖子历史
+  - 修订记录
+  - 编辑记录
+  - post history
+  - revision
+  description: 用户执行的历史修订记录，跟踪对帖子的编辑与变更。Post revision records by a user tracking edits
+    and changes to posts.

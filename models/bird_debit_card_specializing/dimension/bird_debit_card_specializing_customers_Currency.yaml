@@ -1,0 +1,29 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_customers_Currency
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - Currency
+  - EUR
+  - CZK
+  - 货币
+  - 币种
+  - 结算货币
+  - currency
+  - currency code
+  field: bird_debit_card_specializing.customers.Currency
+  status: known
+  source: ontology_profile
+  value_labels:
+    EUR:
+    - 欧元
+    - Euro
+    CZK:
+    - 捷克克朗
+    - Czech Koruna
+  description: 客户使用的货币 / Customer currency

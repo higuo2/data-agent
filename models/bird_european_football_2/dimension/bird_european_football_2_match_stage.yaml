@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_stage
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - stage
+  - 阶段
+  - 比赛阶段
+  - 轮次
+  - Stage
+  - Match stage
+  field: bird_european_football_2.match.stage
+  status: known
+  source: ontology_profile
+  description: 比赛阶段编号 (Stage of the match)

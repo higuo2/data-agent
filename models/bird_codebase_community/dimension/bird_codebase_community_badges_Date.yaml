@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_badges_Date
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - Date
+  - 授予日期
+  - 获得时间
+  - award date
+  - badge date
+  - granted time
+  field: bird_codebase_community.badges.Date
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: the date that the user obtained the badge (用户获得徽章的日期)

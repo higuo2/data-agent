@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_short_passing_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_short_passing_avg
+  - short_passing
+  - 短传评分
+  - 短传能力
+  - short passing
+  - 短传精度
+  model: bird_european_football_2.player_attributes
+  measure: short_passing
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 球员的短传评分（0-100） (Player's short passing score, 0-100)

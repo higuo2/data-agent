@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_BWD_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_BWD_avg
+  - BWD
+  - BW平局赔率
+  - BW平局
+  - BW draw odds
+  - draw odds
+  model: bird_european_football_2.match
+  measure: BWD
+  aggregation: avg
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: Bet&Win平局赔率（Bet&Win draw odds）

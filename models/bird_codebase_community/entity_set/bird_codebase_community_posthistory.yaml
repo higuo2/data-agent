@@ -1,0 +1,27 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posthistory
+  domain: bird_codebase_community
+  display_name: 帖子修订
+  reviewed_by: human_review_batch1
+spec:
+  description: 帖子的历史修订记录，跟踪用户对帖子的编辑与变更。Post history revision records tracking edits
+    and changes to posts by users.
+  canonical_key: bird_codebase_community.posthistory.Id
+  status: known
+  source: ontology_profile
+  attributes:
+  - PostHistoryTypeId
+  - PostId
+  - RevisionGUID
+  - CreationDate
+  - UserId
+  - Text
+  - Comment
+  - UserDisplayName
+  display_name: 帖子修订
+  sensitive_columns:
+  - UserDisplayName

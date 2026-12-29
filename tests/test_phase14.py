@@ -92,6 +92,12 @@ def test_local_config_is_gitignored_and_ci_does_not_call_a_model():
         "OPENAI_API_KEY",
         "DATA_AGENT_TIMEOUT_SECONDS",
         "DATA_AGENT_MAX_TOKENS",
+        "DATA_AGENT_EMBEDDING_ENABLED",
+        "OPENAI_EMBEDDING_BASE_URL",
+        "OPENAI_EMBEDDING_API_KEY",
+        "OPENAI_EMBEDDING_MODEL",
+        "BIRD_MYSQL_HOST",
+        "BIRD_MYSQL_PASSWORD",
     ]
     assert all(value == "" for _, value in assignments)
     committed = (ROOT / "config" / "default.json").read_text(encoding="utf-8")

@@ -1,0 +1,22 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_country_id
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_european_football_2.match.country_id
+  to: bird_european_football_2.country.id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  inferred_fk: true
+  suggested_cardinality: many_to_one
+  aliases:
+  - 国家
+  - 国家表
+  - 国家参考
+  - country reference
+  description: 将比赛关联到所属国家（links each match to its country）

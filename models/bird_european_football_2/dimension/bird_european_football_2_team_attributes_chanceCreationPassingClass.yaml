@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_chanceCreationPassingClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - chanceCreationPassingClass
+  - Normal
+  - Risky
+  - Safe
+  - 创造机会传球等级
+  - 传球冒险等级
+  - chance creation passing class
+  field: bird_european_football_2.team_attributes.chanceCreationPassingClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Safe:
+    - 安全
+    - Safe
+    Normal:
+    - 正常
+    - Normal
+    Risky:
+    - 冒险
+    - Risky
+  description: 创造机会传球等级 (Chance creation passing class)

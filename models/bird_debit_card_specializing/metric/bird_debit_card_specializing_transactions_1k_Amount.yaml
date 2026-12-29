@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_transactions_1k_Amount
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - transactions_1k_Amount
+  - Amount
+  - 数量
+  - 燃油数量
+  - 购买量
+  - Quantity
+  - Fuel quantity
+  model: bird_debit_card_specializing.transactions_1k
+  measure: Amount
+  aggregation: sum
+  grain: one row per transaction
+  status: known
+  source: ontology_profile
+  description: 燃油购买数量 (Fuel purchase quantity)

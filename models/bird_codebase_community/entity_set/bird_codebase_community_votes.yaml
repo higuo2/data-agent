@@ -1,0 +1,22 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_votes
+  domain: bird_codebase_community
+  display_name: 投票
+  reviewed_by: human_review_batch1
+spec:
+  description: 用户对帖子投出的投票事件记录，包含投票类型和赏金金额 / Vote event records cast by users on posts,
+    including vote type and bounty amount
+  canonical_key: bird_codebase_community.votes.Id
+  status: known
+  source: ontology_profile
+  attributes:
+  - PostId
+  - VoteTypeId
+  - CreationDate
+  - UserId
+  - BountyAmount
+  display_name: 投票

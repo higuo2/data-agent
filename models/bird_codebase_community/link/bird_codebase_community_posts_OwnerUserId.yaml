@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_OwnerUserId
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.OwnerUserId
+  to: bird_codebase_community.users.Id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_codebase_community.posts reference
+    bird_codebase_community.users; assign distinct role or keep candidate
+  aliases:
+  - 用户
+  - 成员
+  - user
+  - member
+  description: 帖子作者，关联到社区用户账户 The post author, linked to a community user account

@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_comments_CreationDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - CreationDate
+  - 创建日期
+  - 评论时间
+  - 创建时间
+  - creation date
+  - comment date
+  field: bird_codebase_community.comments.CreationDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 评论的创建日期。The creation date of the comment.

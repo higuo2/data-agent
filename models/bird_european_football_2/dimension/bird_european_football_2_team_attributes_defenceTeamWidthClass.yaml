@@ -1,0 +1,32 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_defenceTeamWidthClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - defenceTeamWidthClass
+  - Normal
+  - Wide
+  - Narrow
+  - 防守宽度等级
+  - Defence team width class
+  - 宽度类别
+  - Width category
+  field: bird_european_football_2.team_attributes.defenceTeamWidthClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Narrow:
+    - 窄
+    - Narrow
+    Normal:
+    - 正常
+    - Normal
+    Wide:
+    - 宽
+    - Wide
+  description: 防守阵型宽度等级分类 (Defence team width class category)

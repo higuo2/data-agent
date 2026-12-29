@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users_UpVotes
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - users_UpVotes
+  - UpVotes
+  - 赞成票数
+  - 点赞数
+  - Upvotes
+  - Upvote count
+  model: bird_codebase_community.users
+  measure: UpVotes
+  aggregation: sum
+  grain: one row per user
+  status: known
+  source: ontology_profile
+  description: 用户投出的赞成票数 / Number of upvotes cast

@@ -1,0 +1,17 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: value_Lots
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  value: Lots
+  candidate_roles:
+  - bird_european_football_2_team_attributes_buildUpPlayDribblingClass
+  - bird_european_football_2_team_attributes_chanceCreationCrossingClass
+  - bird_european_football_2_team_attributes_chanceCreationShootingClass
+  clarification_question: 你说的“{value}”是指哪一列？
+  status: known
+  source: ontology_profile

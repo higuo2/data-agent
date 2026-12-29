@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_positioning_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_positioning_avg
+  - positioning
+  - 跑位评分
+  - 位置感
+  - Positioning Score
+  - Positioning Rating
+  model: bird_european_football_2.player_attributes
+  measure: positioning
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: the player's positioning score; 0-100 (球员跑位评分，0-100)

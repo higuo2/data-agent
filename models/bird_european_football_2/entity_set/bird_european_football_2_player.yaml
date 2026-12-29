@@ -1,0 +1,25 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player
+  domain: bird_european_football_2
+  display_name: 球员
+  reviewed_by: human_review_batch1
+spec:
+  description: 足球运动员主数据，含姓名、生日、身高、体重 (Football player master data with name, birthday,
+    height, weight)
+  canonical_key: bird_european_football_2.player.id
+  status: known
+  source: ontology_profile
+  attributes:
+  - player_api_id
+  - player_name
+  - player_fifa_api_id
+  - birthday
+  - height
+  - weight
+  display_name: 球员
+  sensitive_columns:
+  - player_name

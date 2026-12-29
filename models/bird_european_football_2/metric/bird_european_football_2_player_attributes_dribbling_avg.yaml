@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_player_attributes_dribbling_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - player_attributes_dribbling_avg
+  - dribbling
+  - 盘带评分
+  - 带球能力
+  - 盘带
+  - 过人能力
+  model: bird_european_football_2.player_attributes
+  measure: dribbling
+  aggregation: avg
+  grain: one row per player per date (每位运动员每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 球员的盘带评分（0-100） (Player's dribbling score, 0-100)

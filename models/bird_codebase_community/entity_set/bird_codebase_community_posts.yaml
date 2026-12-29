@@ -1,0 +1,40 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts
+  domain: bird_codebase_community
+  display_name: 帖子
+  reviewed_by: human_review_batch1
+spec:
+  description: 社区帖子（问题或回答）事件表，记录每篇帖子的创建、评分、浏览量等指标；Community posts (questions or answers)
+    event table with per-post metrics like score and view count.
+  canonical_key: bird_codebase_community.posts.Id
+  status: known
+  source: ontology_profile
+  attributes:
+  - PostTypeId
+  - AcceptedAnswerId
+  - CreaionDate
+  - Score
+  - ViewCount
+  - Body
+  - OwnerUserId
+  - LasActivityDate
+  - Title
+  - Tags
+  - AnswerCount
+  - CommentCount
+  - FavoriteCount
+  - LastEditorUserId
+  - LastEditDate
+  - CommunityOwnedDate
+  - ParentId
+  - ClosedDate
+  - OwnerDisplayName
+  - LastEditorDisplayName
+  display_name: 帖子
+  sensitive_columns:
+  - OwnerDisplayName
+  - LastEditorDisplayName

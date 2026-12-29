@@ -1,0 +1,33 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users
+  domain: bird_codebase_community
+  display_name: 用户
+  reviewed_by: human_review_batch1
+spec:
+  description: 社区用户账户维度表，包含声誉、资料和活动数据 / Community user account dimension with reputation,
+    profile, and activity data
+  canonical_key: bird_codebase_community.users.Id
+  status: known
+  source: ontology_profile
+  attributes:
+  - Reputation
+  - CreationDate
+  - DisplayName
+  - LastAccessDate
+  - WebsiteUrl
+  - Location
+  - AboutMe
+  - Views
+  - UpVotes
+  - DownVotes
+  - AccountId
+  - Age
+  - ProfileImageUrl
+  display_name: 用户
+  sensitive_columns:
+  - DisplayName
+  - AboutMe

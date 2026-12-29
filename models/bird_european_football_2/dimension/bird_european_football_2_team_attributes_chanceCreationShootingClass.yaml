@@ -1,0 +1,31 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_chanceCreationShootingClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - chanceCreationShootingClass
+  - Normal
+  - Lots
+  - Little
+  - 射门等级
+  - 射门频率等级
+  - shooting class
+  field: bird_european_football_2.team_attributes.chanceCreationShootingClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Little:
+    - 少
+    - Little
+    Normal:
+    - 正常
+    - Normal
+    Lots:
+    - 多
+    - Lots
+  description: 创造机会射门频率等级 (Chance creation shooting class)

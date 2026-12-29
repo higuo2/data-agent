@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_country_name
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - name
+  - 国家名称
+  - 国家
+  - Country name
+  - Country
+  - Nation
+  field: bird_european_football_2.country.name
+  status: known
+  source: ontology_profile
+  description: 国家名称 (Country name)

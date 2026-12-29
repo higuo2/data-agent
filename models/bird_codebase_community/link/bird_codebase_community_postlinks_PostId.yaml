@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_postlinks_PostId
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.postlinks.PostId
+  to: bird_codebase_community.posts.Id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_codebase_community.postlinks
+    reference bird_codebase_community.posts; assign distinct role or keep candidate
+  aliases:
+  - 帖子
+  - 社区帖子
+  - 问答帖子
+  - Post
+  description: 链接记录中引用的来源帖子；the source post referenced by a post link

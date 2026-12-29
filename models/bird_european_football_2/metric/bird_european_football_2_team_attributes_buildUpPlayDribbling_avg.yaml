@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlayDribbling_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_attributes_buildUpPlayDribbling_avg
+  - buildUpPlayDribbling
+  - 盘带倾向评分
+  - 盘带频率评分
+  - dribbling score
+  - dribbling tendency
+  model: bird_european_football_2.team_attributes
+  measure: buildUpPlayDribbling
+  aggregation: avg
+  grain: one row per team per date (每支球队每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 球队盘带倾向/频率评分，1-100 (Build-up play dribbling tendency/frequency score,
+    1-100)

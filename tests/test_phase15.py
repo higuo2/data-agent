@@ -1724,21 +1724,21 @@ def test_batch2_hybrid_search_clarify_options_actionable_feedback_and_value_link
     from enterprise_data_agent.catalog import enrich_proposals
     from enterprise_data_agent.retrieve.preflight import Preflight
 
-    # 1) Hybrid Search：纯英文口语 "team hiring headcount" 与中文 rms 无字面重叠，靠注入的向量检索仍召回 rms.candidates。
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    # 1) Hybrid Search：纯英文口语 "recruiting hiring headcount" 与中文 rms 无字面重叠，靠注入的向量检索仍召回 rms.candidates。
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     def fake_embedder(texts: list[str]) -> list[list[float]]:
         vecs = []
         for t in texts:
             low = t.casefold()
-            if any(k in low for k in ("headcount", "hiring", "candidates", "候选人")) or low.startswith("rms "):
+            if any(k in low for k in ("headcount", "hiring", "recruiting", "candidates", "候选人")) or low.startswith("rms "):
                 vecs.append([1.0, 0.0])
             else:
                 vecs.append([0.0, 1.0])
         return vecs
 
     pf = Preflight(coexist_cat, config, embedder=fake_embedder)
-    inspected = pf.inspect("team hiring headcount")
+    inspected = pf.inspect("recruiting hiring headcount")
     assert inspected["candidates"]["systems"][0]["system_id"] == "rms"
     assert any(t["table"] == "rms.candidates" for t in inspected["candidate_tables"])
 
@@ -1818,7 +1818,7 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
     from enterprise_data_agent.agent.discovery import build_actionable_feedback
     from enterprise_data_agent.retrieve.preflight import Preflight
 
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) value_labels 反向进入检索：「谁被录用了」不含「候选人」也能直接召回 rms.candidates
     pf = Preflight(coexist_cat, config)
@@ -1899,7 +1899,7 @@ def test_batch2_value_labels_routing_feedback_and_unfiltered_row_sample(catalog,
 def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clean(catalog, config):
     from enterprise_data_agent.__main__ import format_brief
 
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) 防张冠李戴：「headcount」与 crm_customers_count（客户数量）无真实业务证据，绝不能因英文子串 "count" 放行！
     for q in ("我们目前的 headcount 是多少？", "一共有多少个 headcount？"):
@@ -1988,7 +1988,7 @@ def test_headcount_guard_multi_entity_lookup_model_classification_and_brief_clea
 
 
 def test_multidim_filter_never_dropped_count_guard_and_rms_system_clarify(catalog, config):
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) 模型路径多维 + 扁平 in_values 必须拒绝（不猜列归属）并提示改用结构化 dimension_filters，模型改交后即执行！
     referral = DataAgent(coexist_cat, _enabled(config), FakeModel([
@@ -2080,7 +2080,7 @@ def test_overdesign_top5_audit_guarantees(catalog, config):
     from enterprise_data_agent.plan.slots import _best_alias_hit, _slot_config
     from enterprise_data_agent.retrieve.preflight import sql_mutation_guard
 
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) 前置快闸精简为零自然语言词表，仅拦截空输入与明确 SQL 写指令/DDL，彻底告别口语写动词穷举误伤
     assert sql_mutation_guard("更新后的合同金额是多少？") is None
@@ -2139,7 +2139,7 @@ def test_overdesign_top5_audit_guarantees(catalog, config):
 def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog, config):
     from enterprise_data_agent.agent.discovery import compact_steps_for_model
 
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1a) 澄清恢复：用户回「已经签约的」/「签约金额不是报价金额」，模型选中 options 中唯一 metric_id 直接放行，不再死循环
     for reply in ("已经签约的", "签约金额不是报价金额"):
@@ -2225,7 +2225,7 @@ def test_clarify_resume_no_loop_detail_not_pulled_and_distinct_truncated(catalog
 def test_cut1_structured_dimension_filters_sibling_feedback_and_clean_retry(catalog, config):
     from enterprise_data_agent.plan.semantic import SemanticRequest
 
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) 多维 AND 结构化过滤（row_sample + 中文 value_labels 归一）：同时过滤渠道「内推」与状态「面试中」-> 陈静
     multi_flt = DataAgent(coexist_cat, _enabled(config), FakeModel([
@@ -2338,7 +2338,7 @@ def test_cut1_structured_dimension_filters_sibling_feedback_and_clean_retry(cata
 def test_role_clarify_never_model_chosen_retired_in_values_and_include_mapping(catalog, config):
     from enterprise_data_agent.plan.semantic import SemanticRequest
 
-    coexist_cat = Catalog.load(ROOT / "testdata" / "catalog_with_rms.json", umodel_pack=ROOT / "models")
+    coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) AGENTS.md 第 5 条红线：角色澄清恢复轮用户回「随便」，即使模型强填 buyer_city 也绝不代选执行！
     role_first = DataAgent(catalog, _enabled(config), FakeModel([

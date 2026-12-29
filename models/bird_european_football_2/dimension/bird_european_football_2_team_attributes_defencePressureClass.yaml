@@ -1,0 +1,32 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_defencePressureClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - defencePressureClass
+  - Medium
+  - Deep
+  - High
+  - 防守压迫等级
+  - Defence pressure class
+  - 压迫类别
+  - Press category
+  field: bird_european_football_2.team_attributes.defencePressureClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Deep:
+    - 低位
+    - Deep
+    Medium:
+    - 中位
+    - Medium
+    High:
+    - 高位
+    - High
+  description: 防守压迫等级分类 (Defence pressure class category)

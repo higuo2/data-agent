@@ -1,0 +1,17 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_yearmonth
+  domain: bird_debit_card_specializing
+  display_name: 客户月度消费
+  reviewed_by: human_review_batch1
+spec:
+  description: Monthly consumption summary per customer (每位客户的月度消费汇总)
+  canonical_key: bird_debit_card_specializing.yearmonth.CustomerID
+  status: known
+  source: ontology_profile
+  attributes:
+  - Consumption
+  display_name: 客户月度消费

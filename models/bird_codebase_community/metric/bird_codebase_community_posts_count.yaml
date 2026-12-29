@@ -1,0 +1,28 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_count
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - posts_count
+  - 帖子数量
+  - 帖子数
+  - post count
+  - number of posts
+  - 问题与回答数
+  - 发帖量
+  - 社区帖子数量
+  - Post Count
+  - Number of Posts
+  model: bird_codebase_community.posts
+  measure: Id
+  aggregation: count_distinct
+  grain: one row per post
+  status: known
+  source: ontology_profile
+  description: 记录数量（社区帖子（问题或回答）事件表，记录每篇帖子的创建、评分、浏览量等指标；Community posts (questions
+    or answers) event table with per-post metrics like score and view count.）

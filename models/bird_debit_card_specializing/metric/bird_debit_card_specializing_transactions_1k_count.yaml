@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_transactions_1k_count
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - transactions_1k_count
+  - 交易笔数
+  - 交易数量
+  - 交易次数
+  - Transaction count
+  - Number of transactions
+  model: bird_debit_card_specializing.transactions_1k
+  measure: TransactionID
+  aggregation: count_distinct
+  grain: one row per transaction
+  status: known
+  source: ontology_profile
+  description: 记录数量（燃油购买交易记录，每行一次交易 (Fuel purchase transaction records, one row per
+    transaction)）

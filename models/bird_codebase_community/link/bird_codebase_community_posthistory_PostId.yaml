@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posthistory_PostId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_codebase_community.posthistory.PostId
+  to: bird_codebase_community.posts.Id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 帖子
+  - 问题或回答
+  - 社区帖子
+  - post
+  - question or answer
+  description: 历史变更所属的帖子，指向社区帖子。Post that the revision record belongs to, referencing
+    a community post.

@@ -1,0 +1,26 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_comments_Score
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - comments_Score
+  - Score
+  - 评分
+  - 评论得分
+  - 分数
+  - score
+  - comment score
+  - rating
+  model: bird_codebase_community.comments
+  measure: Score
+  aggregation: sum
+  grain: one row per comment
+  status: known
+  source: ontology_profile
+  description: 评论的评分分数；0-100，大于60为正面评论，小于60为负面评论。Rating score from 0 to 100; >60 positive,
+    <60 negative.

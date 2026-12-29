@@ -1,0 +1,25 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_comments_PostId
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  from: bird_codebase_community.comments.PostId
+  to: bird_codebase_community.posts.Id
+  cardinality: many_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  aliases:
+  - 帖子
+  - 问题
+  - 回答
+  - 社区帖子
+  - post
+  - question
+  - answer
+  description: 评论关联的社区帖子（问题或回答），包含正文、标题、标签、评分和浏览量；community posts (question or answer)
+    associated with comments, including body, title, tags, score, and view count

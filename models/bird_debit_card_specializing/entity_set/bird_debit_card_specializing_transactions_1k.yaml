@@ -1,0 +1,24 @@
+kind: entity_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_transactions_1k
+  domain: bird_debit_card_specializing
+  display_name: 燃油交易
+  reviewed_by: human_review_batch1
+spec:
+  description: 燃油购买交易记录，每行一次交易 (Fuel purchase transaction records, one row per transaction)
+  canonical_key: bird_debit_card_specializing.transactions_1k.TransactionID
+  status: known
+  source: ontology_profile
+  attributes:
+  - Date
+  - Time
+  - CustomerID
+  - CardID
+  - GasStationID
+  - ProductID
+  - Amount
+  - Price
+  display_name: 燃油交易

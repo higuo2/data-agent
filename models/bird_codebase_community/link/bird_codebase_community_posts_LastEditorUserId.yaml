@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_LastEditorUserId
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.posts.LastEditorUserId
+  to: bird_codebase_community.users.Id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_codebase_community.posts reference
+    bird_codebase_community.users; assign distinct role or keep candidate
+  aliases:
+  - 最后编辑用户
+  - 编辑者
+  - 用户
+  - Last Editor
+  description: 帖子的最后编辑用户；the last editor user of a post

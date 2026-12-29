@@ -1,0 +1,23 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_team_api_id
+  domain: bird_european_football_2
+spec:
+  from: bird_european_football_2.team_attributes.team_api_id
+  to: bird_european_football_2.team.team_api_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_european_football_2.team_attributes
+    reference bird_european_football_2.team; assign distinct role or keep candidate
+  aliases:
+  - 球队
+  - 球队档案
+  - team
+  - team profile
+  description: 球队战术属性评分与球队档案之间的对应（Team tactical attribute rating to team profile）

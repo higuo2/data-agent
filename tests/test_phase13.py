@@ -79,14 +79,8 @@ def test_promote_without_reviewer_leaves_the_file(tmp_path):
 
 
 def test_validate_accepts_the_fixture_pack():
-    coexist_bird = ROOT / "testdata" / "catalog_coexist_bird_mysql.json"
-    coexist_rms = ROOT / "testdata" / "catalog_with_rms.json"
-    if (PACK / "bird_financial").is_dir() and coexist_bird.is_file():
-        target = coexist_bird
-    elif (PACK / "rms").is_dir() and coexist_rms.is_file():
-        target = coexist_rms
-    else:
-        target = CATALOG
+    coexist = ROOT / "warehouse" / "catalog_coexist.json"
+    target = coexist if coexist.is_file() else CATALOG
     assert main(["validate", "--pack", str(PACK), "--catalog", str(target)]) == 0
 
 

@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_CreaionDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - CreaionDate
+  - 创建日期
+  - 创建时间
+  - creation date
+  - created at
+  - 发帖日期
+  field: bird_codebase_community.posts.CreaionDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 帖子的创建日期时间；The creation date of the post.

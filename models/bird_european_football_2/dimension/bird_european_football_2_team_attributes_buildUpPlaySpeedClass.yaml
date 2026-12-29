@@ -1,0 +1,32 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlaySpeedClass
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - buildUpPlaySpeedClass
+  - Balanced
+  - Fast
+  - Slow
+  - 速度等级
+  - 推进速度等级
+  - speed class
+  - build up speed class
+  field: bird_european_football_2.team_attributes.buildUpPlaySpeedClass
+  status: known
+  source: ontology_profile
+  value_labels:
+    Slow:
+    - 慢
+    - Slow
+    Balanced:
+    - 均衡
+    - Balanced
+    Fast:
+    - 快
+    - Fast
+  description: 进攻组织速度等级 (Build-up play speed class)

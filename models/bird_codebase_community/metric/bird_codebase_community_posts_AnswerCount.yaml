@@ -1,0 +1,25 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_AnswerCount
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - posts_AnswerCount
+  - AnswerCount
+  - 回答数
+  - 答案数量
+  - answer count
+  - number of answers
+  - 回答数量
+  model: bird_codebase_community.posts
+  measure: AnswerCount
+  aggregation: sum
+  grain: one row per post
+  status: known
+  source: ontology_profile
+  description: 该帖子的回答总数，可跨行求和得到总回答数；The total number of answers of the post, additive
+    across rows.

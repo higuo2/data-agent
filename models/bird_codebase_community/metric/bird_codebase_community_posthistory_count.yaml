@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posthistory_count
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - posthistory_count
+  - 修订数量
+  - 修订记录数
+  - 帖子修订数
+  - revision count
+  - number of revisions
+  model: bird_codebase_community.posthistory
+  measure: Id
+  aggregation: count_distinct
+  grain: one row per post history revision
+  status: known
+  source: ontology_profile
+  description: 记录数量（帖子的历史修订记录，跟踪用户对帖子的编辑与变更。Post history revision records tracking
+    edits and changes to posts by users.）

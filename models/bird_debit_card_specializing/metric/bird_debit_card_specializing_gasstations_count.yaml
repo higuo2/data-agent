@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_gasstations_count
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - gasstations_count
+  - 加油站数
+  - 加油站数量
+  - gas station count
+  - number of gas stations
+  - 站点数
+  model: bird_debit_card_specializing.gasstations
+  measure: GasStationID
+  aggregation: count_distinct
+  grain: one row per gas station
+  status: known
+  source: ontology_profile
+  description: 记录数量（加油站详情（连锁ID、国家、连锁细分） / Gas station master with chain ID, country,
+    and chain segment）

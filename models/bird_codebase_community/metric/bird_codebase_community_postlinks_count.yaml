@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_postlinks_count
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - postlinks_count
+  - 帖子链接记录数
+  - 链接数
+  - Post link count
+  - Linked post count
+  - Related post links
+  model: bird_codebase_community.postlinks
+  measure: Id
+  aggregation: count_distinct
+  grain: one row per post link
+  status: known
+  source: ontology_profile
+  description: 记录数量（将帖子与相关帖子按链接类型关联的链接记录 / Post link records associating a post with
+    a related post of a given link type）

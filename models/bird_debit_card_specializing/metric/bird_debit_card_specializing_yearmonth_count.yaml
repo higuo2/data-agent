@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_debit_card_specializing_yearmonth_count
+  domain: bird_debit_card_specializing
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - yearmonth_count
+  - 客户月度消费记录数
+  - 月度消费条数
+  - customer-month count
+  - monthly consumption records
+  - 消费汇总行数
+  model: bird_debit_card_specializing.yearmonth
+  measure: CustomerID
+  aggregation: count
+  grain: one row per customer per month
+  status: known
+  source: ontology_profile
+  description: 记录数量（Monthly consumption summary per customer (每位客户的月度消费汇总)）

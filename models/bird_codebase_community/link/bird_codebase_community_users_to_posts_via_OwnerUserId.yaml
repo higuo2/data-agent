@@ -1,0 +1,24 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users_to_posts_via_OwnerUserId
+  domain: bird_codebase_community
+spec:
+  from: bird_codebase_community.users.Id
+  to: bird_codebase_community.posts.OwnerUserId
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_codebase_community.posts reference
+    bird_codebase_community.users; assign distinct role or keep candidate
+  aliases:
+  - 帖子
+  - 问题
+  - 回答
+  - post
+  - question
+  - answer
+  description: 用户创建的帖子（问题或回答） Posts (questions or answers) created by a user

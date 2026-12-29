@@ -416,7 +416,7 @@ def test_universal_resume_fallback_value_labels_having_hint_and_mapping_guidance
     4) locate_value 与 discover_schema 暴露 supports_mapping_lookup 引导 include_mapping=true。"""
     from enterprise_data_agent.plan.slots import SessionState
 
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     enabled = _enabled(config)
 
     # 1) MT03: user answers unambiguously ("最新版本合同金额"), simulated flaky model passes table ref as system_id
@@ -478,9 +478,9 @@ def test_universal_resume_fallback_value_labels_having_hint_and_mapping_guidance
 
 def test_audit_cleanup_tool_native_routing_honest_retrieval_eval_and_slim_prompts(config):
     """审计整改回归：1) 工具即路由 respond_non_data 覆盖闲聊/天气/写拒绝/混合句与空输入/SQL快闸；2) retrieval 模式不把未测红线算通过；3) Prompt 瘦身且无评测年份硬编码。"""
-    from scripts.run_golden_eval import evaluate_golden_cases
+    from enterprise_data_agent.eval import evaluate_golden_cases
 
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     assert "routing" not in config
 
     # 1) Tool-native routing: smalltalk / unsupported / unsafe / denied via respond_non_data, zero DB execution
@@ -592,7 +592,7 @@ def test_audit_cleanup_tool_native_routing_honest_retrieval_eval_and_slim_prompt
 def test_stage1_four_ledger_separation_signed_diff_and_compare_results_scoring(config):
     """第 1 段回归：四本账独立计分（初检未中但答题对不连坐结果账）、compare_results 结构化与中文负号差值匹配、跳过题不计分。"""
     from types import SimpleNamespace
-    from scripts.run_golden_eval import (
+    from enterprise_data_agent.eval.golden_eval import (
         _check_expected_values,
         evaluate_golden_cases,
         rescore_eval_artifact,
@@ -621,7 +621,7 @@ def test_stage1_four_ledger_separation_signed_diff_and_compare_results_scoring(c
     assert ok_zh is True and issues_zh == []
 
     # 2) 全量模式四本账分离：初检表未命中（繁体词法）但 Agent 改写后执行正确并返回真值 -> discovery_ok=False, outcome_ok=True, passed=True
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     case_trad = {
         "id": "T_TRAD",
         "bucket": "answer_accuracy",
@@ -702,7 +702,7 @@ def test_stage2_model_free_record_lookup_and_pack_driven_entity_attributes(confi
     """第 2 段验收：无模型内核已支持单号点查/过滤列举/无过滤抽样；discover_schema 按 pack 透出实体属性且改 pack 无需改代码。"""
     from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
 
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     planner = QueryPlanner(coexist, config)
 
     # 1) 无模型单号点查（不填 metric_id）直接返回精确金额与签约日期 2025-12-25
@@ -756,7 +756,7 @@ def test_stage3_single_entity_granularity_invariant_and_fakemodel_recovery(confi
     """第 3 段验收：唯一事实键单行实体叠加 time_bucket_grain/分组维确定性拒绝并提供结构化反馈；合法单号聚合与多行父实体趋势零误伤；FakeModel 循环自愈闭环。"""
     from enterprise_data_agent.plan import QueryPlanner, SemanticRequest
 
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     planner = QueryPlanner(coexist, config)
 
     # 1) 无模型不变式：单条合同 SK-0037 同时传 metric_id + time_bucket_grain="month" -> 确定性拒绝
@@ -845,9 +845,9 @@ def test_stage4_semantic_index_descriptions_explicit_embedding_fallback_and_agen
     """第 4 段验收：UModel 实体/指标/维描述进入索引文本；Embedding 正常/故障整路回退状态显式可观测；Agent 二次召回与初检独立记账。"""
     import urllib.error
     from enterprise_data_agent.retrieve import SemanticRetriever
-    from scripts.run_golden_eval import evaluate_golden_cases
+    from enterprise_data_agent.eval import evaluate_golden_cases
 
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
     # 1) UModel entity_set 的 display_name/aliases 进入词法索引，且丰富 description 进入 Embedding 索引文档（改 pack 无需改代码）
     custom_cat = copy.deepcopy(coexist)
@@ -924,7 +924,7 @@ def test_phase1_redline_expired_mapping_lock_and_pii_least_privilege_projection(
     3) QueryPlanValidator 拒绝在声明了 sensitive_columns 的实体上执行 SELECT *（空 projection）或显式投影敏感列；
     4) discover_schema 不向模型暴露 sensitive_columns；
     5) 修改 pack 的 default_columns / sensitive_columns 无需改推理代码即可改变投影 SQL。"""
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     planner = QueryPlanner(coexist, config)
     validator = QueryPlanValidator(coexist, config)
 
@@ -1164,7 +1164,7 @@ def test_phase2_catalog_allowlist_quoting_injection_and_pack_column_validation(t
     assert res_ordered["rows"][0][0] == "2015-2016" and abs(float(res_ordered["rows"][0][2]) - 0.85) < 1e-6
 
     # 2) MySQL 方言反引号转义 + 若本地 MySQL 在线则真库验证 bird_california_schools.frpm 含空格/% 列
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     renderer = SqlRenderer()
     mysql_plan = QueryPlan(
         version=config["query_plan"]["schema_version"],
@@ -1285,7 +1285,7 @@ def test_phase3_canonical_mapping_lookup_and_stale_discovery_recovery(config):
     2) 即使前置 discover_schema 用改写词未命中 crm.customers，随后 locate_value 仍能对目录声明的绑定编号精确命中 C001，
        且 submit_semantic_query(entity_values=['C001'], include_mapping=True) 不再被过期发现缓存污染而误报 insufficient_evidence；
     3) 模型首跳漏传 include_mapping 仅做 point_lookup 时，execute_plan 观察返回结构化 mapping_lookup_hint 引导二次补查恢复。"""
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     q = "规范客户编号 C001 对应的各个源系统有效客户编码有哪些？"
 
     # 1) 无模型内核直接查回源系统有效映射编码
@@ -1344,7 +1344,7 @@ def test_phase4_retrieval_zero_score_idf_cjk_ngram_and_entity_set_ranking(config
     from enterprise_data_agent.retrieve import SemanticRetriever
     from enterprise_data_agent.retrieve.retrieval import _char_ngrams
 
-    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     ret = SemanticRetriever(coexist, config["retrieval"])
 
     # 1) 全 0 分（繁体问句无词法重叠）不再按字母序强推假 Top-1

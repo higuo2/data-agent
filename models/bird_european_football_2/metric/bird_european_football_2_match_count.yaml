@@ -1,0 +1,36 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_match_count
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - match_count
+  - 比赛场次
+  - 比赛数
+  - 足球比赛数
+  - Match count
+  - Number of matches
+  - Match Count
+  - 场次数
+  - Match Number
+  - 比赛数量
+  - 赛事数
+  - match count
+  - number of matches
+  - 赛事场次
+  - Number of Matches
+  - 场次
+  - 比赛总量
+  - 比赛场数
+  model: bird_european_football_2.match
+  measure: id
+  aggregation: count_distinct
+  grain: one row per match (每场比赛一行)
+  status: known
+  source: ontology_profile
+  description: 记录数量（足球比赛记录，包含赛季、阶段、日期、主客队及进球数 (Football match record with season,
+    stage, date, teams and goals)）

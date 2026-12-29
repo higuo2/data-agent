@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_users_LastAccessDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - LastAccessDate
+  - 最后访问日期
+  - 最近登录时间
+  - Last access date
+  - Last login date
+  field: bird_codebase_community.users.LastAccessDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 用户账户最后访问日期 / Last access date of the user account

@@ -8,6 +8,7 @@ testdata/large-catalog/data/
 testdata/large-catalog/catalog.json
 testdata/large-catalog/ontology.json
 out/
+.cache/
 
 # Local model switch. Keys stay in .env, not in this file.
 config/local.json

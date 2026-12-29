@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_team_long_name
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_long_name
+  - 球队全名
+  - team long name
+  - 球队名称
+  - 队伍全称
+  field: bird_european_football_2.team.team_long_name
+  status: known
+  source: ontology_profile
+  description: 球队全名 (Team long name)

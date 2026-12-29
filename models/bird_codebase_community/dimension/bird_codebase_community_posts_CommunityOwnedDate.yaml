@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_CommunityOwnedDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - CommunityOwnedDate
+  - 社区拥有日期
+  - 社区化时间
+  - community owned date
+  - community owned
+  - 社区归属日期
+  field: bird_codebase_community.posts.CommunityOwnedDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 帖子转为社区所有的日期时间；The community owned date of the post.

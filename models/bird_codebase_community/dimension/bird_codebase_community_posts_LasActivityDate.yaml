@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_codebase_community_posts_LasActivityDate
+  domain: bird_codebase_community
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - LasActivityDate
+  - 最后活动日期
+  - 最后活跃时间
+  - last activity date
+  - last active
+  - 最后活动时间
+  field: bird_codebase_community.posts.LasActivityDate
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: 帖子的最后活动日期时间；The last activity date of the post.

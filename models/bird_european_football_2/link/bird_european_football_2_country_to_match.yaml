@@ -1,0 +1,20 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_country_to_match
+  domain: bird_european_football_2
+spec:
+  from: bird_european_football_2.country.id
+  to: bird_european_football_2.match.country_id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  inferred_fk: true
+  aliases:
+  - 比赛
+  - 赛程
+  - 赛事记录
+  - football match
+  description: 将国家关联到比赛（links a country to its matches）

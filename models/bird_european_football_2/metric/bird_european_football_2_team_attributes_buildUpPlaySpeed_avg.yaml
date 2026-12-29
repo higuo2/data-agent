@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_european_football_2_team_attributes_buildUpPlaySpeed_avg
+  domain: bird_european_football_2
+  reviewed_by: human_review_batch1
+spec:
+  aliases:
+  - team_attributes_buildUpPlaySpeed_avg
+  - buildUpPlaySpeed
+  - 进攻组织速度评分
+  - 推进速度评分
+  - build up speed
+  - attack speed score
+  model: bird_european_football_2.team_attributes
+  measure: buildUpPlaySpeed
+  aggregation: avg
+  grain: one row per team per date (每支球队每个日期一行)
+  status: known
+  source: ontology_profile
+  description: 球队进攻组织速度评分，1-100 (Build-up play speed score, 1-100)

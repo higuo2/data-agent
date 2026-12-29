@@ -22,11 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
+ROOT = Path(__file__).resolve().parents[3]
 from enterprise_data_agent.agent import DataAgent
 from enterprise_data_agent.catalog import Catalog
 from enterprise_data_agent.plan.slots import SessionState
@@ -971,9 +967,9 @@ def rescore_eval_artifact(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Golden Eval v2 dashboard over a multi-system catalog.")
-    parser.add_argument("--catalog", type=Path, default=ROOT / "testdata" / "catalog_coexist_bird_mysql.json")
+    parser.add_argument("--catalog", type=Path, default=ROOT / "warehouse" / "catalog_coexist.json")
     parser.add_argument("--pack", type=Path, default=ROOT / "models")
-    parser.add_argument("--cases", type=Path, default=ROOT / "testdata" / "golden_eval.json")
+    parser.add_argument("--cases", type=Path, default=ROOT / "benchmarks" / "golden_eval.json")
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "default.json")
     parser.add_argument("--mode", choices=("retrieval", "live"), default="retrieval")
     parser.add_argument("--embedding", action="store_true", help="Enable optional Hybrid Search embeddings (reads .env; off by default)")

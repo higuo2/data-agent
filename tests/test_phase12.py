@@ -21,11 +21,13 @@ _PACKAGES = {
         "executor.py",
     },
     "agent": {"__init__.py", "tools.py", "discovery.py", "derived.py", "postprocess.py", "agent.py", "model.py"},
+    "eval": {"__init__.py", "__main__.py", "golden_eval.py"},
 }
 _UPPER = {
-    "catalog": ("retrieve", "plan", "agent"),
-    "retrieve": ("plan", "agent"),
-    "plan": ("agent",),
+    "catalog": ("retrieve", "plan", "agent", "eval"),
+    "retrieve": ("plan", "agent", "eval"),
+    "plan": ("agent", "eval"),
+    "agent": ("eval",),
 }
 
 
@@ -49,6 +51,9 @@ def test_imports_point_downward():
 def test_fixture_and_pack_live_outside_the_old_tree():
     assert (ROOT / "models" / "contracts" / "metric" / "signed_contract_amount.yaml").is_file()
     assert (ROOT / "models" / "shared" / "constraint" / "contract_amount.yaml").is_file()
+    assert (ROOT / "warehouse" / "catalog_coexist.json").is_file()
+    assert (ROOT / "benchmarks" / "golden_eval.json").is_file()
+    assert not list((ROOT / "models").rglob("entity_set_link"))
     assert (ROOT / "testdata" / "fixture" / "catalog.json").is_file()
     assert (ROOT / "testdata" / "fixture" / "legacy" / "semantic_model.json").is_file()
     assert not (ROOT / "testdata" / "enterprise-data-agent-fixture").exists()
