@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superhero_weight_kg_avg
+  domain: bird_superhero
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - superhero_weight_kg_avg
+  - weight_kg
+  - 体重
+  - 体重(千克)
+  - Weight
+  - Weight in kg
+  - Superhero weight
+  model: bird_superhero.superhero
+  measure: weight_kg
+  aggregation: avg
+  grain: one row per superhero
+  status: known
+  source: ontology_profile
+  description: 超级英雄的体重，单位千克 (The weight of the superhero in kilograms)

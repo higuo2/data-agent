@@ -198,9 +198,9 @@ _GRAIN_GUARD = ("current_filter", "role_filter", "role_filter_required")
 
 
 def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
-    """只读 YAML 和 catalog.json。返回 `路径: 原因`，空列表表示通过。"""
+    """只读 YAML 和 catalog.json。核对表/列存在性、安全边、粒度与组合引用；返回 `路径: 原因`，空列表表示通过。"""
     root = Path(pack)
-    table_grains = _catalog_table_grains(catalog_path)
+    table_grains, table_columns = _catalog_schema(catalog_path)
     tables = set(table_grains)
     files = sorted(root.rglob("*.yaml")) + sorted(root.rglob("*.yml"))
     problems: list[str] = []
@@ -226,16 +226,78 @@ def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
         if kind == "metric_set" and name:
             metric_ids.add(name)
         docs.append((path, obj))
+    known_link_pairs: dict[tuple[str, str], list[tuple[Path, dict[str, Any]]]] = {}
     for path, obj in docs:
         spec = obj["spec"]
         kind = obj["kind"]
-        if kind == "entity_set_link" and _unsafe_known_link(spec):
-            problems.append(f"{path}: known one_to_many link has no role or current filter")
+        if kind == "entity_set_link":
+            if _unsafe_known_link(spec):
+                problems.append(f"{path}: known one_to_many link has no role or current filter")
+            if str(spec.get("status") or "") == "known":
+                ft = _pack_table_ref(str(spec.get("from") or ""))
+                tt = _pack_table_ref(str(spec.get("to") or ""))
+                if ft and tt:
+                    known_link_pairs.setdefault((ft, tt), []).append((path, spec))
         for ref, label in _pack_refs(kind, spec):
-            if _pack_table_ref(ref) not in tables:
+            tref, col = _pack_table_and_col(ref)
+            if tref not in tables:
                 problems.append(f"{path}: {label} {ref!r} is not a catalog table")
+            elif col and col not in table_columns[tref]:
+                problems.append(f"{path}: {label} column {col!r} is not in catalog table {tref!r}")
+        if kind == "entity_set":
+            tref = _pack_table_ref(str(spec.get("canonical_key") or ""))
+            if tref in table_columns:
+                known_cols = table_columns[tref]
+                for list_key in ("attributes", "sensitive_columns", "default_columns"):
+                    raw_cols = spec.get(list_key)
+                    if isinstance(raw_cols, list):
+                        for item in raw_cols:
+                            c = str(item.get("column") or "").strip() if isinstance(item, dict) else str(item or "").strip()
+                            if c and c not in known_cols:
+                                problems.append(
+                                    f"{path}: {list_key} column {c!r} is not in catalog table {tref!r}"
+                                )
+            label_field = str(spec.get("label_field") or "").strip()
+            if label_field:
+                ltref, lcol = _pack_table_and_col(label_field)
+                if ltref not in tables:
+                    problems.append(f"{path}: label_field {label_field!r} is not a catalog table")
+                elif lcol and lcol not in table_columns[ltref]:
+                    problems.append(f"{path}: label_field column {lcol!r} is not in catalog table {ltref!r}")
+            for sk in (spec.get("source_keys") or []):
+                sk_str = str(sk or "").strip()
+                if not sk_str:
+                    continue
+                stref, scol = _pack_table_and_col(sk_str)
+                if stref not in tables:
+                    problems.append(f"{path}: source_keys {sk_str!r} is not a catalog table")
+                elif scol and scol not in table_columns[stref]:
+                    problems.append(f"{path}: source_keys column {scol!r} is not in catalog table {stref!r}")
+        if kind == "identifier_pattern":
+            tbl = str(spec.get("table") or "").strip()
+            col = str(spec.get("column") or "").strip()
+            if tbl and "." not in tbl and spec.get("system_id"):
+                tbl = f"{spec['system_id']}.{tbl}"
+            if tbl:
+                if tbl not in tables:
+                    problems.append(f"{path}: table {tbl!r} is not a catalog table")
+                elif col and col not in table_columns[tbl]:
+                    problems.append(f"{path}: column {col!r} is not in catalog table {tbl!r}")
         if kind == "metric_set":
             model_ref = _pack_table_ref(str(spec.get("model") or ""))
+            if model_ref in table_columns:
+                for col_key in ("measure", "field", "time_field", "currency_field", "distinct_key"):
+                    raw_val = str(spec.get(col_key) or "").strip()
+                    if not raw_val or raw_val == "*":
+                        continue
+                    tref, col = _pack_table_and_col(raw_val)
+                    if tref:
+                        if tref not in tables:
+                            problems.append(f"{path}: {col_key} {raw_val!r} is not a catalog table")
+                        elif col and col not in table_columns[tref]:
+                            problems.append(f"{path}: {col_key} column {col!r} is not in catalog table {tref!r}")
+                    elif raw_val not in table_columns[model_ref]:
+                        problems.append(f"{path}: {col_key} column {raw_val!r} is not in catalog table {model_ref!r}")
             mgrain = spec.get("grain")
             if model_ref in table_grains and mgrain and table_grains[model_ref]:
                 if not grain_compatible(mgrain, table_grains[model_ref]):
@@ -250,6 +312,18 @@ def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
                     metric_id = str(composition.get(key) or "")
                     if metric_id not in metric_ids:
                         problems.append(f"{path}: composition {key} {metric_id!r} is not a metric id")
+    for (ft, tt), entries in known_link_pairs.items():
+        if len(entries) <= 1:
+            continue
+        unroled = [
+            p for p, s in entries
+            if not (s.get("role") or s.get("role_filter") or s.get("role_filter_required"))
+        ]
+        if unroled:
+            for p in unroled:
+                problems.append(
+                    f"{p}: parallel known links between {ft!r} and {tt!r} require distinct role or role_filter"
+                )
     return problems
 
 
@@ -274,33 +348,43 @@ def _pack_refs(kind: str, spec: dict[str, Any]) -> list[tuple[str, str]]:
     if kind == "dimension" and spec.get("field"):
         return [(str(spec["field"]), "field")]
     if kind == "entity_set":
-        return [(str(spec.get("canonical_key") or ""), "canonical_key")]
+        refs = [(str(spec.get("canonical_key") or ""), "canonical_key")]
+        if spec.get("business_identifier"):
+            refs.append((str(spec["business_identifier"]), "business_identifier"))
+        return refs
     return []
 
 
-def _pack_table_ref(value: str) -> str:
+def _pack_table_and_col(value: str) -> tuple[str, str]:
     parts = [part for part in str(value).split(".") if part]
     if len(parts) >= 3:
-        return ".".join(parts[:2])
+        return ".".join(parts[:2]), ".".join(parts[2:])
     if len(parts) == 2:
-        return ".".join(parts)
-    return ""
+        return ".".join(parts), ""
+    return "", ""
 
 
-def _catalog_table_grains(catalog_path: Path) -> dict[str, str]:
+def _pack_table_ref(value: str) -> str:
+    return _pack_table_and_col(value)[0]
+
+
+def _catalog_schema(catalog_path: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
     raw = json.loads(Path(catalog_path).read_text(encoding="utf-8"))
     grains: dict[str, str] = {}
+    columns: dict[str, set[str]] = {}
     for system in raw.get("systems") or []:
         sid = str(system.get("system_id") or "")
         for table in system.get("tables") or []:
             name = str(table.get("name") or "")
             if sid and name:
-                grains[f"{sid}.{name}"] = str(table.get("grain") or "")
-    return grains
-
-
-def _catalog_tables(catalog_path: Path) -> set[str]:
-    return set(_catalog_table_grains(catalog_path))
+                ref = f"{sid}.{name}"
+                grains[ref] = str(table.get("grain") or "")
+                columns[ref] = {
+                    str(col.get("name") or "")
+                    for col in (table.get("columns") or [])
+                    if isinstance(col, dict) and col.get("name")
+                }
+    return grains, columns
 
 
 _GRAIN_STOP_WORDS = frozenset({"one", "row", "per", "the", "a", "an", "of", "for"})

@@ -21,7 +21,10 @@ def _write_catalog(path: Path, tables: list[str]) -> None:
         sid, name = ref.split(".")
         systems.setdefault(sid, []).append({
             "name": name,
-            "columns": [{"name": "id", "type": "TEXT", "primary_key": True}],
+            "columns": [
+                {"name": "id", "type": "TEXT", "primary_key": True},
+                {"name": "order_id", "type": "TEXT"},
+            ],
         })
     path.write_text(json.dumps({
         "systems": [

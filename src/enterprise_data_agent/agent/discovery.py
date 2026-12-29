@@ -200,10 +200,20 @@ def build_schema_payload(
             item["supports_mapping_lookup"] = True
         if entity.get("source_keys"):
             item["source_keys"] = list(entity["source_keys"])
-        if entity.get("attributes"):
-            item["attributes"] = list(entity["attributes"])
+        sensitive_cols = {str(c).strip() for c in (entity.get("sensitive_columns") or []) if str(c or "").strip()}
+        if entity.get("default_columns"):
+            raw_attrs = [c for c in entity["default_columns"] if str(c).strip() not in sensitive_cols]
+        elif entity.get("attributes"):
+            raw_attrs = [
+                a for a in entity["attributes"]
+                if (str(a.get("column") if isinstance(a, dict) else a).strip() not in sensitive_cols)
+            ]
         elif canonical_table_ref in tables_by_ref:
-            item["attributes"] = [c.name for c in tables_by_ref[canonical_table_ref].columns]
+            raw_attrs = [c.name for c in tables_by_ref[canonical_table_ref].columns if c.name not in sensitive_cols]
+        else:
+            raw_attrs = []
+        if raw_attrs:
+            item["attributes"] = list(raw_attrs)
         if canonical_table_ref and canonical_table_ref in refs:
             item["supports_record_lookup"] = True
         if detail_links:
@@ -454,13 +464,28 @@ def build_actionable_feedback(
         entities = [e for e in (pref.get("resolved_entities") or []) if int(e.get("rows") or 0) >= 1]
         if entities:
             vals = [str(e.get("value") or "") for e in entities if e.get("value")]
-            return {
+            mapping_tables = {
+                str(ent.get("canonical_key") or "").rpartition(".")[0]: str(ent.get("mapping_table") or "")
+                for ent in catalog.ontology.get("canonical_entities", [])
+                if ent.get("mapping_table") and ent.get("canonical_key")
+            }
+            has_mapping = any(str(e.get("table") or "") in mapping_tables for e in entities)
+            payload: dict[str, Any] = {
                 "resolved_entities": vals,
                 "hint": (
-                    f"Exact entity ID(s) {vals} matched. For entity attribute or master-detail lookup, "
-                    "remove metric_id and pass entity_values; or choose a matching certified metric_id."
+                    f"Exact entity ID(s) {vals} matched a canonical entity with cross-system mappings. "
+                    "For source-system IDs/codes/mappings, remove metric_id and pass entity_values with include_mapping=true; "
+                    "or remove metric_id for entity attribute lookup."
+                    if has_mapping
+                    else (
+                        f"Exact entity ID(s) {vals} matched. For entity attribute or master-detail lookup, "
+                        "remove metric_id and pass entity_values; or choose a matching certified metric_id."
+                    )
                 ),
             }
+            if has_mapping:
+                payload["supports_mapping_lookup"] = True
+            return payload
         hit_refs = {str(t.get("table") or "") for t in (pref.get("candidate_tables") or [])[:4] if t.get("table")}
         req_sys = str(req.get("system_id") or "").strip()
         scoped_metrics = [
@@ -706,6 +731,12 @@ def should_reuse_discovery(
         for df in getattr(request, "dimension_filters", ()) or ()
     }
     req_models.discard("")
+    if not req_models and (
+        getattr(request, "entity_values", ())
+        or getattr(request, "include_mapping", False)
+        or getattr(request, "include_details", False)
+    ):
+        return False
     return not req_models or bool(req_models & cand_refs)
 
 

@@ -6,7 +6,7 @@ import inspect
 import json
 from dataclasses import dataclass, field, replace
 from typing import Any
-from ..catalog import Catalog
+from ..catalog import Catalog, resolve_identifier_table
 from ..plan.planner import (
     PlanningResult,
     QueryPlanner,
@@ -643,6 +643,12 @@ class DataAgent:
         if choice.name not in {"execute_plan", "final_answer", "list_dimension_values", "compare_results"} and not str(arguments.get("question") or "").strip():
             arguments["question"] = question
         if choice.name == "submit_semantic_query":
+            if self._turn.caveat_reason:
+                self._record_not_accepted(
+                    "submit_semantic_query", {},
+                    "mapping_expired caveat already active; do NOT run follow-up queries. Call final_answer now to report the expired mapping.",
+                )
+                return None
             max_diag = int(self.acfg["max_empty_diagnoses"])
             if (
                 max_diag > 0
@@ -680,6 +686,8 @@ class DataAgent:
                 return prepared
             return prepared, retained_plan
         if choice.name == "execute_plan":
+            if self._turn.caveat_reason:
+                return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
             if self._turn.compiled is None and not self._turn.compiled_many:
                 if last_refusal is not None:
                     return self._finish(question, last_refusal[0], last_refusal[1])
@@ -744,6 +752,8 @@ class DataAgent:
         if choice.name == "run_sql" or choice.name not in self.registry.names():
             return self._finish(question, "refused", f"tool_not_allowed:{choice.name}")
         if choice.name == "execute_plan":
+            if self._turn.caveat_reason:
+                return self._finish(question, "answer_with_caveat", self._turn.caveat_reason)
             guard = sql_mutation_guard(self._session.original_question or question)
             if guard is not None:
                 return self._finish(question, guard[0], guard[1])
@@ -971,9 +981,28 @@ class DataAgent:
         }
 
     def _tool_search_systems(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """按系统简介+表名+指标别名打分。Agent 目前还没根据分数改后续路径，只写入观察。"""
+        """按系统简介+表名+指标别名打分；全 0 分时不按字母序强推假 Top-1，而是透出全部系统简介供 Agent 自主选择。"""
         ranked = self.retriever.rank_systems(str(arguments["question"]), int(self.config["retrieval"]["top_systems"]))
         by_id = {str(item.get("system_id")): item for item in self.catalog.systems}
+        if not ranked:
+            all_systems = [
+                {
+                    "system_id": str(item.get("system_id") or ""),
+                    "score": 0.0,
+                    "description": str(item.get("description") or ""),
+                }
+                for item in self.catalog.systems
+                if item.get("system_id")
+            ]
+            return {
+                "systems": all_systems,
+                "no_lexical_match": True,
+                "hint": (
+                    "No lexical overlap matched any system (e.g. different script/phrasing). "
+                    "Read the system descriptions above and call discover_schema(system_id=..., question=...) "
+                    "with the matching system_id and normalized terms."
+                ),
+            }
         systems = []
         for item in ranked:
             meta = by_id.get(str(item["system_id"])) or {}
@@ -1003,6 +1032,31 @@ class DataAgent:
         else:
             top_systems = int(self.config["retrieval"]["top_systems"])
             ranked = self.retriever.rank_systems(question, top_systems)
+            if not ranked:
+                self._turn.discovered_question = question
+                self._turn.discovered_systems = []
+                self._turn.discovered_candidates = []
+                self._turn.table_refs = set()
+                return {
+                    "tables": [],
+                    "metrics": [],
+                    "dimensions": [],
+                    "entity_sets": [],
+                    "no_lexical_match": True,
+                    "available_systems": [
+                        {
+                            "system_id": str(item.get("system_id") or ""),
+                            "description": str(item.get("description") or ""),
+                        }
+                        for item in self.catalog.systems
+                        if item.get("system_id")
+                    ],
+                    "hint": (
+                        "No lexical overlap matched any system (all scores 0). "
+                        "Inspect available_systems descriptions and call discover_schema(system_id=..., question=...) "
+                        "using normalized simplified Chinese or English terms."
+                    ),
+                }
             allowed = {str(item["system_id"]) for item in ranked}
         tables = self.retriever.search(question, int(self.config["retrieval"]["top_tables"]), allowed)
         self._turn.discovered_question = question
@@ -1047,6 +1101,15 @@ class DataAgent:
         question = str(arguments["question"])
         refs = self._turn.table_refs or {table.ref for table in self.catalog.tables}
         matches = self.linker.link(question, refs)
+        if not matches and self._turn.table_refs:
+            bound_refs = {
+                resolve_identifier_table(item)
+                for item in self.catalog.ontology.get("identifier_patterns", [])
+                if item.get("table") and item.get("column")
+            } - {""}
+            extra_refs = bound_refs - refs
+            if extra_refs:
+                matches = self.linker.link(question, extra_refs)
         if self._turn.discovered_question == question and self._turn.table_refs:
             self._turn.located_question = question
             self._turn.located_matches = matches
@@ -1241,4 +1304,27 @@ class DataAgent:
         if "row_count" not in raw:
             raw = dict(raw)
             raw["row_count"] = len(raw.get("rows") or [])
-        return annotate_execution_semantics(raw, self._turn.compiled.to_json())
+        plan_json = self._turn.compiled.to_json()
+        annotated = annotate_execution_semantics(raw, plan_json)
+        if (
+            annotated.get("ok")
+            and str(plan_json.get("query_mode") or "").casefold() == "point_lookup"
+            and not annotated.get("detail")
+        ):
+            fact_ref = str((plan_json.get("fact") or {}).get("model_id") or "")
+            mapping_tbl = next(
+                (
+                    str(e.get("mapping_table") or "")
+                    for e in self.catalog.ontology.get("canonical_entities", [])
+                    if e.get("mapping_table")
+                    and str(e.get("canonical_key") or "").rpartition(".")[0] == fact_ref
+                ),
+                "",
+            )
+            if mapping_tbl:
+                annotated["mapping_lookup_hint"] = (
+                    f"This canonical entity has cross-system source-ID mappings in {mapping_tbl}. "
+                    "If the user asked for source-system IDs/codes/mappings, call submit_semantic_query "
+                    "with entity_values=[matched_id], include_mapping=true, and NO metric_id."
+                )
+        return annotated

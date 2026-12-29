@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_ANA_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - examination_ANA_avg
+  - ANA
+  - 抗核抗体
+  - ANA浓度
+  - 抗核抗体滴度
+  - anti-nucleus antibody
+  - ANA level
+  model: bird_thrombosis_prediction.examination
+  measure: ANA
+  aggregation: avg
+  grain: one row per patient examination on an examination date
+  status: known
+  source: ontology_profile
+  description: '抗核抗体浓度 CN: 抗核抗体；EN: anti-nucleus antibody concentration'

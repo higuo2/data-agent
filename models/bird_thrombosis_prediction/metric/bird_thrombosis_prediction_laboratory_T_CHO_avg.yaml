@@ -1,0 +1,21 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_T_CHO_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_T-CHO_avg
+  - T-CHO
+  - 总胆固醇
+  - Total cholesterol
+  model: bird_thrombosis_prediction.laboratory
+  measure: T-CHO
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 总胆固醇 (T-CHO) 检验值 (Total cholesterol level)

@@ -1,0 +1,21 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_CPK_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_CPK_avg
+  - CPK
+  - 肌酸磷酸激酶
+  - Creatine phosphokinase
+  model: bird_thrombosis_prediction.laboratory
+  measure: CPK
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 肌酸磷酸激酶 (CPK) 检验值 (Creatine phosphokinase level)

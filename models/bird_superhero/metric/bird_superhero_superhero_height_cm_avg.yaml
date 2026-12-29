@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superhero_height_cm_avg
+  domain: bird_superhero
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - superhero_height_cm_avg
+  - height_cm
+  - 身高
+  - 身高(厘米)
+  - Height
+  - Height in cm
+  - Superhero height
+  model: bird_superhero.superhero
+  measure: height_cm
+  aggregation: avg
+  grain: one row per superhero
+  status: known
+  source: ontology_profile
+  description: 超级英雄的身高，单位厘米 (The height of the superhero in centimeters)

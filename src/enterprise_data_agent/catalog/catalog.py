@@ -1,13 +1,11 @@
 # 目录加载：把目录和语义模型读成系统、表、列、外键；可选合并 UModel YAML pack。支持 SQLite 与 MySQL 只读源。
 from __future__ import annotations
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from ..connector import ConnectorError, _validate_mysql_spec, quote_identifier
+from ..connector import ConnectorError, _validate_mysql_spec, is_safe_identifier, quote_identifier
 
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPPORTED_ENGINES = frozenset({"sqlite", "mysql"})
 
 
@@ -158,14 +156,15 @@ def sample_distinct_values(
     params: list[Any] | tuple[Any, ...] = (),
     overfetch: int = 0,
 ) -> list[str] | None:
-    """只读采样表上某列的 DISTINCT 非空字符串值；标识不合法或读库异常返回 None。"""
-    if not _IDENT_RE.fullmatch(table.name) or not _IDENT_RE.fullmatch(column):
+    """只读采样表上某列的 DISTINCT 非空字符串值；标识不合法、不在目录白名单内或读库异常返回 None。"""
+    col_allowlist = {c.name for c in table.columns}
+    if not is_safe_identifier(table.name) or column not in col_allowlist:
         return None
     cap = max(int(limit), 1) + max(int(overfetch), 0)
-    qcol = quote_identifier(column, table.engine)
-    qtbl = quote_identifier(table.name, table.engine)
-    sql = f"SELECT DISTINCT {qcol} FROM {qtbl}{where} LIMIT {cap}"
     try:
+        qcol = quote_identifier(column, table.engine, allowlist=col_allowlist)
+        qtbl = quote_identifier(table.name, table.engine, allowlist={table.name})
+        sql = f"SELECT DISTINCT {qcol} FROM {qtbl}{where} LIMIT {cap}"
         _, rows = connector_for(table.target).execute(sql, list(params))
     except (ConnectorError, ValueError, OSError):
         return None

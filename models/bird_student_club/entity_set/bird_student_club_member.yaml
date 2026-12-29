@@ -21,4 +21,7 @@ spec:
   - phone
   - zip
   - link_to_major
+  sensitive_columns:
+  - email
+  - phone
   display_name: 社团成员

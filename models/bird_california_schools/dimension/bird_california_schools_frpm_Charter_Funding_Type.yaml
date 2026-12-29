@@ -1,0 +1,21 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Charter_Funding_Type
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - Charter Funding Type
+  - Directly funded
+  - Locally funded
+  - Not in CS funding model
+  - 特许资助类型
+  - charter funding type
+  - funding type
+  field: bird_california_schools.frpm.Charter Funding Type
+  status: known
+  source: ontology_profile
+  description: 特许学校资助类型 (Charter funding type)

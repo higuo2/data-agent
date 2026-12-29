@@ -1,0 +1,20 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_Examination_Date
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - Examination Date
+  - 检查日期
+  - 检查时间
+  - examination date
+  - date of examination
+  field: bird_thrombosis_prediction.examination.Examination Date
+  time_role: true
+  status: known
+  source: ontology_profile
+  description: '检查日期 CN: 检查日期；EN: Examination date'

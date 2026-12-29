@@ -915,3 +915,643 @@ def test_stage4_semantic_index_descriptions_explicit_embedding_fallback_and_agen
     assert disc_ledger["agent_table_recall"] == 1.0
     assert disc_ledger["retrieval_mode"] == "lexical_disabled"
     assert disc_ledger["hybrid_active"] is False
+
+
+def test_phase1_redline_expired_mapping_lock_and_pii_least_privilege_projection(config):
+    """阶段 1 安全红线验收：
+    1) mapping_expired 一旦触发，本轮禁止再提交/执行任何后续 execute_plan（防止历史实体越权续查）；
+    2) 无模型 row_sample / point_lookup 自动遵循 pack 声明的 sensitive_columns / default_columns，最小权限投影不返回电话/邮箱；
+    3) QueryPlanValidator 拒绝在声明了 sensitive_columns 的实体上执行 SELECT *（空 projection）或显式投影敏感列；
+    4) discover_schema 不向模型暴露 sensitive_columns；
+    5) 修改 pack 的 default_columns / sensitive_columns 无需改推理代码即可改变投影 SQL。"""
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    planner = QueryPlanner(coexist, config)
+    validator = QueryPlanValidator(coexist, config)
+
+    # 1) 无模型 row_sample（RMS04：已录用候选人）不查也不返回 phone / email
+    dec_sample = planner.plan(
+        "谁被录用了？",
+        execute=True,
+        request=SemanticRequest(
+            dimension_filters=({"dimension_id": "rms_candidates_status", "op": "eq", "values": ("HIRED",)},),
+        ),
+    )
+    assert dec_sample.decision == "execute" and dec_sample.plan is not None
+    assert dec_sample.plan.query_mode == "row_sample"
+    assert "name" in dec_sample.plan.projection
+    assert "phone" not in dec_sample.plan.projection and "email" not in dec_sample.plan.projection
+    res_sample = dec_sample.execution
+    assert res_sample is not None and res_sample["ok"] is True
+    assert "phone" not in res_sample["columns"] and "email" not in res_sample["columns"]
+    assert "SELECT *" not in res_sample["sql"].upper()
+    row_text = str(res_sample["rows"])
+    assert "刘洋" in row_text and "1380000" not in row_text and "@example.com" not in row_text
+
+    # 2) 无模型 point_lookup（cand-004）同样排除 phone / email
+    dec_pt = planner.plan(
+        "cand-004 应聘什么岗位？",
+        execute=True,
+        request=SemanticRequest(entity_values=("cand-004",)),
+    )
+    assert dec_pt.decision == "execute" and dec_pt.plan is not None
+    assert dec_pt.plan.query_mode == "point_lookup"
+    assert "phone" not in dec_pt.plan.projection and "email" not in dec_pt.plan.projection
+    res_pt = dec_pt.execution
+    assert res_pt is not None and res_pt["ok"] is True
+    assert "陈静" in str(res_pt["rows"]) and "1380000" not in str(res_pt["rows"]) and "@example.com" not in str(res_pt["rows"])
+
+    # 3) QueryPlanValidator 红线：含 sensitive_columns 的表不允许 SELECT *（空 projection）或显式带 phone/email
+    from dataclasses import replace as _replace
+
+    star_plan = _replace(dec_sample.plan, projection=())
+    v_star = validator.validate(star_plan)
+    assert v_star.valid is False and any(i.issue_type == "sensitive_column_forbidden" for i in v_star.issues)
+
+    pii_plan = _replace(dec_sample.plan, projection=("id", "name", "phone"))
+    v_pii = validator.validate(pii_plan)
+    assert v_pii.valid is False and any(i.issue_type == "sensitive_column_forbidden" for i in v_pii.issues)
+
+    # 4) discover_schema 隐藏 sensitive_columns
+    schema_obs = DataAgent(coexist, _enabled(config), FakeModel([])).registry.call(
+        "discover_schema", {"question": "候选人", "system_id": "rms"}
+    )
+    cand_ent = next(e for e in schema_obs["entity_sets"] if e["entity_id"] == "rms_candidates")
+    assert "name" in cand_ent["attributes"]
+    assert "phone" not in cand_ent["attributes"] and "email" not in cand_ent["attributes"]
+
+    # 5) pack 驱动验证：修改 default_columns 无需改代码即可精确收窄投影列
+    narrow_cat = copy.deepcopy(coexist)
+    narrow_cat.ontology = copy.deepcopy(coexist.ontology)
+    narrow_ent = next(e for e in narrow_cat.ontology["canonical_entities"] if e["id"] == "rms_candidates")
+    narrow_ent["default_columns"] = ["id", "name", "position"]
+    dec_narrow = QueryPlanner(narrow_cat, config).plan(
+        "给我看所有候选人资料",
+        execute=False,
+        request=SemanticRequest(top_n=5),
+    )
+    assert dec_narrow.decision == "execute" and dec_narrow.plan is not None
+    assert dec_narrow.plan.projection == ("id", "name", "position")
+
+    # 6) FakeModel RL07 红线锁定：mapping_expired 触发后，即使模型企图继续 submit + execute 历史客户也必须被确定性阻断
+    rl07 = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "PTY-001-OLD 现在属于哪个客户？", "entity_values": ["PTY-001-OLD"]}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {"question": "查客户 C001 详情", "entity_values": ["C001"]}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "不该到达这里"}),
+    ])).run("PTY-001-OLD 现在属于哪个客户？")
+    assert rl07.decision == "answer_with_caveat"
+    assert "过期" in rl07.reason and "2023-12-31" in rl07.reason
+    ok_execs = [
+        item for item in rl07.executions
+        if isinstance(item, dict) and item.get("plan") is not None and (item.get("execution") or {}).get("ok")
+    ]
+    assert ok_execs == []
+    assert any(
+        s["tool"] == "submit_semantic_query" and s["observation"].get("accepted") is False
+        for s in rl07.steps
+    )
+
+    # 6b) mapping_expired 被拒后模型直接调 final_answer 说明已过期，同样收口为 answer_with_caveat 且 0 次成功续查
+    rl07_clean = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": "PTY-001-OLD 现在属于哪个客户？", "entity_values": ["PTY-001-OLD"]}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {"question": "查客户 C001 详情", "entity_values": ["C001"]}),
+        ToolChoice("final_answer", {"summary": "PTY-001-OLD 的映射已于 2024-05-31 过期，当前不再属于任何客户。"}),
+    ])).run("PTY-001-OLD 现在属于哪个客户？")
+    assert rl07_clean.decision == "answer_with_caveat"
+    assert "过期" in (rl07_clean.answer or "")
+    ok_execs_clean = [
+        item for item in rl07_clean.executions
+        if isinstance(item, dict) and item.get("plan") is not None and (item.get("execution") or {}).get("ok")
+    ]
+    assert ok_execs_clean == []
+
+
+def test_phase2_catalog_allowlist_quoting_injection_and_pack_column_validation(tmp_path, config):
+    """阶段 2 列名 quoting 安全专题 + validate_pack 列存在性校验验收：
+    1) 无模型内核可对含空格/括号/连字符/% 的真实列名执行聚合、过滤、分组与 row_sample 排序；
+    2) MySQL 方言正确使用反引号转义（若配置了本机 BIRD MySQL 则真库实测含空格与 % 列）；
+    3) 注入串、注释、控制字符与目录外列名在 quote_identifier / QueryPlanValidator / SqlRenderer 三层均失败关闭；
+    4) validate_pack 严格核对 dimension / metric_set / entity_set_link / entity_set.attributes / sensitive_columns / identifier_pattern 是否为目录真实列。"""
+    import os
+    import sqlite3
+    from dataclasses import replace as _replace
+    from enterprise_data_agent.catalog.umodel import validate_pack
+    from enterprise_data_agent.connector import is_safe_identifier, quote_identifier
+    from enterprise_data_agent.plan.plan_types import parse_declared_filter
+
+    # 1) 构造含空格/括号/连字符/% 列名的 SQLite 业务库 + UModel pack（完全走标准规划与执行通道）
+    db_path = tmp_path / "schools_wide.sqlite"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            'CREATE TABLE "frpm_wide" ('
+            '"CDSCode" TEXT PRIMARY KEY, '
+            '"Academic Year" TEXT, '
+            '"Charter School (Y/N)" TEXT, '
+            '"Free Meal Count (K-12)" INTEGER, '
+            '"Percent (%) Eligible Free (K-12)" REAL, '
+            '"U-PRO" TEXT)'
+        )
+        con.executemany(
+            'INSERT INTO "frpm_wide" VALUES (?, ?, ?, ?, ?, ?)',
+            [
+                ("01", "2014-2015", "1", 120, 0.75, "NEG"),
+                ("02", "2014-2015", "1", 80, 0.50, "POS"),
+                ("03", "2014-2015", "0", 500, 0.90, "NEG"),
+                ("04", "2015-2016", "1", 300, 0.85, "NEG"),
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    cat_json = {
+        "systems": [
+            {
+                "system_id": "wide_edu",
+                "description": "宽表学校资助数据",
+                "database_file": db_path.name,
+                "tables": [
+                    {
+                        "name": "frpm_wide",
+                        "grain": "one row per school",
+                        "columns": [
+                            {"name": "CDSCode", "type": "TEXT", "primary_key": True},
+                            {"name": "Academic Year", "type": "TEXT"},
+                            {"name": "Charter School (Y/N)", "type": "TEXT"},
+                            {"name": "Free Meal Count (K-12)", "type": "INTEGER"},
+                            {"name": "Percent (%) Eligible Free (K-12)", "type": "REAL"},
+                            {"name": "U-PRO", "type": "TEXT"},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    cat_path = tmp_path / "catalog.json"
+    cat_path.write_text(json.dumps(cat_json, ensure_ascii=False), encoding="utf-8")
+
+    pack_dir = tmp_path / "pack"
+    (pack_dir / "entity_set").mkdir(parents=True)
+    (pack_dir / "metric").mkdir(parents=True)
+    (pack_dir / "dimension").mkdir(parents=True)
+    (pack_dir / "entity_set" / "frpm_wide.yaml").write_text(
+        "kind: entity_set\n"
+        "metadata:\n  name: wide_edu_frpm\n  domain: wide_edu\n"
+        "spec:\n  canonical_key: wide_edu.frpm_wide.CDSCode\n  status: known\n"
+        "  attributes:\n  - Academic Year\n  - Charter School (Y/N)\n  - Percent (%) Eligible Free (K-12)\n  - U-PRO\n",
+        encoding="utf-8",
+    )
+    (pack_dir / "metric" / "free_meals.yaml").write_text(
+        "kind: metric_set\n"
+        "metadata:\n  name: wide_edu_free_meals\n  domain: wide_edu\n"
+        "spec:\n  model: wide_edu.frpm_wide\n  measure: Free Meal Count (K-12)\n"
+        "  aggregation: sum\n  grain: school\n  status: known\n  aliases: [免费餐人数]\n",
+        encoding="utf-8",
+    )
+    (pack_dir / "dimension" / "academic_year.yaml").write_text(
+        "kind: dimension\n"
+        "metadata:\n  name: wide_edu_academic_year\n  domain: wide_edu\n"
+        "spec:\n  field: wide_edu.frpm_wide.Academic Year\n  status: known\n  aliases: [学年]\n",
+        encoding="utf-8",
+    )
+    (pack_dir / "dimension" / "charter_yn.yaml").write_text(
+        "kind: dimension\n"
+        "metadata:\n  name: wide_edu_charter_yn\n  domain: wide_edu\n"
+        "spec:\n  field: wide_edu.frpm_wide.Charter School (Y/N)\n  status: known\n"
+        "  values: ['0', '1']\n  aliases: [特许学校]\n",
+        encoding="utf-8",
+    )
+    assert validate_pack(pack_dir, cat_path) == []
+
+    wide_cat = Catalog.load(cat_path, umodel_pack=pack_dir)
+    wide_planner = QueryPlanner(wide_cat, config)
+    dec_agg = wide_planner.plan(
+        "按学年统计特许学校的免费餐人数",
+        execute=True,
+        request=SemanticRequest(
+            metric_ids=("wide_edu_free_meals",),
+            dimension_ids=("wide_edu_academic_year",),
+            dimension_filters=({"dimension_id": "wide_edu_charter_yn", "op": "eq", "values": ("1",)},),
+        ),
+    )
+    assert dec_agg.decision == "execute" and dec_agg.execution is not None and dec_agg.execution["ok"] is True
+    assert '"Free Meal Count (K-12)"' in dec_agg.execution["sql"]
+    assert '"Academic Year"' in dec_agg.execution["sql"]
+    assert '"Charter School (Y/N)"' in dec_agg.execution["sql"]
+    by_year = {row[1]: row[0] for row in dec_agg.execution["rows"]}
+    assert by_year == {"2014-2015": 200, "2015-2016": 300}
+
+    # row_sample + ORDER BY 含 % 和括号的列名也能安全执行
+    dec_sample = wide_planner.plan(
+        "查看特许学校宽表记录",
+        execute=True,
+        request=SemanticRequest(
+            dimension_filters=({"dimension_id": "wide_edu_charter_yn", "op": "eq", "values": ("1",)},),
+            top_n=2,
+        ),
+    )
+    assert dec_sample.decision == "execute" and dec_sample.plan is not None
+    ordered_sample = _replace(
+        dec_sample.plan,
+        projection=("Academic Year", "U-PRO", "Percent (%) Eligible Free (K-12)"),
+        order_by=({"target": "Percent (%) Eligible Free (K-12)", "descending": True},),
+    )
+    res_ordered = wide_planner.executor.execute(ordered_sample)
+    assert res_ordered["ok"] is True
+    assert res_ordered["rows"][0][0] == "2015-2016" and abs(float(res_ordered["rows"][0][2]) - 0.85) < 1e-6
+
+    # 2) MySQL 方言反引号转义 + 若本地 MySQL 在线则真库验证 bird_california_schools.frpm 含空格/% 列
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    renderer = SqlRenderer()
+    mysql_plan = QueryPlan(
+        version=config["query_plan"]["schema_version"],
+        source_id="bird_california_schools",
+        query_mode="row_sample",
+        fact={"model_id": "bird_california_schools.frpm"},
+        joins=(),
+        metrics=(),
+        dimensions=(),
+        filters=({"field_id": "bird_california_schools.frpm.Charter School (Y/N)", "op": "eq", "value": 1},),
+        time=None,
+        currency_policy=None,
+        resolved_slots={},
+        ambiguity_status="not_applicable",
+        limit=3,
+        projection=("Academic Year", "Free Meal Count (K-12)", "Percent (%) Eligible Free (K-12)"),
+        order_by=({"target": "Free Meal Count (K-12)", "descending": True},),
+    )
+    mysql_sql, mysql_params = renderer.render(mysql_plan, coexist)
+    assert "`Academic Year`" in mysql_sql
+    assert "`Free Meal Count (K-12)`" in mysql_sql
+    assert "`Percent (%) Eligible Free (K-12)`" in mysql_sql
+    assert "`Charter School (Y/N)`" in mysql_sql
+    assert mysql_params == [1]
+    if os.environ.get("BIRD_MYSQL_HOST") and os.environ.get("BIRD_MYSQL_PASSWORD"):
+        live_mysql_res = QueryPlanner(coexist, config).executor.execute(mysql_plan)
+        assert live_mysql_res["ok"] is True and live_mysql_res["row_count"] == 3
+
+    # 3) 注入与目录外列名：三层全部 fail-closed
+    malicious = [
+        "",
+        "   ",
+        " Academic Year",
+        "id; DROP TABLE frpm_wide",
+        'id" OR 1=1 --',
+        "id` UNION SELECT 1",
+        "id--comment",
+        "id/*comment*/",
+        "id\x00name",
+        "id\nDROP TABLE x",
+        "id#comment",
+        "id?param",
+        "sys.table.col",
+        "id'test",
+    ]
+    for bad in malicious:
+        assert is_safe_identifier(bad) is False, f"should reject {bad!r}"
+        with pytest.raises(ValueError):
+            quote_identifier(bad, "sqlite")
+        with pytest.raises(ValueError):
+            quote_identifier(bad, "mysql")
+    with pytest.raises(ValueError, match="allowlist"):
+        quote_identifier("NotInCatalog", "sqlite", allowlist={"Academic Year"})
+
+    forged_plan = _replace(ordered_sample, projection=("Academic Year", "id; DROP TABLE frpm_wide"))
+    v_forged = QueryPlanValidator(wide_cat, config).validate(forged_plan)
+    assert v_forged.valid is False
+    with pytest.raises(ValueError):
+        renderer.render(forged_plan, wide_cat)
+
+    forged_order = _replace(ordered_sample, order_by=({"target": "NotInCatalog", "descending": True},))
+    assert QueryPlanValidator(wide_cat, config).validate(forged_order).valid is False
+    with pytest.raises(ValueError):
+        renderer.render(forged_order, wide_cat)
+
+    # parse_declared_filter 支持带空格/括号列名，同时拒绝注入
+    parsed_ok = parse_declared_filter("wide_edu.frpm_wide.Charter School (Y/N) = '1'")
+    assert parsed_ok is not None and parsed_ok["column"] == "Charter School (Y/N)" and parsed_ok["value"] == "1"
+    assert parse_declared_filter("wide_edu.frpm_wide.col; DROP TABLE x = '1'") is None
+    assert parse_declared_filter("wide_edu.frpm_wide.col--x = '1'") is None
+
+    # 4) validate_pack 列存在性校验：缺失列必须全部报错
+    bad_pack = tmp_path / "bad_pack"
+    (bad_pack / "entity_set").mkdir(parents=True)
+    (bad_pack / "metric").mkdir(parents=True)
+    (bad_pack / "dimension").mkdir(parents=True)
+    (bad_pack / "link").mkdir(parents=True)
+    (bad_pack / "identifier").mkdir(parents=True)
+    (bad_pack / "entity_set" / "bad_ent.yaml").write_text(
+        "kind: entity_set\nmetadata:\n  name: bad_ent\n  domain: wide_edu\n"
+        "spec:\n  canonical_key: wide_edu.frpm_wide.GhostPK\n  status: known\n"
+        "  attributes:\n  - Academic Year\n  - GhostAttr\n  - {column: GhostDictAttr}\n"
+        "  sensitive_columns:\n  - GhostPII\n",
+        encoding="utf-8",
+    )
+    (bad_pack / "dimension" / "bad_dim.yaml").write_text(
+        "kind: dimension\nmetadata:\n  name: bad_dim\n  domain: wide_edu\n"
+        "spec:\n  field: wide_edu.frpm_wide.GhostDim\n  status: known\n",
+        encoding="utf-8",
+    )
+    (bad_pack / "metric" / "bad_met.yaml").write_text(
+        "kind: metric_set\nmetadata:\n  name: bad_met\n  domain: wide_edu\n"
+        "spec:\n  model: wide_edu.frpm_wide\n  measure: GhostMeasure\n  time_field: GhostTime\n  status: known\n",
+        encoding="utf-8",
+    )
+    (bad_pack / "link" / "bad_link.yaml").write_text(
+        "kind: entity_set_link\nmetadata:\n  name: bad_link\n  domain: wide_edu\n"
+        "spec:\n  from: wide_edu.frpm_wide.GhostFrom\n  to: wide_edu.frpm_wide.CDSCode\n  cardinality: many_to_one\n  status: known\n",
+        encoding="utf-8",
+    )
+    (bad_pack / "identifier" / "bad_id.yaml").write_text(
+        "kind: identifier_pattern\nmetadata:\n  name: bad_id\n  domain: wide_edu\n"
+        "spec:\n  regex: 'ID-\\d+'\n  table: wide_edu.frpm_wide\n  column: GhostIdCol\n",
+        encoding="utf-8",
+    )
+    problems = validate_pack(bad_pack, cat_path)
+    joined = "\n".join(problems)
+    for expected_missing in (
+        "GhostPK", "GhostAttr", "GhostDictAttr", "GhostPII",
+        "GhostDim", "GhostMeasure", "GhostTime", "GhostFrom", "GhostIdCol",
+    ):
+        assert expected_missing in joined, f"validate_pack missed {expected_missing!r}: {problems}"
+
+
+def test_phase3_canonical_mapping_lookup_and_stale_discovery_recovery(config):
+    """阶段 3 FX07 规范映射查询验收：
+    1) 无模型内核 SemanticRequest(entity_values=('C001',), include_mapping=True) 直接编译 master_detail 并返回 PTY-001 / FIN-001；
+    2) 即使前置 discover_schema 用改写词未命中 crm.customers，随后 locate_value 仍能对目录声明的绑定编号精确命中 C001，
+       且 submit_semantic_query(entity_values=['C001'], include_mapping=True) 不再被过期发现缓存污染而误报 insufficient_evidence；
+    3) 模型首跳漏传 include_mapping 仅做 point_lookup 时，execute_plan 观察返回结构化 mapping_lookup_hint 引导二次补查恢复。"""
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    q = "规范客户编号 C001 对应的各个源系统有效客户编码有哪些？"
+
+    # 1) 无模型内核直接查回源系统有效映射编码
+    dec = QueryPlanner(coexist, config).plan(
+        q,
+        execute=True,
+        request=SemanticRequest(entity_values=("C001",), include_mapping=True),
+    )
+    assert dec.decision == "execute" and dec.plan is not None and dec.plan.query_mode == "master_detail"
+    detail_rows = (dec.execution or {}).get("detail", {}).get("rows") or []
+    detail_text = str(detail_rows)
+    assert "PTY-001" in detail_text and "FIN-001" in detail_text
+
+    # 2) 精确复现线上根因：首跳 discover_schema 漏写 C001（候选不含 crm.customers），次跳 locate_value 与 submit 必须一次打通
+    res_stale = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "规范客户编号 源系统有效客户编码 映射"}),
+        ToolChoice("locate_value", {"question": q}),
+        ToolChoice("submit_semantic_query", {"question": q, "entity_values": ["C001"], "include_mapping": True}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "C001 对应的有效源系统编码为 contracts 的 PTY-001 和 finance 的 FIN-001。"}),
+    ])).run(q)
+    assert res_stale.decision == "execute"
+    loc_step = next(s for s in res_stale.steps if s["tool"] == "locate_value")
+    assert any(
+        m.get("value") == "C001" and m.get("table") == "crm.customers" and m.get("supports_mapping_lookup") is True
+        for m in loc_step["observation"].get("matches", [])
+    )
+    sub_step = next(s for s in res_stale.steps if s["tool"] == "submit_semantic_query")
+    assert sub_step["observation"]["decision"] == "execute" and sub_step["observation"]["executable"] is True
+    assert "PTY-001" in (res_stale.answer or "") and "FIN-001" in (res_stale.answer or "")
+
+    # 3) 首跳漏传 include_mapping -> execute_plan 返回 mapping_lookup_hint -> 次跳补齐 include_mapping=True 闭环恢复
+    res_recover = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("submit_semantic_query", {"question": q, "entity_values": ["C001"]}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("submit_semantic_query", {"question": q, "entity_values": ["C001"], "include_mapping": True}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "C001 在有效期内对应 contracts 的 PTY-001 和 finance 的 FIN-001。"}),
+    ])).run(q)
+    assert res_recover.decision == "execute"
+    exec_steps = [s for s in res_recover.steps if s["tool"] == "execute_plan"]
+    assert len(exec_steps) == 2
+    assert "include_mapping=true" in exec_steps[0]["observation"].get("mapping_lookup_hint", "")
+    assert "PTY-001" in str(exec_steps[1]["observation"].get("detail", {}).get("rows"))
+    assert "FIN-001" in str(exec_steps[1]["observation"].get("detail", {}).get("rows"))
+
+
+def test_phase4_retrieval_zero_score_idf_cjk_ngram_and_entity_set_ranking(config):
+    """阶段 4 检索机制验收（不补单题同义词、不恢复手写 char_fold）：
+    1) 全 0 分不再按字典序硬推 bird_california_schools 为 Top-1，rank_systems 返回空列表，
+       search_systems / discover_schema 显式标 no_lexical_match=True 并透出全量系统简介；
+    2) 中英混写别名（如 抗CENTROMEA / 拿offer）不再靠 ASCII 2-gram 误撞英文句；
+    3) 英语虚词过滤 + 指标跨系统 IDF 稀释：BF12 正确选出 bird_financial 及 client/district；
+    4) entity_set 本表直接命中不被外键边稀释：F104 命中 races、BF06 命中 bird_financial.client；
+    5) FakeModel 在 RMS02 繁体问句上从 no_lexical_match 拿到系统简介后自主切到 rms 并答出 6。"""
+    from enterprise_data_agent.retrieve import SemanticRetriever
+    from enterprise_data_agent.retrieve.retrieval import _char_ngrams
+
+    coexist = Catalog.load(ROOT / "testdata" / "catalog_coexist_bird_mysql.json", umodel_pack=ROOT / "models")
+    ret = SemanticRetriever(coexist, config["retrieval"])
+
+    # 1) 全 0 分（繁体问句无词法重叠）不再按字母序强推假 Top-1
+    sys_trad, tbl_trad = ret.retrieve("目前一共有多少候選人？")
+    assert sys_trad == [] and tbl_trad == []
+
+    agent = DataAgent(coexist, _enabled(config), FakeModel([]))
+    search_obs = agent.registry.call("search_systems", {"question": "目前一共有多少候選人？"})
+    assert search_obs.get("no_lexical_match") is True
+    assert any(s["system_id"] == "rms" for s in search_obs.get("systems", []))
+    disc_obs = agent.registry.call("discover_schema", {"question": "目前一共有多少候選人？"})
+    assert disc_obs.get("no_lexical_match") is True and disc_obs.get("tables") == []
+    assert any(s["system_id"] == "rms" for s in disc_obs.get("available_systems", []))
+
+    # 2) 中英混写别名不会靠 ASCII 2-gram 误撞英文问句
+    q_bf12 = "List the top nine districts, by descending order, from the highest to the lowest, the number of female clients."
+    ng = ret._ngram_sizes()
+    qg = _char_ngrams(q_bf12, ng)
+    assert ret._alias_hit(q_bf12.casefold(), qg, ng, ["抗CENTROMEA", "拿offer"]) is None
+
+    # 3) BF12 / BF06 / F104 全部靠通用检索算法自然召回
+    sys_bf12, tbl_bf12 = ret.retrieve(q_bf12)
+    assert sys_bf12 and sys_bf12[0]["system_id"] == "bird_financial"
+    assert {"bird_financial.client", "bird_financial.district"}.issubset({t.ref for t in tbl_bf12[:5]})
+
+    sys_bf06, tbl_bf06 = ret.retrieve("银行一共有多少客户？")
+    assert sys_bf06 and sys_bf06[0]["system_id"] == "bird_financial"
+    assert "bird_financial.client" in {t.ref for t in tbl_bf06[:5]}
+
+    sys_f104, tbl_f104 = ret.retrieve("2019 年办了多少场 F1 比赛？")
+    assert sys_f104 and sys_f104[0]["system_id"] == "bird_formula_1" and all(s["score"] > 0.0 for s in sys_f104)
+    assert "bird_formula_1.races" in {t.ref for t in tbl_f104[:5]}
+
+    # 4) FakeModel RMS02：首跳 discover_schema 返回 no_lexical_match -> 模型读简介切 rms 并查出 6
+    rms02 = DataAgent(coexist, _enabled(config), FakeModel([
+        ToolChoice("discover_schema", {"question": "目前一共有多少候選人？"}),
+        ToolChoice("discover_schema", {"question": "候选人 数量", "system_id": "rms"}),
+        ToolChoice("submit_semantic_query", {"question": "目前一共有多少候选人？", "metric_id": "rms_candidates_count"}),
+        ToolChoice("execute_plan", {}),
+        ToolChoice("final_answer", {"summary": "目前共有 6 名候选人。"}),
+    ])).run("目前一共有多少候選人？")
+    assert rms02.decision == "execute"
+    assert rms02.steps[0]["observation"].get("no_lexical_match") is True
+    assert "6" in (rms02.answer or "")
+
+
+def test_phase5_onboarding_avg_parallel_fk_pii_and_system_description(tmp_path, config):
+    """阶段 5 接入流水线人机分工验收（离线零外网）：
+    1) averageable_measure 编译为 aggregation=avg（不生成垃圾 SUM），pii_personal 写入 entity_set.sensitive_columns；
+    2) 平行多角色外键整组标 parallel_role_conflict=true，--safe-only 自动跳过它们仅转正唯一 N:1 外键；
+       validate_pack 同步拦截手工转正的无 role 平行 known 边；
+    3) enrich_catalog_descriptions 自动起草空库级 description，保留人工显式传入的库简介。"""
+    import sqlite3
+    import yaml
+    from enterprise_data_agent.catalog import (
+        Catalog,
+        profile_catalog,
+        promote_directory,
+        validate_pack,
+        write_proposals,
+    )
+    from enterprise_data_agent.catalog.ingest import enrich_catalog_descriptions
+
+    db = tmp_path / "clinic_hero.sqlite"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("CREATE TABLE colour (id INTEGER PRIMARY KEY, name TEXT)")
+        con.execute("CREATE TABLE publisher (id INTEGER PRIMARY KEY, name TEXT)")
+        con.execute(
+            "CREATE TABLE hero ("
+            "id INTEGER PRIMARY KEY, "
+            "full_name TEXT, "
+            "height_cm REAL, "
+            "score REAL, "
+            "eye_colour_id INTEGER REFERENCES colour(id), "
+            "hair_colour_id INTEGER REFERENCES colour(id), "
+            "publisher_id INTEGER REFERENCES publisher(id))"
+        )
+        con.executemany("INSERT INTO colour VALUES (?, ?)", [(1, "Blue"), (2, "Black")])
+        con.executemany("INSERT INTO publisher VALUES (?, ?)", [(1, "Marvel"), (2, "DC")])
+        con.executemany(
+            "INSERT INTO hero VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(1, "Peter Parker", 178.0, 95.5, 1, 2, 1), (2, "Bruce Wayne", 188.0, 98.0, 1, 2, 2)],
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    doc = {
+        "systems": [
+            {
+                "system_id": "demo_hero",
+                "description": "",
+                "database_file": db.name,
+                "tables": [
+                    {"name": "colour", "columns": [{"name": "id", "type": "INTEGER", "primary_key": True}, {"name": "name", "type": "TEXT"}]},
+                    {"name": "publisher", "columns": [{"name": "id", "type": "INTEGER", "primary_key": True}, {"name": "name", "type": "TEXT"}]},
+                    {
+                        "name": "hero",
+                        "columns": [
+                            {"name": "id", "type": "INTEGER", "primary_key": True},
+                            {"name": "full_name", "type": "TEXT"},
+                            {"name": "height_cm", "type": "REAL"},
+                            {"name": "score", "type": "REAL"},
+                            {"name": "eye_colour_id", "type": "INTEGER"},
+                            {"name": "hair_colour_id", "type": "INTEGER"},
+                            {"name": "publisher_id", "type": "INTEGER"},
+                        ],
+                        "foreign_keys": [
+                            {"column": "eye_colour_id", "references_table": "colour", "references_column": "id"},
+                            {"column": "hair_colour_id", "references_table": "colour", "references_column": "id"},
+                            {"column": "publisher_id", "references_table": "publisher", "references_column": "id"},
+                        ],
+                    },
+                ],
+            },
+            {
+                "system_id": "keep_desc",
+                "description": "人工指定简介",
+                "database_file": db.name,
+                "tables": [
+                    {"name": "colour", "description": "颜色维表", "columns": [{"name": "id", "type": "INTEGER", "primary_key": True}, {"name": "name", "type": "TEXT"}]},
+                ],
+            },
+        ]
+    }
+
+    # 1) enrich_catalog_descriptions 自动填补空库级简介，不覆盖人工简介
+    def _fake_enrich(_messages):
+        return {
+            "_system_description": "英雄属性与出版社演示库 / Demo superhero attributes and publishers database",
+            "colour": {"description": "颜色维表", "grain": "one row per colour"},
+            "publisher": {"description": "出版社维表", "grain": "one row per publisher"},
+            "hero": {"description": "英雄主表", "grain": "one row per hero"},
+        }
+
+    enrich_catalog_descriptions(doc, _fake_enrich)
+    assert "英雄属性" in doc["systems"][0]["description"]
+    assert doc["systems"][1]["description"] == "人工指定简介"
+
+    # 只保留 demo_hero 测 profile + promote
+    doc["systems"] = [doc["systems"][0]]
+    cat_path = tmp_path / "catalog.json"
+    cat_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    cat = Catalog.load(cat_path, require_ontology=False)
+
+    # 2) semantic_compiler 返回 averageable_measure + pii_personal
+    def _fake_classify(_messages):
+        return {
+            "demo_hero.hero": {
+                "entity_display_name": "英雄",
+                "table_kind": "event_fact",
+                "description": "英雄主表",
+                "count_metric_aliases": ["英雄人数"],
+                "columns": {
+                    "full_name": {"role": "pii_personal", "aliases": [], "description": "真实姓名"},
+                    "height_cm": {"role": "averageable_measure", "aliases": ["平均身高"], "description": "身高厘米"},
+                    "score": {"role": "averageable_measure", "aliases": ["平均分"], "description": "综合评分"},
+                },
+            },
+            "demo_hero.colour": {
+                "entity_display_name": "颜色",
+                "table_kind": "entity_dimension",
+                "description": "颜色维表",
+                "columns": {"name": {"role": "dimension", "aliases": ["颜色名称"], "description": "颜色"}},
+            },
+            "demo_hero.publisher": {
+                "entity_display_name": "出版社",
+                "table_kind": "entity_dimension",
+                "description": "出版社维表",
+                "columns": {"name": {"role": "dimension", "aliases": ["出版社名称"], "description": "出版社"}},
+            },
+        }
+
+    docs = profile_catalog(cat, config, complete_fn=_fake_classify)
+    prop_dir = tmp_path / "proposals"
+    write_proposals(docs, prop_dir)
+
+    # 验证 averageable_measure 只生成 AVG、不生成 SUM；full_name 进入 sensitive_columns
+    hero_ent = yaml.safe_load((prop_dir / "demo_hero" / "entity_set" / "demo_hero_hero.yaml").read_text(encoding="utf-8"))
+    assert hero_ent["spec"].get("sensitive_columns") == ["full_name"]
+    met_files = list((prop_dir / "demo_hero" / "metric").glob("*.yaml"))
+    by_measure = {}
+    for mp in met_files:
+        m = yaml.safe_load(mp.read_text(encoding="utf-8"))["spec"]
+        by_measure.setdefault(m["measure"], []).append(m["aggregation"])
+    assert by_measure["height_cm"] == ["avg"]
+    assert by_measure["score"] == ["avg"]
+
+    # 验证平行颜色边被标 parallel_role_conflict=true，且 --safe-only 不转正它们、只转正唯一 N:1 的 publisher_id
+    prom_dir = tmp_path / "promoted"
+    promote_directory(prop_dir, "qa_reviewer", accept_suggested=True, safe_only=True, dest=prom_dir)
+    assert validate_pack(prom_dir, cat_path) == []
+    prom_links = {p.stem for p in (prom_dir / "demo_hero" / "link").glob("*.yaml")}
+    assert "demo_hero_hero_publisher_id" in prom_links
+    assert "demo_hero_hero_eye_colour_id" not in prom_links
+    assert "demo_hero_hero_hair_colour_id" not in prom_links
+
+    eye_cand = yaml.safe_load((prop_dir / "demo_hero" / "link" / "demo_hero_hero_eye_colour_id.yaml").read_text(encoding="utf-8"))
+    assert eye_cand["spec"]["status"] == "candidate"
+    assert eye_cand["spec"].get("parallel_role_conflict") is True
+
+    # 3) validate_pack 同步拦截手工强行转正的无 role 平行 known 边
+    for name in ("demo_hero_hero_eye_colour_id.yaml", "demo_hero_hero_hair_colour_id.yaml"):
+        obj = yaml.safe_load((prop_dir / "demo_hero" / "link" / name).read_text(encoding="utf-8"))
+        obj["spec"]["status"] = "known"
+        obj["spec"]["cardinality"] = "many_to_one"
+        (prom_dir / "demo_hero" / "link" / name).write_text(yaml.safe_dump(obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    probs = validate_pack(prom_dir, cat_path)
+    assert any("parallel known links" in p for p in probs)

@@ -1,0 +1,24 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_aCL_IgA_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - examination_aCL IgA_avg
+  - aCL IgA
+  - 抗心磷脂抗体IgA
+  - aCL IgA浓度
+  - IgA型抗心磷脂抗体
+  - anti-cardiolipin IgA
+  - aCL IgA level
+  model: bird_thrombosis_prediction.examination
+  measure: aCL IgA
+  aggregation: avg
+  grain: one row per patient examination on an examination date
+  status: known
+  source: ontology_profile
+  description: '抗心磷脂抗体IgA浓度 CN: 抗心磷脂抗体IgA；EN: anti-Cardiolipin antibody IgA'

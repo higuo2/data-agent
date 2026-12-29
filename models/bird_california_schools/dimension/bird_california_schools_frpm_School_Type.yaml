@@ -1,0 +1,18 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_School_Type
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - School Type
+  - 学校类型
+  - school type
+  - school category
+  field: bird_california_schools.frpm.School Type
+  status: known
+  source: ontology_profile
+  description: 学校类型 (School type)

@@ -29,8 +29,8 @@ flowchart TB
     subgraph SEM["UModel 语义层与对象图编译器（确定性 · 零自由 SQL）"]
         YM["models/ YAML 模型包<br/>entity_sets / metrics / dimensions / relationships / ambiguity_cases"]
         PL["QueryPlanner + ObjectGraph<br/>澄清挂起恢复 · 同表多指标 · HAVING · MIN/MAX · 时间/币种策略"]
-        VL["QueryPlanValidator<br/>独立重算：防 1:N 扇出 / 跨源 JOIN / 跨币种相加 / 未认证边"]
-        RD["SqlRenderer（双引擎方言）<br/>SQLite 双引号 + strftime / MySQL 反引号 + DATE_FORMAT · 参数绑定"]
+        VL["QueryPlanValidator<br/>独立重算：防 1:N 扇出 / 跨源 JOIN / 跨币种相加 / 未认证边 / PII 敏感列保护"]
+        RD["SqlRenderer（双引擎方言）<br/>目录精确列白名单 + SQLite 双引号 / MySQL 反引号严格转义 · 参数绑定"]
         YM --> PL --> VL --> RD
     end
 
@@ -54,7 +54,7 @@ flowchart TB
 2. **目录探索（Agent 自主选库）**：模型调用 `search_systems` 和 `discover_schema` 获取当前问题命中的业务系统、表、认证 `metric_id`、`allowed_dimensions` 及 `value_labels`，支持口语改写检索词；遇到编号调用 `locate_value` 参数化核对。
 3. **语义编译与安全闸**：模型提交结构化 `SemanticRequest`（禁止 `sql`/`joins`/`field_id` 等物理键）：
    - **歧义反问**：触发角色冲突（如买方城市 vs 卖方城市）、口径歧义或汇率折算时挂起 `SessionState`，返回带选项的结构化澄清，等待用户回复后恢复执行（角色澄清严禁模型代选）。
-   - **确定性规划与校验**：沿 `status: known` 认证边做有界 BFS 生成 JOIN，自动注入指标认证过滤（如 `status = 'SIGNED'`）、快照/时间窗与多币种分组策略，经 `QueryPlanValidator` 独立复核防扇出与跨源风险。
+   - **确定性规划与校验**：沿 `status: known` 认证边做有界 BFS 生成 JOIN，自动注入指标认证过滤（如 `status = 'SIGNED'`）、快照/时间窗与多币种分组策略；点查与抽样遵循 UModel pack 声明的 `sensitive_columns` / `default_columns` 最小权限投影，经 `QueryPlanValidator` 独立复核防扇出、跨源与敏感列泄漏，并按目录精确白名单严格转义含空格/括号/连字符/`%` 的真实列名。
 4. **只读执行与多步分析**：
    - `execute_plan` 经只读 Connector 参数化执行，支持同表多指标、`HAVING`（完整聚合表达式）、`MIN`/`MAX`、组合指标（减法/比率）、主从双查询（`master_detail`）与点查/去重列举。
    - 跨期同比/环比/差值/占比由模型拆成单期认证查询后交 `compare_results` 确定性计算，严禁模型手算或跨币种相加。
@@ -68,10 +68,10 @@ flowchart TB
 接入新业务库不改 Agent 代码，固定走 4 步人机协同闭环：
 
 ```text
-业务只读库 ──▶ cli catalog（扫表结构生成目录）
-           ──▶ cli profile（抽样起草 status: candidate 候选 YAML，可选 --enrich 辅助起草别名）
-           ──▶ 人工审核 + cli promote（核对口径与关系基数，升格为 status: known 入 models/）
-           ──▶ cli validate（全仓模型包与目录一致性静态校验）
+业务只读库 ──▶ cli catalog（扫表结构生成目录，--enrich 自动起草双语库级/表级简介）
+           ──▶ cli profile（统计探针 + 语义分类起草 status: candidate 候选 YAML：区分 SUM/AVG、自动标 PII 敏感列与平行多角色外键冲突）
+           ──▶ 人工审核 + cli promote --safe-only（安全转正唯一 N:1/1:1 边，平行多角色边保持 candidate 待人审）
+           ──▶ cli validate（全仓表/列存在性、安全边、平行边与粒度静态校验）
 ```
 
 > `status: candidate` 候选关系仅可用于检索召回加分，在人工 `promote` 为 `known` 前绝不可参与聚合 JOIN。
@@ -150,6 +150,6 @@ pytest
 # 校验 11 系统 / 71 表模型包与目录一致性
 PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog testdata/catalog_coexist_bird_mysql.json
 
-# 运行 86 题多引擎 Golden Eval v2（四本账独立计分：Discovery / Decision / Outcome / Redline；支持 --embedding 与 --bucket）
+# 运行 90 题多引擎 Golden Eval v2（四本账独立计分：Discovery / Decision / Outcome / Redline；支持 --embedding 与 --bucket）
 python scripts/run_golden_eval.py --mode retrieval --catalog testdata/catalog_coexist_bird_mysql.json --pack models --cases testdata/golden_eval.json --out out/golden_eval_retrieval.json
 ```

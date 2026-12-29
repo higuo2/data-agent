@@ -5,9 +5,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any, Callable
-from ..connector import open_connector
-
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+from ..connector import is_safe_identifier, is_strict_identifier, open_connector
 
 def _compile_regex_list(raw_list: Any, field_name: str) -> tuple[re.Pattern[str], ...]:
     if raw_list is None:
@@ -177,7 +175,7 @@ def catalog_from_sources(
     systems = []
     for src in sources:
         system_id = str(src.get("system_id") or "").strip()
-        if not _IDENT.fullmatch(system_id):
+        if not is_strict_identifier(system_id):
             raise ValueError(f"system id is not an identifier: {system_id!r}")
         engine = str(src.get("engine") or "sqlite").casefold()
         entry: dict[str, Any] = {
@@ -222,7 +220,7 @@ def catalog_from_sources(
         db_table_comments: dict[str, str] = comments_fn() if callable(comments_fn) else {}
         tables = []
         for name in names:
-            if not _IDENT.fullmatch(name) or any(pat.search(name) for pat in exclude_tables):
+            if not is_safe_identifier(name) or any(pat.search(name) for pat in exclude_tables):
                 continue
             tmeta = sys_dict.get(name.casefold()) or {}
             tdesc = str(tmeta.get("description") or "").strip() or str(db_table_comments.get(name) or "").strip()
@@ -289,37 +287,42 @@ def enrich_catalog_descriptions(
     document: dict[str, Any],
     complete_fn: Any,
 ) -> dict[str, Any]:
-    """离线按系统批量调用 LLM 为缺失原生注释的表起草简洁中英双语表级 description 与 grain（仅填缺失项，绝不改列名/主键/外键）。"""
+    """离线按系统批量调用 LLM 为缺失原生注释的表与空库级简介起草简洁中英双语 description 与 grain（仅填缺失项，绝不改列名/主键/外键）。"""
     system_prompt = (
         "Return ONLY a valid JSON object mapping each table 'name' to "
         '{"description": "concise bilingual (English + Simplified Chinese) business noun description of the table", '
-        '"grain": "short row grain like \'one row per <entity>\'"}. '
+        '"grain": "short row grain like \'one row per <entity>\'"}'
+        ', plus an optional top-level key "_system_description" (concise 1-sentence bilingual summary of the whole database system) '
+        "when system_description is empty. "
         "Ground strictly in the provided columns, column descriptions, and foreign keys. "
         "Include standard domain noun synonyms (e.g. client/customer, loan contract) when justified by columns. "
         "Never invent columns, SQL, or question sentences."
     )
     for system in document.get("systems") or []:
         tables = [t for t in (system.get("tables") or []) if isinstance(t, dict)]
+        needs_sys_desc = not str(system.get("description") or "").strip()
         targets = [
             t for t in tables
             if not str(t.get("description") or "").strip()
             or str(t.get("description") or "").startswith(f"Table {t.get('name')} ")
         ]
-        if not targets:
+        if not targets and not needs_sys_desc:
             continue
+        scope_tables = targets if targets else tables
         payload_in = {
             "system_id": system.get("system_id"),
             "system_description": system.get("description") or "",
             "tables": [
                 {
                     "name": t.get("name"),
+                    "description": t.get("description") or "",
                     "columns": [
                         {"name": c.get("name"), "type": c.get("type"), "pk": bool(c.get("primary_key")), "description": c.get("description") or ""}
                         for c in (t.get("columns") or [])
                     ],
                     "foreign_keys": t.get("foreign_keys") or [],
                 }
-                for t in targets
+                for t in scope_tables
             ],
         }
         try:
@@ -331,6 +334,10 @@ def enrich_catalog_descriptions(
             continue
         if not isinstance(resp, dict):
             continue
+        if needs_sys_desc:
+            sys_draft = _clean_doc_text(resp.get("_system_description"))
+            if sys_draft:
+                system["description"] = sys_draft
         for t in targets:
             suggestion = resp.get(str(t.get("name") or ""))
             if not isinstance(suggestion, dict):

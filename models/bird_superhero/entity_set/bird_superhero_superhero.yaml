@@ -25,3 +25,5 @@ spec:
   - height_cm
   - weight_kg
   display_name: 超级英雄
+  sensitive_columns:
+  - full_name

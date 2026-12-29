@@ -1,0 +1,21 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_ALP_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_ALP_avg
+  - ALP
+  - 碱性磷酸酶
+  - Alkaline phosphatase
+  model: bird_thrombosis_prediction.laboratory
+  measure: ALP
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 碱性磷酸酶 (ALP) 检验值 (Alkaline phosphatase level)

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_C3_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_C3_avg
+  - C3
+  - 补体C3
+  - C3水平
+  - Complement C3
+  - C3 level
+  model: bird_thrombosis_prediction.laboratory
+  measure: C3
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 补体3水平，正常范围 >35 (Complement 3 level, normal range >35)

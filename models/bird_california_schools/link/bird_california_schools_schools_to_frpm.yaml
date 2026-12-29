@@ -1,0 +1,15 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_schools_to_frpm
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  from: bird_california_schools.schools.CDSCode
+  to: bird_california_schools.frpm.CDSCode
+  cardinality: one_to_one
+  status: known
+  source: ontology_profile
+  suggested_cardinality: one_to_one

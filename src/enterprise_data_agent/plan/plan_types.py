@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
+from ..connector import is_safe_identifier
 
 COMPOSITION_SIDES: dict[str, tuple[str, str]] = {
     "subtract": ("minuend", "subtrahend"),
@@ -18,9 +19,13 @@ def composition_sides(op: str) -> tuple[str, str] | None:
     return COMPOSITION_SIDES.get(str(op or "").casefold())
 
 
-_PATH = r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*"
-_EQ_FILTER = re.compile(rf"^({_PATH})\s*=\s*(?:'([^']*)'|(\d+))\s*$")
-_IN_FILTER = re.compile(rf"^({_PATH})\s+IN\s*\((.*)\)\s*$", re.I)
+_EQ_FILTER = re.compile(r"^([^;'\"`\\?#\r\n=]+?)\s*=\s*(?:'([^']*)'|(\d+))\s*$")
+_IN_FILTER = re.compile(r"^([^;'\"`\\?#\r\n=]+?)\s+IN\s*\((.*)\)\s*$", re.I)
+
+
+def _valid_filter_path(path: str) -> bool:
+    parts = path.split(".")
+    return bool(parts) and all(is_safe_identifier(seg) for seg in parts)
 
 
 def _filter_names(path: str, op: str, value: Any) -> dict[str, Any]:
@@ -32,14 +37,20 @@ def parse_declared_filter(raw: str) -> dict[str, Any] | None:
     text = str(raw or "").strip()
     matched = _EQ_FILTER.fullmatch(text)
     if matched:
+        path = matched.group(1).strip()
+        if not _valid_filter_path(path):
+            return None
         value: Any = matched.group(2) if matched.group(2) is not None else int(matched.group(3))
-        return _filter_names(matched.group(1), "eq", value)
+        return _filter_names(path, "eq", value)
     matched = _IN_FILTER.fullmatch(text)
     if matched:
+        path = matched.group(1).strip()
+        if not _valid_filter_path(path):
+            return None
         values = re.findall(r"'([^']*)'", matched.group(2))
         if not values:
             return None
-        return _filter_names(matched.group(1), "in", values)
+        return _filter_names(path, "in", values)
     return None
 
 

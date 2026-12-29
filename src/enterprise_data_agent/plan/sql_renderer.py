@@ -6,13 +6,10 @@ values, and an identifier allowlist. Never renders mutation SQL, subqueries,
 CTEs, or window functions.
 """
 from __future__ import annotations
-import re
 from typing import Any
 from ..catalog import Catalog
-from ..connector import quote_identifier
+from ..connector import is_strict_identifier, quote_identifier
 from .plan_types import QueryPlan
-
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _OP_SQL = {
     "eq": "=",
@@ -39,8 +36,15 @@ _DEFAULT_TIME_BUCKET_BY_ENGINE = {
 }
 
 
-def _quote(ident: str, engine: str = "sqlite") -> str:
-    return quote_identifier(ident, engine)
+def _quote(ident: str, engine: str = "sqlite", *, allowlist: set[str] | frozenset[str] | None = None) -> str:
+    return quote_identifier(ident, engine, allowlist=allowlist)
+
+
+def _catalog_table_cols(table_ref: str, catalog: Catalog) -> tuple[str, set[str]]:
+    table = next((t for t in catalog.tables if t.ref == table_ref), None)
+    if table is None:
+        raise ValueError(f"unknown catalog table {table_ref!r}")
+    return table.name, {c.name for c in table.columns}
 
 
 def _split_field(field_ref: str) -> tuple[str, str, str]:
@@ -105,22 +109,24 @@ class SqlRenderer:
         return str(rel.get("to") or "").rpartition(".")[0]
 
     def _qualified(self, field_ref: str, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, str, str, str]:
-        """Return (alias, table, column, fully-qualified SQL ref) for a field."""
-        _, table, column = _split_field(field_ref)
-        alias = self._table_alias(field_ref.rsplit(".", 1)[0], plan, catalog)
-        return alias, table, column, f"{alias}.{_quote(column, engine)}"
+        """Return (alias, table, column, fully-qualified SQL ref) for a catalog-allowlisted field."""
+        sys_id, table, column = _split_field(field_ref)
+        table_ref = f"{sys_id}.{table}"
+        _, col_allowlist = _catalog_table_cols(table_ref, catalog)
+        alias = self._table_alias(table_ref, plan, catalog)
+        return alias, table, column, f"{alias}.{_quote(column, engine, allowlist=col_allowlist)}"
 
     # -- aggregate ---------------------------------------------------------
 
     def _agg_expr(self, m: dict[str, Any], plan: QueryPlan, catalog: Catalog, engine: str) -> str:
-        alias, _, column, _ = self._qualified(m["field_id"], plan, catalog, engine)
+        _, _, _, qref = self._qualified(m["field_id"], plan, catalog, engine)
         agg = str(m.get("aggregate") or "").casefold()
         if agg == "count":
             return "COUNT(*)"
         if agg == "count_distinct":
-            return f"COUNT(DISTINCT {alias}.{_quote(column, engine)})"
+            return f"COUNT(DISTINCT {qref})"
         if agg in {"sum", "avg", "min", "max"}:
-            return f"{agg.upper()}({alias}.{_quote(column, engine)})"
+            return f"{agg.upper()}({qref})"
         raise ValueError(f"unsupported aggregate: {m.get('aggregate')!r}")
 
     def _render_aggregate(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
@@ -131,13 +137,13 @@ class SqlRenderer:
             expr = self._agg_expr(m, plan, catalog, engine)
             selects.append(f"{expr} AS {_quote(_agg_alias(i), engine)}")
         for i, d in enumerate(plan.dimensions):
-            alias, _, column, _ = self._qualified(d["field_id"], plan, catalog, engine)
-            selects.append(f"{alias}.{_quote(column, engine)} AS {_quote(_dim_alias(i), engine)}")
-            group_cols.append(f"{alias}.{_quote(column, engine)}")
+            _, _, _, qref = self._qualified(d["field_id"], plan, catalog, engine)
+            selects.append(f"{qref} AS {_quote(_dim_alias(i), engine)}")
+            group_cols.append(qref)
         if plan.currency_policy and str(plan.currency_policy.get("mode") or "").casefold() == "group_by_currency":
-            alias, _, column, _ = self._qualified(plan.currency_policy["currency_field_id"], plan, catalog, engine)
-            selects.append(f"{alias}.{_quote(column, engine)} AS {_quote('currency', engine)}")
-            group_cols.append(f"{alias}.{_quote(column, engine)}")
+            _, _, _, qref = self._qualified(plan.currency_policy["currency_field_id"], plan, catalog, engine)
+            selects.append(f"{qref} AS {_quote('currency', engine)}")
+            group_cols.append(qref)
         if plan.time_bucket:
             expr = self._bucket_expr(plan, catalog, engine)
             selects.append(f"{expr} AS {_quote('time_bucket', engine)}")
@@ -171,7 +177,7 @@ class SqlRenderer:
             orders = []
             for item in plan.order_by:
                 target = str(item.get("target") or "")
-                if not _IDENT_RE.fullmatch(target):
+                if not is_strict_identifier(target):
                     raise ValueError(f"identifier not allowed: {target!r}")
                 direction = "DESC" if item.get("descending") else "ASC"
                 orders.append(f"{_quote(target, engine)} {direction}")
@@ -185,26 +191,33 @@ class SqlRenderer:
         template = templates.get(grain)
         if not template or "{col}" not in template:
             raise ValueError(f"unsupported time bucket grain {grain!r} for engine {engine!r}")
-        alias, _, column, _ = self._qualified(str((plan.time_bucket or {}).get("field_id") or ""), plan, catalog, engine)
-        return template.replace("{col}", f"{alias}.{_quote(column, engine)}")
+        _, _, _, qref = self._qualified(str((plan.time_bucket or {}).get("field_id") or ""), plan, catalog, engine)
+        return template.replace("{col}", qref)
 
     def _from_where(self, plan: QueryPlan, catalog: Catalog, params: list[Any], engine: str) -> str:
-        fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
-        sql = f"FROM {_quote(fact_table, engine)} AS f"
+        fact_ref = str(plan.fact.get("model_id") or "")
+        fact_table, _ = _catalog_table_cols(fact_ref, catalog)
+        sql = f"FROM {_quote(fact_table, engine, allowlist={fact_table})} AS f"
         for i, join in enumerate(plan.joins):
             rel = self._rel(join.get("relationship_id"), catalog)
-            left_ref = str(join.get("from_model_id") or plan.fact.get("model_id") or "")
+            left_ref = str(join.get("from_model_id") or fact_ref)
             left_alias = self._table_alias(left_ref, plan, catalog)
+            _, left_cols = _catalog_table_cols(left_ref, catalog)
             _, _, f_col = _split_field(str(rel.get("from") or ""))
-            _, d_tbl, d_col = _split_field(str(rel.get("to") or ""))
-            on = f"{left_alias}.{_quote(f_col, engine)} = d{i}.{_quote(d_col, engine)}"
+            d_sys, d_tbl, d_col = _split_field(str(rel.get("to") or ""))
+            d_ref = f"{d_sys}.{d_tbl}"
+            d_table_name, d_cols = _catalog_table_cols(d_ref, catalog)
+            on = (
+                f"{left_alias}.{_quote(f_col, engine, allowlist=left_cols)} = "
+                f"d{i}.{_quote(d_col, engine, allowlist=d_cols)}"
+            )
             for extra in (join.get("role_filter"), join.get("current_filter")):
                 if not extra:
                     continue
                 _, _, extra_col = _split_field(str(extra.get("field_id") or ""))
                 params.append(extra.get("value"))
-                on += f" AND d{i}.{_quote(extra_col, engine)} = ?"
-            sql += f" INNER JOIN {_quote(d_tbl, engine)} AS d{i} ON {on}"
+                on += f" AND d{i}.{_quote(extra_col, engine, allowlist=d_cols)} = ?"
+            sql += f" INNER JOIN {_quote(d_table_name, engine, allowlist={d_table_name})} AS d{i} ON {on}"
         where = self._build_where(plan.filters, plan, catalog, params, engine)
         where.extend(self._time_clauses(plan, catalog, params, engine))
         if where:
@@ -215,10 +228,10 @@ class SqlRenderer:
         engine = catalog.engine_for_system(plan.source_id)
         params: list[Any] = []
         field = unique_key if "." in unique_key else f"{plan.fact.get('model_id')}.{unique_key}"
-        alias, _, column, _ = self._qualified(field, plan, catalog, engine)
+        _, _, _, qref = self._qualified(field, plan, catalog, engine)
         from_sql = self._from_where(plan, catalog, params, engine)
         sql = (
-            f"SELECT 1 {from_sql} GROUP BY {alias}.{_quote(column, engine)} "
+            f"SELECT 1 {from_sql} GROUP BY {qref} "
             f"HAVING COUNT(*) > 1 LIMIT 1"
         )
         return sql, params
@@ -227,42 +240,38 @@ class SqlRenderer:
 
     def _render_row_sample(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         fact_ref = str(plan.fact.get("model_id") or "")
-        fact = next((table for table in catalog.tables if table.ref == fact_ref), None)
-        if fact is None:
-            raise ValueError(f"unknown fact model {fact_ref!r}")
-        columns = ", ".join(f"f.{_quote(column.name, engine)}" for column in fact.columns)
+        fact_name, col_allowlist = _catalog_table_cols(fact_ref, catalog)
+        fact = next(table for table in catalog.tables if table.ref == fact_ref)
+        proj_names = list(plan.projection) if plan.projection else [column.name for column in fact.columns]
+        columns = ", ".join(f"f.{_quote(name, engine, allowlist=col_allowlist)}" for name in proj_names)
         params: list[Any] = []
         where = self._build_where(list(plan.filters), plan, catalog, params, engine)
-        where.extend(self._validity_clauses(plan, params, engine))
-        sql = f"SELECT {columns} FROM {_quote(fact.name, engine)} AS f"
+        where.extend(self._validity_clauses(plan, params, engine, allowlist=col_allowlist))
+        sql = f"SELECT {columns} FROM {_quote(fact_name, engine, allowlist={fact_name})} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         if plan.order_by:
             orders = []
             for item in plan.order_by:
                 target = str(item.get("target") or "")
-                if not _IDENT_RE.fullmatch(target):
-                    raise ValueError(f"identifier not allowed: {target!r}")
                 direction = "DESC" if item.get("descending") else "ASC"
-                orders.append(f"f.{_quote(target, engine)} {direction}")
+                orders.append(f"f.{_quote(target, engine, allowlist=col_allowlist)} {direction}")
             sql += " ORDER BY " + ", ".join(orders)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
     def _render_distinct_values(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         fact_ref = str(plan.fact.get("model_id") or "")
-        fact = next((table for table in catalog.tables if table.ref == fact_ref), None)
-        if fact is None:
-            raise ValueError(f"unknown fact model {fact_ref!r}")
+        fact_name, _ = _catalog_table_cols(fact_ref, catalog)
         params: list[Any] = []
         selects: list[str] = []
         where: list[str] = []
         for i, dim in enumerate(plan.dimensions):
-            alias, _, column, _ = self._qualified(str(dim.get("field_id") or ""), plan, catalog, engine)
-            selects.append(f"{alias}.{_quote(column, engine)} AS {_quote(_dim_alias(i), engine)}")
-            where.append(f"{alias}.{_quote(column, engine)} IS NOT NULL")
+            _, _, _, qref = self._qualified(str(dim.get("field_id") or ""), plan, catalog, engine)
+            selects.append(f"{qref} AS {_quote(_dim_alias(i), engine)}")
+            where.append(f"{qref} IS NOT NULL")
         where.extend(self._build_where(list(plan.filters), plan, catalog, params, engine))
-        sql = f"SELECT DISTINCT {', '.join(selects)} FROM {_quote(fact.name, engine)} AS f"
+        sql = f"SELECT DISTINCT {', '.join(selects)} FROM {_quote(fact_name, engine, allowlist={fact_name})} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
@@ -270,22 +279,29 @@ class SqlRenderer:
 
     def _render_point_lookup(self, plan: QueryPlan, catalog: Catalog, engine: str) -> tuple[str, list[Any]]:
         params: list[Any] = []
-        fact_table = str(plan.fact.get("model_id") or "").rsplit(".", 1)[-1]
+        fact_ref = str(plan.fact.get("model_id") or "")
+        fact_name, col_allowlist = _catalog_table_cols(fact_ref, catalog)
         where = self._build_where(plan.filters, plan, catalog, params, engine)
         where.extend(self._time_clauses(plan, catalog, params, engine))
-        where.extend(self._validity_clauses(plan, params, engine))
+        where.extend(self._validity_clauses(plan, params, engine, allowlist=col_allowlist))
         if plan.projection:
-            selected = ", ".join(f"f.{_quote(name, engine)}" for name in plan.projection)
+            selected = ", ".join(f"f.{_quote(name, engine, allowlist=col_allowlist)}" for name in plan.projection)
         else:
             selected = "*"
-        sql = f"SELECT {selected} FROM {_quote(fact_table, engine)} AS f"
+        sql = f"SELECT {selected} FROM {_quote(fact_name, engine, allowlist={fact_name})} AS f"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" LIMIT {int(plan.limit)}"
         return sql, params
 
     @staticmethod
-    def _validity_clauses(plan: QueryPlan, params: list[Any], engine: str = "sqlite") -> list[str]:
+    def _validity_clauses(
+        plan: QueryPlan,
+        params: list[Any],
+        engine: str = "sqlite",
+        *,
+        allowlist: set[str] | frozenset[str] | None = None,
+    ) -> list[str]:
         validity = plan.validity or {}
         valid_from = str(validity.get("valid_from") or "")
         valid_to = str(validity.get("valid_to") or "")
@@ -295,8 +311,8 @@ class SqlRenderer:
         params.append(as_of)
         params.append(as_of)
         return [
-            f"f.{_quote(valid_from, engine)} <= ?",
-            f"(f.{_quote(valid_to, engine)} IS NULL OR f.{_quote(valid_to, engine)} >= ?)",
+            f"f.{_quote(valid_from, engine, allowlist=allowlist)} <= ?",
+            f"(f.{_quote(valid_to, engine, allowlist=allowlist)} IS NULL OR f.{_quote(valid_to, engine, allowlist=allowlist)} >= ?)",
         ]
 
     # -- filters -----------------------------------------------------------
@@ -312,7 +328,7 @@ class SqlRenderer:
         clauses: list[str] = []
         for f in filters:
             field_ref = str(f.get("field_id") or "")
-            alias, _, column, _ = self._qualified(field_ref, plan, catalog, engine)
+            _, _, _, qref = self._qualified(field_ref, plan, catalog, engine)
             op = str(f.get("op") or "").casefold()
             if op == "in":
                 value = f.get("value")
@@ -320,10 +336,10 @@ class SqlRenderer:
                     raise ValueError("IN filter requires a non-empty list value")
                 params.extend(value)
                 marks = ", ".join("?" for _ in value)
-                clauses.append(f"{alias}.{_quote(column, engine)} IN ({marks})")
+                clauses.append(f"{qref} IN ({marks})")
             elif op in _OP_SQL:
                 params.append(f.get("value"))
-                clauses.append(f"{alias}.{_quote(column, engine)} {_OP_SQL[op]} ?")
+                clauses.append(f"{qref} {_OP_SQL[op]} ?")
             else:
                 raise ValueError(f"unsupported filter op {op!r}")
         return clauses
@@ -334,14 +350,14 @@ class SqlRenderer:
         field_ref = str(window.get("field_id") or "")
         if not field_ref or (window.get("start") is None and window.get("end_exclusive") is None):
             return []
-        alias, _, column, _ = self._qualified(field_ref, plan, catalog, engine)
+        _, _, _, qref = self._qualified(field_ref, plan, catalog, engine)
         clauses: list[str] = []
         if window.get("start") is not None:
             params.append(window.get("start"))
-            clauses.append(f"{alias}.{_quote(column, engine)} >= ?")
+            clauses.append(f"{qref} >= ?")
         if window.get("end_exclusive") is not None:
             params.append(window.get("end_exclusive"))
-            clauses.append(f"{alias}.{_quote(column, engine)} < ?")
+            clauses.append(f"{qref} < ?")
         return clauses
 
     # -- alias resolution --------------------------------------------------

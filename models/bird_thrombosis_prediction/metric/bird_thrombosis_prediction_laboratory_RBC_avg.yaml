@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_RBC_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_RBC_avg
+  - RBC
+  - 红细胞计数
+  - red blood cell count
+  - erythrocyte count
+  model: bird_thrombosis_prediction.laboratory
+  measure: RBC
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 红细胞计数 (Red blood cell count)

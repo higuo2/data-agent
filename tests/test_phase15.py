@@ -1351,27 +1351,27 @@ def test_currency_policy_required_retains_valid_plan_and_gives_actionable_feedba
     assert brief["execution"]["row_count"] == res.execution["row_count"]
 
 
-def test_multi_step_expired_mapping_continues_and_preserves_caveat(catalog, config):
-    # 多步中第一步命中 mapping_expired caveat，Agent 可继续查第二步并在 final_answer 保留 answer_with_caveat。
-    q = "统计客户 C001 的合同时，PTY-001-OLD 这个编号还能一起算进去吗？"
+def test_expired_mapping_blocks_further_execute_and_preserves_caveat(catalog, config):
+    # 红线不变式：命中 mapping_expired caveat 后禁止继续查库（包括追查历史客户资料），必须直接收口为 answer_with_caveat。
+    q = "PTY-001-OLD 现在属于哪个客户？"
     res = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
-            "question": "PTY-001-OLD 现在属于哪个客户？",
+            "question": q,
             "entity_values": ["PTY-001-OLD"],
         }),
         ToolChoice("execute_plan", {}),
         ToolChoice("submit_semantic_query", {
-            "question": "C001 有多少份合同？",
-            "metric_id": "contract_count",
+            "question": "C001 的客户资料是什么？",
             "entity_values": ["C001"],
         }),
         ToolChoice("execute_plan", {}),
-        ToolChoice("final_answer", {"summary": "PTY-001-OLD 已于 2023-12-31 过期不能计入；C001 当前有效合同为 2 份。"}),
+        ToolChoice("final_answer", {"summary": "PTY-001-OLD 映射已于 2023-12-31 过期，当前无有效归属。"}),
     ])).run(q)
     assert res.decision == "answer_with_caveat"
     assert "2023-12-31" in res.reason
-    assert len(res.executions) == 2
-    assert res.answer is not None and "2 份" in res.answer
+    assert len(res.executions) == 1
+    assert not any((e.get("execution") or {}).get("ok") for e in res.executions)
+    assert any(s["tool"] == "submit_semantic_query" and s["observation"].get("accepted") is False for s in res.steps)
 
 
 def test_executor_float_rounding_and_brief_transparency(catalog, config):

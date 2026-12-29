@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Percent_____Eligible_Free__K_12__avg
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - frpm_Percent (%) Eligible Free (K-12)_avg
+  - Percent (%) Eligible Free (K-12)
+  - 免费餐资格比例
+  - K-12免费餐百分比
+  - free eligible percent K-12
+  - free meal rate
+  model: bird_california_schools.frpm
+  measure: Percent (%) Eligible Free (K-12)
+  aggregation: avg
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: K-12免费餐资格比例（percent eligible free K-12）

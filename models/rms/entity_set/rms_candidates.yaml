@@ -20,4 +20,7 @@ spec:
   - status
   - source
   - created_at
+  sensitive_columns:
+  - phone
+  - email
   display_name: 候选人

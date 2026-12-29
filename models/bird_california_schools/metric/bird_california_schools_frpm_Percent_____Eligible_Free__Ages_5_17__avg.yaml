@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Percent_____Eligible_Free__Ages_5_17__avg
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - frpm_Percent (%) Eligible Free (Ages 5-17)_avg
+  - Percent (%) Eligible Free (Ages 5-17)
+  - 5-17岁免费餐比例
+  - 适龄免费餐百分比
+  - free eligible percent ages 5-17
+  - free meal rate 5-17
+  model: bird_california_schools.frpm
+  measure: Percent (%) Eligible Free (Ages 5-17)
+  aggregation: avg
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: 5-17岁免费餐资格比例（percent eligible free ages 5-17）

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Enrollment__K_12
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - frpm_Enrollment (K-12)
+  - Enrollment (K-12)
+  - K-12入学人数
+  - 入学人数
+  - enrollment K-12
+  - student enrollment
+  model: bird_california_schools.frpm
+  measure: Enrollment (K-12)
+  aggregation: sum
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: K-12年级入学人数（K-12 enrollment count）

@@ -16,9 +16,8 @@ from .ingest import (
 )
 from .semantic_compiler import classify_table_semantics, probe_column_unique, probe_table_stats
 from .umodel import _unsafe_known_link, load_pack
-from ..connector import ConnectorError, open_connector, quote_identifier
+from ..connector import ConnectorError, is_safe_identifier, open_connector, quote_identifier
 
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PACK_SCHEMA = {"url": "umodel.aliyun.com", "version": "v0.1.0"}
 
 _TIME_TYPES = {"date", "datetime", "timestamp"}
@@ -116,14 +115,15 @@ def _emit_llm_classified_table(
     table_kind = str(classification.get("table_kind") or "event_fact")
     cols_cls = classification.get("columns") or {}
 
+    ent_doc: dict[str, Any] | None = None
     if pks:
-        ent = _entity(table, pks[0], columns)
+        ent_doc = _entity(table, pks[0], columns)
         if classification.get("entity_display_name"):
-            ent["spec"]["display_name"] = classification["entity_display_name"]
-            ent["metadata"]["display_name"] = classification["entity_display_name"]
+            ent_doc["spec"]["display_name"] = classification["entity_display_name"]
+            ent_doc["metadata"]["display_name"] = classification["entity_display_name"]
         if classification.get("description"):
-            ent["spec"]["description"] = classification["description"]
-        docs.append(ent)
+            ent_doc["spec"]["description"] = classification["description"]
+        docs.append(ent_doc)
 
         cnt = _count_metric(table, pks)
         extra_cnt = classification.get("count_metric_aliases") or []
@@ -135,6 +135,8 @@ def _emit_llm_classified_table(
 
     labels: dict[str, list[str]] = {}
     additive_measures: list[tuple[str, dict[str, Any]]] = []
+    averageable_measures: list[tuple[str, dict[str, Any]]] = []
+    sensitive_cols: list[str] = []
     emitted_dims: set[str] = set()
 
     for col_name, col_type, is_pk in columns:
@@ -145,8 +147,12 @@ def _emit_llm_classified_table(
         role = str(cinfo.get("role") or "ignore")
         btype = _base_type(col_type)
 
-        # 个人 PII / 硬 PII 守卫：绝不产出维度、绝不暴露样本值
-        if role == "pii_personal" or st.get("is_hard_pii") or st.get("has_email") or st.get("has_url"):
+        # 个人 PII / 硬 PII 守卫：绝不产出维度、绝不暴露样本值，并记录到 entity_set.sensitive_columns
+        if role == "pii_personal" or st.get("is_hard_pii") or st.get("has_email"):
+            if col_name not in sensitive_cols:
+                sensitive_cols.append(col_name)
+            continue
+        if st.get("has_url"):
             continue
 
         if role == "time_dimension":
@@ -208,6 +214,31 @@ def _emit_llm_classified_table(
             if _is_id_column(col_name, fk_cols) or btype not in _NUMERIC:
                 continue
             additive_measures.append((col_name, cinfo))
+            continue
+
+        if role == "averageable_measure":
+            if _is_id_column(col_name, fk_cols) or btype not in _NUMERIC:
+                continue
+            averageable_measures.append((col_name, cinfo))
+
+    if ent_doc is not None and sensitive_cols:
+        ent_doc["spec"]["sensitive_columns"] = sensitive_cols
+
+    for col_name, cinfo in averageable_measures:
+        avg_name = _stem(f"{table.system_id}_{table.name}_{col_name}_avg")
+        extra_aliases = list(cinfo.get("aliases") or [])
+        avg_spec: dict[str, Any] = {
+            "aliases": list(dict.fromkeys([f"{table.name}_{col_name}_avg", col_name, *extra_aliases])),
+            "model": table.ref,
+            "measure": col_name,
+            "aggregation": "avg",
+            "grain": table.grain or f"one row per {table.name}",
+            "status": "candidate",
+            "source": "ontology_profile",
+        }
+        if cinfo.get("description"):
+            avg_spec["description"] = str(cinfo["description"])
+        docs.append(_doc("metric_set", avg_name, table.system_id, avg_spec))
 
     # 兜底：若模型遗漏了显式日期列或整数 year 列且未标 ignore/pii，补上时间/年份维
     for col_name, col_type, is_pk in columns:
@@ -303,6 +334,13 @@ def profile_catalog(
         fk_cols = {str(fk.get("column") or "") for fk in all_fks}
         pks = pks_by_table.get(table.ref, [])
 
+        dest_counts: dict[str, int] = {}
+        for fk in all_fks:
+            d_ref = fk["references_table"]
+            if "." not in d_ref:
+                d_ref = f"{table.system_id}.{d_ref}"
+            dest_counts[d_ref] = dest_counts.get(d_ref, 0) + 1
+
         for fk in all_fks:
             dest_ref = fk["references_table"]
             if "." not in dest_ref:
@@ -314,8 +352,17 @@ def profile_catalog(
                 else pk_by_table.get(dest_ref) == fk["references_column"]
             )
             src_unique = pk_by_table.get(table.ref) == fk["column"]
-            docs.append(_link(table, fk, pk_by_table, dest_unique=dest_unique, src_unique=src_unique))
-            rev = _reverse_link(table, fk, pk_by_table, dest_unique=dest_unique, src_unique=src_unique)
+            is_parallel = dest_counts.get(dest_ref, 0) > 1
+            docs.append(_link(
+                table, fk, pk_by_table,
+                dest_unique=dest_unique, src_unique=src_unique,
+                parallel_role_conflict=is_parallel,
+            ))
+            rev = _reverse_link(
+                table, fk, pk_by_table,
+                dest_unique=dest_unique, src_unique=src_unique,
+                parallel_role_conflict=is_parallel,
+            )
             if rev is not None:
                 docs.append(rev)
 
@@ -495,11 +542,25 @@ def promote_directory(
     who = str(reviewer or "").strip()
     if not who:
         raise ValueError("reviewer is required to promote a candidate")
-    promoted: list[Path] = []
+    loaded: list[tuple[Path, dict[str, Any]]] = []
+    link_pair_counts: dict[tuple[str, str], int] = {}
     for file_path in sorted(Path(directory).rglob("*.yaml")):
         obj = yaml.safe_load(file_path.read_text(encoding="utf-8"))
-        if not isinstance(obj, dict) or str((obj.get("spec") or {}).get("status") or "") != "candidate":
+        if not isinstance(obj, dict):
             continue
+        spec = obj.get("spec") if isinstance(obj.get("spec"), dict) else {}
+        if str(obj.get("kind") or "") == "entity_set_link":
+            pair = (
+                str(spec.get("from") or "").rpartition(".")[0],
+                str(spec.get("to") or "").rpartition(".")[0],
+            )
+            if pair[0] and pair[1]:
+                link_pair_counts[pair] = link_pair_counts.get(pair, 0) + 1
+        if str(spec.get("status") or "") == "candidate":
+            loaded.append((file_path, obj))
+
+    promoted: list[Path] = []
+    for file_path, obj in loaded:
         if safe_only and str(obj.get("kind") or "") == "entity_set_link":
             effective = dict(obj.get("spec") or {})
             effective["status"] = "known"
@@ -508,6 +569,14 @@ def promote_directory(
             elif accept_suggested and effective.get("suggested_cardinality"):
                 effective["cardinality"] = str(effective["suggested_cardinality"])
             if _unsafe_known_link(effective):
+                continue
+            # 平行多角色外键（同一 from_table -> to_table 存在多条边且无显式 role/role_filter）禁止 --safe-only 自动转正
+            pair = (
+                str(effective.get("from") or "").rpartition(".")[0],
+                str(effective.get("to") or "").rpartition(".")[0],
+            )
+            has_role = bool(effective.get("role") or effective.get("role_filter") or effective.get("role_filter_required"))
+            if (effective.get("parallel_role_conflict") or link_pair_counts.get(pair, 0) > 1) and not has_role:
                 continue
         promote_candidate(
             file_path, who, cardinality=cardinality, accept_suggested=accept_suggested, dest=dest,
@@ -601,7 +670,7 @@ def _catalog_foreign_keys(table: Table) -> list[dict[str, str]]:
 
 
 def _can_probe(table: Table) -> bool:
-    if not _IDENT.fullmatch(table.name):
+    if not is_safe_identifier(table.name):
         return False
     if str(table.engine or "sqlite").casefold() == "sqlite":
         return _readable(table.database_file)
@@ -673,7 +742,7 @@ def _sampled_labels(
     try:
         connector = open_fn(table.target)
         for name, typ, is_pk in columns:
-            if not _IDENT.fullmatch(name):
+            if not is_safe_identifier(name):
                 continue
             if _base_type(typ) not in _TEXT_TYPES:
                 continue
@@ -795,6 +864,7 @@ def _link(
     *,
     dest_unique: bool | None = None,
     src_unique: bool | None = None,
+    parallel_role_conflict: bool = False,
 ) -> dict[str, Any]:
     dest_table = fk["references_table"]
     if "." not in dest_table:
@@ -817,6 +887,12 @@ def _link(
     )
     if is_dest_uniq:
         spec["suggested_cardinality"] = "one_to_one" if is_src_uniq else "many_to_one"
+    if parallel_role_conflict:
+        spec["parallel_role_conflict"] = True
+        spec["role_required_reason"] = (
+            f"multiple foreign keys from {table.ref} reference {dest_table}; "
+            "assign distinct role or keep candidate"
+        )
     return _doc("entity_set_link", name, table.system_id, spec)
 
 
@@ -827,6 +903,7 @@ def _reverse_link(
     *,
     dest_unique: bool | None = None,
     src_unique: bool | None = None,
+    parallel_role_conflict: bool = False,
 ) -> dict[str, Any] | None:
     """为指向父表唯一键的外键补一条父→子候选边（供 master_detail 使用），仍保持 status=candidate。"""
     dest_table = fk["references_table"]
@@ -841,7 +918,11 @@ def _reverse_link(
         pk_by_table and pk_by_table.get(table.ref) == fk["column"]
     )
     parent_short = dest_table.rsplit(".", 1)[-1]
-    name = _stem(f"{table.system_id}_{parent_short}_to_{table.name}")
+    name = (
+        _stem(f"{table.system_id}_{parent_short}_to_{table.name}_via_{fk['column']}")
+        if parallel_role_conflict
+        else _stem(f"{table.system_id}_{parent_short}_to_{table.name}")
+    )
     spec: dict[str, Any] = {
         "from": f"{dest_table}.{fk['references_column']}",
         "to": f"{table.ref}.{fk['column']}",
@@ -853,6 +934,12 @@ def _reverse_link(
         spec["inferred_fk"] = True
     if is_src_uniq:
         spec["suggested_cardinality"] = "one_to_one"
+    if parallel_role_conflict:
+        spec["parallel_role_conflict"] = True
+        spec["role_required_reason"] = (
+            f"multiple foreign keys from {table.ref} reference {dest_table}; "
+            "assign distinct role or keep candidate"
+        )
     return _doc("entity_set_link", name, table.system_id, spec)
 
 
@@ -877,7 +964,7 @@ def _infer_implicit_fks(
     try:
         connector = open_fn(table.target)
         for col_name, _typ, _is_pk in columns:
-            if col_name in known_cols or not col_name.casefold().endswith("_id") or not _IDENT.fullmatch(col_name):
+            if col_name in known_cols or not col_name.casefold().endswith("_id") or not is_safe_identifier(col_name):
                 continue
             stem = col_name[:-3].casefold()
             name_hits = [
@@ -892,7 +979,7 @@ def _infer_implicit_fks(
                 continue
             target = candidates[0]
             target_pk = pk_by_table[target.ref]
-            if not _IDENT.fullmatch(target_pk) or not _can_probe(target):
+            if not is_safe_identifier(target_pk) or not _can_probe(target):
                 continue
             qcol = quote_identifier(col_name, table.engine)
             _, src_rows = connector.execute(

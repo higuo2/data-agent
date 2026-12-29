@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_C4_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_C4_avg
+  - C4
+  - 补体C4
+  - C4水平
+  - Complement C4
+  - C4 level
+  model: bird_thrombosis_prediction.laboratory
+  measure: C4
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 补体4水平，正常范围 >10 (Complement 4 level, normal range >10)

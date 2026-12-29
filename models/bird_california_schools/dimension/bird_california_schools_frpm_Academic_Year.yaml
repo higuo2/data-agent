@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Academic_Year
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - Academic Year
+  - 学年
+  - academic year
+  - school year
+  - 年度
+  field: bird_california_schools.frpm.Academic Year
+  status: known
+  source: ontology_profile
+  description: 学年 (Academic year)

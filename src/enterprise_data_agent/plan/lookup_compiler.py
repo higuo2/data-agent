@@ -150,6 +150,36 @@ class LookupPlanCompiler:
             return False
         return slots.top_n is not None
 
+    def _default_projection(self, fact: Table) -> list[str]:
+        """按 pack 声明的 default_columns / sensitive_columns 生成最小权限默认投影；未声明时返回空列表。"""
+        col_names = [c.name for c in fact.columns]
+        col_set = set(col_names)
+        default_cols: list[str] = []
+        sensitive_cols: set[str] = set()
+        for ent in self.catalog.ontology.get("canonical_entities") or []:
+            ent_tables = {
+                str(ent.get(k) or "").rpartition(".")[0]
+                for k in ("canonical_key", "business_identifier")
+                if ent.get(k)
+            }
+            if fact.ref not in ent_tables:
+                continue
+            for col in ent.get("sensitive_columns") or []:
+                name = str(col or "").strip()
+                if name in col_set:
+                    sensitive_cols.add(name)
+            if not default_cols and ent.get("default_columns"):
+                default_cols = [
+                    str(col).strip()
+                    for col in ent.get("default_columns") or []
+                    if str(col or "").strip() in col_set
+                ]
+        if default_cols:
+            return [c for c in default_cols if c not in sensitive_cols]
+        if sensitive_cols:
+            return [c for c in col_names if c not in sensitive_cols]
+        return []
+
     def _build_row_sample_plan(
         self,
         fact: Table,
@@ -175,6 +205,7 @@ class LookupPlanCompiler:
             "resolved_slots": {},
             "ambiguity_status": "not_applicable",
             "limit": eff_limit,
+            "projection": self._default_projection(fact),
             "order_by": order_by or [],
         })
 
@@ -398,6 +429,8 @@ class LookupPlanCompiler:
             validity, label = self._mapping_validity_and_label(canonical, fact, projection)
             if len(values) > 1 and col and col not in projection:
                 projection.insert(0, col)
+        else:
+            projection = self._default_projection(fact)
         currency, _ = self._agg._currency(fact)
         cap = int(self.pcfg.get("identity_lookup_limit") or self.pcfg["point_lookup_limit"])
         flt = (

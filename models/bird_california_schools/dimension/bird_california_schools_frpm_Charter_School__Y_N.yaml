@@ -1,0 +1,25 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Charter_School__Y_N
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - Charter School (Y/N)
+  - 特许学校标志
+  - charter school flag
+  - charter (Y/N)
+  field: bird_california_schools.frpm.Charter School (Y/N)
+  status: known
+  source: ontology_profile
+  value_labels:
+    '0':
+    - 否
+    - 'No'
+    '1':
+    - 是
+    - 'Yes'
+  description: 是否为特许学校 (Charter school indicator, 0=N,1=Y)

@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_IGA_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_IGA_avg
+  - IGA
+  - 免疫球蛋白A
+  - IgA
+  - immunoglobulin A
+  model: bird_thrombosis_prediction.laboratory
+  measure: IGA
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 免疫球蛋白A (Immunoglobulin A)

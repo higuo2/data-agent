@@ -1,0 +1,21 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_CRE_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_CRE_avg
+  - CRE
+  - 肌酐
+  - Creatinine
+  model: bird_thrombosis_prediction.laboratory
+  measure: CRE
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 肌酐 (CRE) 检验值 (Creatinine level)

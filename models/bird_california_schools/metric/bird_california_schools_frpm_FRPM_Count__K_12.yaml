@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_FRPM_Count__K_12
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - frpm_FRPM Count (K-12)
+  - FRPM Count (K-12)
+  - FRPM人数
+  - K-12免费减价餐计数
+  - FRPM count K-12
+  - FRPM students
+  model: bird_california_schools.frpm
+  measure: FRPM Count (K-12)
+  aggregation: sum
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: K-12年级符合免费或减价餐资格人数（free/reduced-price meal count K-12）

@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_satscores_AvgScrRead_avg
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - satscores_AvgScrRead_avg
+  - AvgScrRead
+  - 平均阅读分数
+  - average reading score
+  - 阅读平均分
+  model: bird_california_schools.satscores
+  measure: AvgScrRead
+  aggregation: avg
+  grain: one row per school
+  status: known
+  source: ontology_profile
+  description: average score in Reading (阅读平均分)

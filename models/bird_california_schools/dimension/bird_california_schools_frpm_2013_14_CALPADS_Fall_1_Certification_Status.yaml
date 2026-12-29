@@ -1,0 +1,19 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_2013_14_CALPADS_Fall_1_Certification_Status
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - 2013-14 CALPADS Fall 1 Certification Status
+  - CALPADS认证状态
+  - 2013-14秋季认证
+  - CALPADS certification status
+  - fall 1 certification
+  field: bird_california_schools.frpm.2013-14 CALPADS Fall 1 Certification Status
+  status: known
+  source: ontology_profile
+  description: 2013-14学年CALPADS秋季1认证状态（CALPADS Fall 1 certification status）

@@ -62,4 +62,9 @@ spec:
   - AdmLName3
   - AdmEmail3
   - LastUpdate
+  sensitive_columns:
+  - Phone
+  - AdmEmail1
+  - AdmEmail2
+  - AdmEmail3
   display_name: 学校

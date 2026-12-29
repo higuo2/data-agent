@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Free_Meal_Count__Ages_5_17
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - frpm_Free Meal Count (Ages 5-17)
+  - Free Meal Count (Ages 5-17)
+  - 5-17岁免费餐人数
+  - 适龄免费餐计数
+  - free meal count ages 5-17
+  - age-eligible free meals
+  model: bird_california_schools.frpm
+  measure: Free Meal Count (Ages 5-17)
+  aggregation: sum
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: 5-17岁符合免费餐资格人数（free meal count ages 5-17）

@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_DNA_II_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_DNA-II_avg
+  - DNA-II
+  - 抗DNA-II
+  - DNA-II抗体
+  - Anti-DNA-II
+  - DNA-II antibody
+  model: bird_thrombosis_prediction.laboratory
+  measure: DNA-II
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 抗DNA抗体水平，正常范围 <8 (Anti-DNA level, normal range <8)

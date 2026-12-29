@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_GPT_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_GPT_avg
+  - GPT
+  - 谷丙转氨酶
+  - ALT
+  - 丙氨酸氨基转移酶
+  - Alanine aminotransferase
+  model: bird_thrombosis_prediction.laboratory
+  measure: GPT
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 谷丙转氨酶 (ALT/GPT) 检验值 (ALT glutamic pyruvic transaminase level)

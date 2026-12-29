@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_satscores_AvgScrMath_avg
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - satscores_AvgScrMath_avg
+  - AvgScrMath
+  - 平均数学分数
+  - average math score
+  - 数学平均分
+  model: bird_california_schools.satscores
+  measure: AvgScrMath
+  aggregation: avg
+  grain: one row per school
+  status: known
+  source: ontology_profile
+  description: average score in Math (数学平均分)

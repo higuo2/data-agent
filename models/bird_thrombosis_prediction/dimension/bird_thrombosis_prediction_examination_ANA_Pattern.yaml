@@ -1,0 +1,25 @@
+kind: dimension
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_examination_ANA_Pattern
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - ANA Pattern
+  - P
+  - P,S
+  - S
+  - D,P,S
+  - S,D
+  - S,P
+  - ANA荧光模式
+  - 抗核抗体模式
+  - ANA pattern
+  - antinuclear antibody pattern
+  field: bird_thrombosis_prediction.examination.ANA Pattern
+  status: known
+  source: ontology_profile
+  description: 'ANA检查荧光模式 CN: ANA模式；EN: ANA pattern'

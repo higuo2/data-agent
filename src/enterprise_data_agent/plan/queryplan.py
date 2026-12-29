@@ -162,6 +162,10 @@ class QueryPlanValidator:
             return
         if mode in {"point_lookup", "master_detail"}:
             self._validate_point_lookup(plan, issues)
+        elif mode == "row_sample":
+            fact = self._table(plan.fact.get("model_id") or "")
+            if fact is not None:
+                self._validate_projection_policy(plan, fact, issues)
         elif mode == "distinct_values" and (plan.joins or plan.metrics or not plan.dimensions):
             issues.append(PlanIssue(ISSUE_UNSUPPORTED_QUERY_MODE, "distinct_values",
                                     "distinct_values requires fact dimensions with no joins or metrics"))
@@ -273,11 +277,41 @@ class QueryPlanValidator:
             issues.append(PlanIssue(ISSUE_POINT_LOOKUP_REQUIRES_EXACT_FILTER, "filters",
                                     "point_lookup requires an exact equality filter on a "
                                     "primary-key, *_id, or ontology identifier-pattern column"))
+        self._validate_projection_policy(plan, fact, issues)
+
+    def _validate_projection_policy(self, plan: QueryPlan, fact: Table, issues: list[PlanIssue]):
+        """最小权限投影校验：核对列归属事实表；若 pack 声明了 sensitive_columns，严禁 SELECT * 或返回敏感列。"""
         names = {col.name for col in fact.columns}
         for name in plan.projection:
             if name not in names:
-                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, "projection",
-                                        f"unknown column {name!r}"))
+                issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, "projection", f"unknown column {name!r}"))
+        sensitive: set[str] = set()
+        for ent in self.catalog.ontology.get("canonical_entities") or []:
+            ent_tables = {
+                str(ent.get(k) or "").rpartition(".")[0]
+                for k in ("canonical_key", "business_identifier")
+                if ent.get(k)
+            }
+            if fact.ref not in ent_tables:
+                continue
+            for col in ent.get("sensitive_columns") or []:
+                c_name = str(col or "").strip()
+                if c_name:
+                    sensitive.add(c_name)
+        if not sensitive:
+            return
+        if not plan.projection:
+            issues.append(PlanIssue(
+                "sensitive_column_forbidden", "projection",
+                f"fact {fact.ref!r} declares sensitive_columns {sorted(sensitive)}; explicit non-PII projection required",
+            ))
+            return
+        leaked = sorted(name for name in plan.projection if name in sensitive)
+        if leaked:
+            issues.append(PlanIssue(
+                "sensitive_column_forbidden", "projection",
+                f"projection on {fact.ref!r} cannot include sensitive_columns {leaked}",
+            ))
 
     def _validate_detail(self, plan: QueryPlan, issues: list[PlanIssue]):
         """master_detail: the detail side must be a row_sample sub-plan pinned by equality

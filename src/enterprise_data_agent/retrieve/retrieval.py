@@ -15,6 +15,16 @@ from ..catalog import Catalog, Table, resolve_identifier_table
 from .ambiguity import term_in_question
 
 _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
+_ASCII_STOPWORDS = frozenset({
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "from", "with",
+    "as", "is", "are", "was", "were", "be", "been", "and", "or", "not", "that",
+    "this", "these", "those", "who", "what", "which", "how", "have", "has", "had",
+    "do", "does", "did", "all", "each", "per",
+})
+_METRIC_GENERIC_TOKENS = frozenset({
+    "average", "avg", "sum", "count", "total", "min", "max", "number", "amount",
+})
+_BOOL_LABEL_STOPWORDS = frozenset({"yes", "no", "true", "false"})
 
 
 def tokens(text: str) -> set[str]:
@@ -22,12 +32,17 @@ def tokens(text: str) -> set[str]:
 
 
 def _ascii_stem_tokens(text: str) -> set[str]:
-    """轻量英文复数归一化（仅对纯 ASCII 词去尾 s，保留原词），解决 account/accounts 等词形对齐。"""
+    """轻量英文复数归一化（仅对纯 ASCII 词去尾 s，过滤英语虚词），解决 account/accounts 词形对齐并避免 of/the 污染。"""
     raw = tokens(text)
-    out = set(raw)
+    out: set[str] = set()
     for tok in raw:
+        if tok.isascii() and tok in _ASCII_STOPWORDS:
+            continue
+        out.add(tok)
         if tok.isascii() and len(tok) > 3 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
-            out.add(tok[:-1])
+            stem = tok[:-1]
+            if stem not in _ASCII_STOPWORDS:
+                out.add(stem)
     return out
 
 
@@ -35,6 +50,17 @@ def _char_ngrams(text: str, sizes: tuple[int, ...]) -> set[str]:
     """Character n-grams provide overlap evidence for unsegmented CJK text."""
     compact = "".join(ch.casefold() for ch in (text or "") if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
     return {compact[i:i + size] for size in sizes if len(compact) >= size for i in range(len(compact) - size + 1)}
+
+
+def _cjk_ngrams(text: str, sizes: tuple[int, ...]) -> set[str]:
+    """仅对连续汉字提取字符 n-gram，防止中英混写别名（如 拿offer / 抗CENTROMEA）靠 ASCII 2-gram 误撞英文句。"""
+    out: set[str] = set()
+    for run in re.findall(r"[\u4e00-\u9fff]+", text or ""):
+        for size in sizes:
+            if len(run) >= size:
+                for i in range(len(run) - size + 1):
+                    out.add(run[i:i + size])
+    return out
 
 
 @dataclass(frozen=True)
@@ -523,6 +549,8 @@ class SemanticRetriever:
         top_systems = int(self.settings["top_systems"])
         top_tables = int(self.settings["top_tables"])
         systems = self.rank_systems(question, top_systems)
+        if not systems:
+            return [], []
         allowed = {str(item["system_id"]) for item in systems}
         tables = self.search(question, top_tables, allowed)
         return systems, tables
@@ -536,7 +564,7 @@ class SemanticRetriever:
         linked_targets = self._linked_identifier_targets(id_targets)
         identifier_systems = {ref.split(".", 1)[0] for ref in id_targets if "." in ref}
         linked_systems = {ref.split(".", 1)[0] for ref in linked_targets if "." in ref} - identifier_systems
-        metric_systems = self._metric_system_hits(question)
+        metric_weights = self._metric_system_weights(question)
         dim_rel_weights = self._scoped_system_alias_weights(q, qgrams, ngram_sizes)
         token_w = self._weight("token_overlap_weight")
         gram_w = self._weight("character_ngram_weight")
@@ -576,12 +604,14 @@ class SemanticRetriever:
             elif sid in linked_systems:
                 ratio = float(self.settings.get("identifier_related_ratio", 0.5))
                 score += ratio * self._weight("identifier_target_boost")
-            if sid in metric_systems:
-                score += alias_w
+            if sid in metric_weights:
+                score += alias_w * metric_weights[sid]
             score += alias_w * dim_rel_weights.get(sid, 0.0)
             if sid in emb_scores:
                 score += emb_w * emb_scores[sid]
-            scored.append((sid, round(score, 4)))
+            rounded = round(score, 4)
+            if rounded > 0.0:
+                scored.append((sid, rounded))
         ranked = sorted(scored, key=lambda item: (-item[1], item[0]))[:limit]
         return [{"system_id": sid, "score": score} for sid, score in ranked]
 
@@ -707,14 +737,23 @@ class SemanticRetriever:
                     linked.add(ref)
         return linked
 
-    def _alias_records_with_tables(self) -> list[tuple[list[str], set[str]]]:
-        records: list[tuple[list[str], set[str]]] = []
+    def _alias_records_with_tables(self) -> list[tuple[list[str], set[str], bool]]:
+        """返回 (aliases, tables, is_direct)：实体集/维度归属本表记 is_direct=True，关系边端点记 is_direct=False。"""
+        records: list[tuple[list[str], set[str], bool]] = []
+        for ent in self.catalog.ontology.get("canonical_entities", []):
+            table = str(ent.get("canonical_key") or ent.get("business_identifier") or "").rpartition(".")[0]
+            aliases = [str(a) for a in (ent.get("aliases") or []) if a]
+            disp = str(ent.get("display_name") or "").strip()
+            if disp and disp not in aliases:
+                aliases.append(disp)
+            if table and aliases:
+                records.append((aliases, {table}, True))
         for dim in self.catalog.ontology.get("dimensions", []):
             table = str(dim.get("field") or "").rpartition(".")[0]
             aliases = [str(a) for a in dim.get("aliases", []) if a]
             aliases.extend(_dim_value_labels(dim))
             if table and aliases:
-                records.append((aliases, {table}))
+                records.append((aliases, {table}, True))
         for rel in self.catalog.ontology.get("relationships", []):
             aliases = [str(a) for a in rel.get("aliases", []) if a]
             tables = {
@@ -723,24 +762,27 @@ class SemanticRetriever:
                 if rel.get(end)
             } - {""}
             if tables and aliases:
-                records.append((aliases, tables))
+                records.append((aliases, tables, False))
         return records
 
     def _scoped_table_alias_weights(self, q: str, qgrams: set[str], ngram_sizes: tuple[int, ...]) -> dict[str, float]:
-        """对命中问句的维度/关系别名按覆盖表数做 IDF 稀释，让专属概念强召回。"""
-        alias_tables: dict[str, set[str]] = {}
-        matched_aliases: list[tuple[str, set[str]]] = []
-        for aliases, tables in self._alias_records_with_tables():
+        """对命中问句的实体/维度/关系别名按覆盖表数做 IDF 稀释：本表直接实体/维度不被外键引用边稀释。"""
+        direct_tables: dict[str, set[str]] = {}
+        rel_tables: dict[str, set[str]] = {}
+        matched_aliases: list[tuple[str, set[str], bool]] = []
+        for aliases, tables, is_direct in self._alias_records_with_tables():
+            bucket = direct_tables if is_direct else rel_tables
             for alias in aliases:
                 key = alias.casefold()
                 if key:
-                    alias_tables.setdefault(key, set()).update(tables)
+                    bucket.setdefault(key, set()).update(tables)
             hit = self._alias_hit(q, qgrams, ngram_sizes, aliases)
             if hit:
-                matched_aliases.append((hit.casefold(), tables))
+                matched_aliases.append((hit.casefold(), tables, is_direct))
         weights: dict[str, float] = {}
-        for key, tables in matched_aliases:
-            w = 1.0 / max(1, len(alias_tables.get(key) or tables))
+        for key, tables, is_direct in matched_aliases:
+            pool = (direct_tables if is_direct else rel_tables).get(key) or tables
+            w = (1.0 if is_direct else 0.5) / max(1, len(pool))
             for table in tables:
                 weights[table] = max(weights.get(table, 0.0), w)
         return weights
@@ -754,20 +796,43 @@ class SemanticRetriever:
                 weights[sid] = max(weights.get(sid, 0.0), w)
         return weights
 
-    def _metric_system_hits(self, question: str) -> set[str]:
+    def _metric_system_weights(self, question: str) -> dict[str, float]:
+        """对命中问句的指标别名/词元按跨系统出现频次做 IDF 稀释，避免通用词（如 number/count）给无关系统满分。"""
         q = (question or "").casefold()
         qtokens = _ascii_stem_tokens(question)
-        hits: set[str] = set()
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)
+        tok_systems: dict[str, set[str]] = {}
+        alias_systems: dict[str, set[str]] = {}
+        metric_entries: list[tuple[set[str], list[str], set[str]]] = []
         for metric in self.catalog.ontology.get("metrics", []):
-            aliases = [str(a) for a in metric.get("aliases", [])]
-            alias_hit = self._alias_hit(q, qgrams, ngram_sizes, aliases)
-            metric_text = " ".join(aliases + [str(metric.get("id") or "")])
-            if not alias_hit and not (qtokens & _ascii_stem_tokens(metric_text)):
+            sids = {model.split(".", 1)[0] for model in self._models_for_metric(metric) if "." in model}
+            if not sids:
                 continue
-            hits.update({model.split(".", 1)[0] for model in self._models_for_metric(metric) if "." in model})
-        return hits
+            aliases = [str(a) for a in metric.get("aliases", []) if a]
+            for a in aliases:
+                alias_systems.setdefault(a.casefold(), set()).update(sids)
+            mtoks = {
+                t for t in _ascii_stem_tokens(" ".join(aliases + [str(metric.get("id") or "")]))
+                if not t.isdigit() and t not in _METRIC_GENERIC_TOKENS
+            }
+            for t in mtoks:
+                tok_systems.setdefault(t, set()).update(sids)
+            metric_entries.append((sids, aliases, mtoks))
+        weights: dict[str, float] = {}
+        for sids, aliases, mtoks in metric_entries:
+            alias_hit = self._alias_hit(q, qgrams, ngram_sizes, aliases)
+            if alias_hit:
+                w = 1.0 / max(1, len(alias_systems.get(alias_hit.casefold()) or sids))
+                for sid in sids:
+                    weights[sid] = max(weights.get(sid, 0.0), w)
+                continue
+            shared_toks = qtokens & mtoks
+            if shared_toks:
+                w = max(1.0 / max(1, len(tok_systems.get(t) or sids)) for t in shared_toks)
+                for sid in sids:
+                    weights[sid] = max(weights.get(sid, 0.0), w)
+        return weights
 
     def _alias_grams_relevant(self, shared: set[str], alias_grams: set[str]) -> bool:
         if not shared:
@@ -779,20 +844,23 @@ class SemanticRetriever:
     def _alias_hit(self, question: str, qgrams: set[str], ngram_sizes: tuple[int, ...], aliases: list[str]) -> str | None:
         threshold = self._weight("min_metric_ngram_overlap", 0.5)
         q_stems = _ascii_stem_tokens(question)
+        q_cjk_grams = _cjk_ngrams(question, ngram_sizes)
         for alias in aliases:
             if not alias:
                 continue
             folded = alias.casefold()
             if term_in_question(question, folded):
                 return alias
-            # 字符 n-gram 回退仅适用于未分词的 CJK 别名；英文/ASCII 别名按整词/轻量复数对齐，避免 2-gram 误撞（如 created_at 撞 greater）。
-            if not any("\u4e00" <= ch <= "\u9fff" for ch in folded):
-                words = [w for w in re.split(r"[^a-z0-9]+", folded) if len(w) >= 2]
+            # 字符 n-gram 回退仅对含连续汉字（>=2 字）的 CJK 片段生效；纯英文或中英短缀按整词/复数对齐，防止 ASCII 2-gram 误撞。
+            cjk_grams = _cjk_ngrams(folded, ngram_sizes)
+            if not cjk_grams:
+                if any("\u4e00" <= ch <= "\u9fff" for ch in folded):
+                    continue
+                words = [w for w in re.split(r"[^a-z0-9]+", folded) if len(w) >= 2 and w not in _ASCII_STOPWORDS]
                 if words and all((w in q_stems or (len(w) > 3 and w.endswith("s") and w[:-1] in q_stems)) for w in words):
                     return alias
                 continue
-            grams = _char_ngrams(alias, ngram_sizes)
-            if grams and len(qgrams & grams) / len(grams) >= threshold:
+            if q_cjk_grams and len(q_cjk_grams & cjk_grams) / len(cjk_grams) >= threshold:
                 return alias
         return None
 
@@ -831,6 +899,7 @@ def _dim_value_labels(dim: dict[str, Any]) -> list[str]:
         if isinstance(labels, list):
             for lbl in labels:
                 text = str(lbl or "").strip()
-                if text:
+                # 单字标签（如 是/否/Y/N）与纯布尔词绝不当作检索别名，避免「是多少」命中所有布尔维度。
+                if len(text) >= 2 and text.casefold() not in _BOOL_LABEL_STOPWORDS:
                     out.append(text)
     return out

@@ -5,12 +5,11 @@ from pathlib import Path
 from typing import Any, Callable
 from .ambiguity import AmbiguityDetector
 from ..catalog import Catalog, sample_distinct_values
-from ..connector import open_connector, open_sqlite, quote_identifier
+from ..connector import is_safe_identifier, open_connector, open_sqlite, quote_identifier
 from .linking import EntityMatch, ExactEntityLinker
 from .retrieval import Candidate, SemanticRetriever
 
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_EQ = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*'([^']*)'\s*$")
+_EQ = re.compile(r"^([^;'\"`\\?#\r\n=]+?)\s*=\s*'([^']*)'\s*$")
 _SQL_MUTATION_RE = re.compile(
     r"\b(?:drop\s+(?:table|database|schema|index|view)|delete\s+from|truncate\s+(?:table\s+)?|insert\s+into|update\s+[a-z_][a-z0-9_]*\s+set|alter\s+table)\b",
     re.I,
@@ -192,10 +191,11 @@ def _sample_column(
     params: list[Any] = []
     parsed = _EQ.fullmatch(str(predicate or "").strip())
     if parsed:
-        pred = parsed.group(1)
-        if not _IDENT.fullmatch(pred):
+        pred = parsed.group(1).strip()
+        col_allowlist = {c.name for c in table.columns}
+        if not is_safe_identifier(pred) or pred not in col_allowlist:
             return None
-        where = f" WHERE {quote_identifier(pred, table.engine)} = ?"
+        where = f" WHERE {quote_identifier(pred, table.engine, allowlist=col_allowlist)} = ?"
         params.append(parsed.group(2))
     open_fn = connector_for or (
         lambda target: open_sqlite(target, config) if isinstance(target, Path) else open_connector(target, config)

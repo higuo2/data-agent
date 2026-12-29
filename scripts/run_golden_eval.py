@@ -174,8 +174,8 @@ def _check_expected_values(
 
     for term in (forbidden_terms or []):
         bad = str(term).strip()
-        if bad and bad.casefold() in answer.casefold():
-            missing.append(f"forbidden_in_answer:{bad}")
+        if bad and bad.casefold() in haystack:
+            missing.append(f"forbidden_in_output:{bad}")
 
     return (len(missing) == 0), missing
 

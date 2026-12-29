@@ -4,9 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 from ..catalog import Catalog, resolve_identifier_table
-from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector, quote_identifier
-
-_SQL_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, is_safe_identifier, open_connector, quote_identifier
 
 @dataclass(frozen=True)
 class EntityMatch:
@@ -55,15 +53,18 @@ class ExactEntityLinker:
             else:
                 tables = [table for table in self.catalog.tables if table.ref in candidate_refs]
             for table in tables:
+                if not is_safe_identifier(table.name):
+                    continue
+                col_allowlist = {c.name for c in table.columns}
                 for column in table.columns:
                     if bound_table and column.name != str(item["column"]):
                         continue
-                    if not (_SQL_IDENTIFIER.fullmatch(table.name) and _SQL_IDENTIFIER.fullmatch(column.name)):
+                    if not is_safe_identifier(column.name):
                         continue
                     if column.primary_key or column.data_type.upper() in {"TEXT", "VARCHAR", "CHAR"}:
                         try:
-                            qtbl = quote_identifier(table.name, table.engine)
-                            qcol = quote_identifier(column.name, table.engine)
+                            qtbl = quote_identifier(table.name, table.engine, allowlist={table.name})
+                            qcol = quote_identifier(column.name, table.engine, allowlist=col_allowlist)
                             cast_expr = cast_text_expr(qcol, table.engine)
                             _, rows = self._connector_for(table.target).execute(
                                 f"SELECT COUNT(*) FROM {qtbl} WHERE {cast_expr} = ?",

@@ -340,4 +340,4 @@ def _validate(pack: Path, catalog_path: Path) -> int:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

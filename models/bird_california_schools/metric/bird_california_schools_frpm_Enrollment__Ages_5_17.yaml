@@ -1,0 +1,23 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_california_schools_frpm_Enrollment__Ages_5_17
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - frpm_Enrollment (Ages 5-17)
+  - Enrollment (Ages 5-17)
+  - 5-17岁入学人数
+  - 适龄入学人数
+  - enrollment ages 5-17
+  - age-eligible enrollment
+  model: bird_california_schools.frpm
+  measure: Enrollment (Ages 5-17)
+  aggregation: sum
+  grain: one row per school per academic year
+  status: known
+  source: ontology_profile
+  description: 5-17岁入学人数（enrollment ages 5-17）

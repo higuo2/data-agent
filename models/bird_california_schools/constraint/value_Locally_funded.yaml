@@ -1,0 +1,16 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: value_Locally_funded
+  domain: bird_california_schools
+  reviewed_by: phase5_auto_verify
+spec:
+  value: Locally funded
+  candidate_roles:
+  - bird_california_schools_frpm_Charter_Funding_Type
+  - bird_california_schools_schools_FundingType
+  clarification_question: 你说的“{value}”是指哪一列？
+  status: known
+  source: ontology_profile

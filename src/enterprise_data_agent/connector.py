@@ -15,9 +15,30 @@ _SQLITE_ALLOWED = frozenset({"select", "pragma"})
 _MYSQL_ALLOWED = frozenset({"select"})
 _TIMEOUT_MS_MAX = 60_000
 _MYSQL_TIMEOUT_MAX = 60
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_STRICT_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FORBIDDEN_IDENT_CHARS = frozenset(";'\"`\\?.#")
+_MAX_IDENT_LEN = 128
 _ENV_NAME_RE = re.compile(r"^[A-Z0-9_]+$")
 _SUPPORTED_ENGINES = frozenset({"sqlite", "mysql"})
+
+
+def is_strict_identifier(ident: str) -> bool:
+    """严格 ASCII 标识符（仅用于 system_id 与内部 SQL 别名如 metric_0 / dim_0）。"""
+    return isinstance(ident, str) and bool(_STRICT_IDENT_RE.fullmatch(ident))
+
+
+def is_safe_identifier(ident: str) -> bool:
+    """安全数据库表/列名校验：支持真实库中含空格、连字符、括号、% 等字符的列名，
+    同时硬拒绝空串、首尾空白、控制字符、分号/引号/注释符/反斜杠/问号/点号。"""
+    if not isinstance(ident, str):
+        return False
+    if not (1 <= len(ident) <= _MAX_IDENT_LEN) or ident != ident.strip():
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in _FORBIDDEN_IDENT_CHARS for ch in ident):
+        return False
+    if "--" in ident or "/*" in ident or "*/" in ident:
+        return False
+    return True
 
 
 class ConnectorError(Exception):
@@ -39,15 +60,24 @@ class ReadOnlyConnector(Protocol):
     def list_foreign_keys(self, table_name: str) -> list[dict[str, str]]: ...
 
 
-def quote_identifier(ident: str, engine: str = "sqlite") -> str:
-    """按引擎安全转义标识符（SQLite 双引号 / MySQL 反引号），严格白名单校验。"""
-    if not _IDENT_RE.fullmatch(str(ident or "")):
+def quote_identifier(
+    ident: str,
+    engine: str = "sqlite",
+    *,
+    allowlist: set[str] | frozenset[str] | None = None,
+) -> str:
+    """按引擎安全转义标识符（SQLite 双引号 / MySQL 反引号），安全字符校验 + 可选目录精确白名单 + 严格引号转义。"""
+    if not is_safe_identifier(ident):
         raise ValueError(f"identifier not allowed: {ident!r}")
+    if allowlist is not None and ident not in allowlist:
+        raise ValueError(f"identifier not in allowlist: {ident!r}")
     eng = str(engine or "sqlite").casefold()
     if eng == "mysql":
-        return f"`{ident}`"
+        escaped = ident.replace("`", "``")
+        return f"`{escaped}`"
     if eng == "sqlite":
-        return f'"{ident}"'
+        escaped = ident.replace('"', '""')
+        return f'"{escaped}"'
     raise ValueError(f"unsupported engine: {engine!r}")
 
 
@@ -304,7 +334,7 @@ class MySQLConnector:
         return dict(self._table_comments or {})
 
     def describe_table(self, table_name: str) -> list[dict[str, Any]]:
-        if not _IDENT_RE.fullmatch(str(table_name or "")):
+        if not is_safe_identifier(str(table_name or "")):
             raise ValueError(f"identifier not allowed: {table_name!r}")
         _, rows = self.execute(
             "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_COMMENT "
@@ -328,7 +358,7 @@ class MySQLConnector:
         return columns
 
     def list_foreign_keys(self, table_name: str) -> list[dict[str, str]]:
-        if not _IDENT_RE.fullmatch(str(table_name or "")):
+        if not is_safe_identifier(str(table_name or "")):
             raise ValueError(f"identifier not allowed: {table_name!r}")
         _, rows = self.execute(
             "SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME "

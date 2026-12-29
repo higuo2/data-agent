@@ -9,9 +9,8 @@ import re
 from typing import Any, Callable
 
 from .catalog import Table
-from ..connector import ConnectorError, open_connector, quote_identifier
+from ..connector import ConnectorError, is_safe_identifier, open_connector, quote_identifier
 
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ID_VALUE = re.compile(r"([A-Za-z]{1,8}[-_])\d{2,}")
 _TEXT_TYPES = frozenset({
     "text", "varchar", "char", "tinytext", "mediumtext", "longtext", "nvarchar", "enum", "",
@@ -24,6 +23,7 @@ _TIME_TYPES = frozenset({"date", "datetime", "timestamp"})
 _VALID_TABLE_KINDS = frozenset({"event_fact", "snapshot_or_cumulative", "entity_dimension", "bridge"})
 _VALID_COLUMN_ROLES = frozenset({
     "additive_measure",
+    "averageable_measure",
     "semi_additive_measure",
     "non_measure_numeric",
     "dimension",
@@ -63,7 +63,7 @@ def _looks_like_url(text: str) -> bool:
 
 
 def _can_probe(table: Table) -> bool:
-    if not _IDENT.fullmatch(table.name):
+    if not is_safe_identifier(table.name):
         return False
     if str(table.engine or "sqlite").casefold() == "sqlite":
         return table.database_file.is_file() and table.database_file.stat().st_size > 0
@@ -92,7 +92,7 @@ def probe_column_unique(
     connector_for: Callable[[Any], Any] | None = None,
 ) -> bool | None:
     """用只读 SQL 实测列值是否唯一（非空行数 > 0 且全部去重相等），用于外键基数验真。"""
-    if not _can_probe(table) or not _IDENT.fullmatch(column):
+    if not _can_probe(table) or not is_safe_identifier(column):
         return None
     open_fn = connector_for or (lambda target: open_connector(target, config))
     qtbl = quote_identifier(table.name, table.engine)
@@ -159,7 +159,7 @@ def probe_table_stats(
     try:
         connector = open_fn(table.target)
         for name, typ, is_pk in columns:
-            if not _IDENT.fullmatch(name):
+            if not is_safe_identifier(name):
                 continue
             entry = col_stats[name]
             btype = entry["base_type"]
@@ -260,8 +260,9 @@ _CLASSIFY_SYSTEM_PROMPT = (
     "   - entity_dimension: master/reference entities (teams, schools, circuits, customers, candidates, status codes).\n"
     "   - bridge: junction/mapping table linking entities.\n"
     "2. Column roles (classify ONLY listed non-PK/non-FK columns; omit PK/FK columns unless integer year):\n"
-    "   - additive_measure: numeric measure genuinely additive across rows (e.g. amount, cost, revenue, single-event points, duration/milliseconds, quantity, laps completed). NEVER pick coordinates (lat/lng/alt), ranks, grid/positions, ordinals, sequence/lap/stop/round/bed numbers, zip/postal codes, years, flags, or cumulative standings.\n"
-    "   - semi_additive_measure: numeric cumulative totals, standings, balances, rates, percentages, averages, or scores that must NOT be blindly summed across rows.\n"
+    "   - additive_measure: numeric measure genuinely additive across rows (e.g. amount, cost, revenue, single-event points, duration/milliseconds, quantity, enrollment/meal counts, laps completed). NEVER pick coordinates (lat/lng/alt), ranks, grid/positions, ordinals, sequence/lap/stop/round/bed numbers, zip/postal codes, years, flags, percentages/rates, lab values, test scores, or cumulative standings.\n"
+    "   - averageable_measure: numeric clinical lab measurements/biomarkers, exam/test scores, percentages, rates, ratios, heights, weights, temperatures, or per-row averages that CAN be averaged (AVG) across rows but must NEVER be summed (SUM).\n"
+    "   - semi_additive_measure: numeric cumulative totals, standings, or point-in-time balances that must NOT be blindly summed across rows/periods.\n"
     "   - non_measure_numeric: coordinates, ranks, positions, ordinals, IDs, codes, sequence numbers, ages, flags.\n"
     "   - dimension: categorical grouping/filtering column, integer calendar year, OR non-personal entity name/label (e.g. team name, circuit name, race name, school name, country, nationality, category, status). Do NOT include personal PII.\n"
     "   - time_dimension: actual date/datetime/timestamp column (NOT integer year; classify integer year as 'dimension').\n"

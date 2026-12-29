@@ -1,0 +1,22 @@
+kind: metric_set
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_thrombosis_prediction_laboratory_GLU_avg
+  domain: bird_thrombosis_prediction
+  reviewed_by: phase5_auto_verify
+spec:
+  aliases:
+  - laboratory_GLU_avg
+  - GLU
+  - 血糖
+  - 葡萄糖
+  - Blood glucose
+  model: bird_thrombosis_prediction.laboratory
+  measure: GLU
+  aggregation: avg
+  grain: one row per patient laboratory test date
+  status: known
+  source: ontology_profile
+  description: 血糖 (GLU) 检验值 (Blood glucose level)

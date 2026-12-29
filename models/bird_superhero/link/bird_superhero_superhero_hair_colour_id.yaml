@@ -1,0 +1,17 @@
+kind: entity_set_link
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: bird_superhero_superhero_hair_colour_id
+  domain: bird_superhero
+spec:
+  from: bird_superhero.superhero.hair_colour_id
+  to: bird_superhero.colour.id
+  cardinality: one_to_many
+  status: candidate
+  source: ontology_profile
+  suggested_cardinality: many_to_one
+  parallel_role_conflict: true
+  role_required_reason: multiple foreign keys from bird_superhero.superhero reference
+    bird_superhero.colour; assign distinct role or keep candidate

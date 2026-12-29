@@ -14,10 +14,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable
 from ..catalog import Catalog, Table, sample_distinct_values
-from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, open_connector
+from ..connector import ConnectorError, ReadOnlyConnector, cast_text_expr, is_safe_identifier, open_connector
 from .plan_types import QueryPlan, composition_sides
 from .queryplan import QueryPlanValidator
-from .sql_renderer import SqlRenderer, _IDENT_RE, _quote
+from .sql_renderer import SqlRenderer, _quote
 
 
 def _combine_metric_rows(left: dict[str, Any], right: dict[str, Any], op: str) -> list[tuple]:
@@ -380,14 +380,18 @@ class QueryExecutor:
         system_col = str(cols.get("source_system") or "")
         from_col = str(cols.get("valid_from") or "")
         to_col = str(cols.get("valid_to") or "")
-        required = [source_col, canonical_col, system_col, from_col, to_col, map_table.name]
-        if any(not _IDENT_RE.fullmatch(name) for name in required):
-            return None, {"ok": False, "issues": ["unknown_field"], "details": ["mapping columns are not identifiers"]}
+        required_cols = [source_col, canonical_col, system_col, from_col, to_col]
+        map_cols = {c.name for c in map_table.columns}
+        if not is_safe_identifier(map_table.name) or any(
+            not is_safe_identifier(name) or name not in map_cols for name in required_cols
+        ):
+            return None, {"ok": False, "issues": ["unknown_field"], "details": ["mapping columns are not valid catalog identifiers"]}
         eng = map_table.engine
         map_sql = (
-            f"SELECT {_quote(source_col, eng)}, {_quote(canonical_col, eng)} FROM {_quote(map_table.name, eng)} "
-            f"WHERE {_quote(system_col, eng)} = ? AND {_quote(from_col, eng)} <= ? "
-            f"AND ({_quote(to_col, eng)} IS NULL OR {_quote(to_col, eng)} >= ?)"
+            f"SELECT {_quote(source_col, eng, allowlist=map_cols)}, {_quote(canonical_col, eng, allowlist=map_cols)} "
+            f"FROM {_quote(map_table.name, eng, allowlist={map_table.name})} "
+            f"WHERE {_quote(system_col, eng, allowlist=map_cols)} = ? AND {_quote(from_col, eng, allowlist=map_cols)} <= ? "
+            f"AND ({_quote(to_col, eng, allowlist=map_cols)} IS NULL OR {_quote(to_col, eng, allowlist=map_cols)} >= ?)"
         )
         _, map_rows = self._query(map_table.target, map_sql, [source_system, as_of, as_of])
         mapped: dict[str, str] = {}
@@ -450,13 +454,17 @@ class QueryExecutor:
         table = next((t for t in self.catalog.tables if t.ref == table_ref), None)
         if table is None or not ids:
             return None
-        if not all(_IDENT_RE.fullmatch(name) for name in (table.name, key_col, label_col)):
+        col_allowlist = {c.name for c in table.columns}
+        if not is_safe_identifier(table.name) or not all(
+            is_safe_identifier(name) and name in col_allowlist for name in (key_col, label_col)
+        ):
             return None
         marks = ", ".join("?" for _ in ids)
         eng = table.engine
         label_sql = (
-            f"SELECT {_quote(key_col, eng)}, {_quote(label_col, eng)} FROM {_quote(table.name, eng)} "
-            f"WHERE {_quote(key_col, eng)} IN ({marks})"
+            f"SELECT {_quote(key_col, eng, allowlist=col_allowlist)}, {_quote(label_col, eng, allowlist=col_allowlist)} "
+            f"FROM {_quote(table.name, eng, allowlist={table.name})} "
+            f"WHERE {_quote(key_col, eng, allowlist=col_allowlist)} IN ({marks})"
         )
         _, labels = self._query(table.target, label_sql, ids)
         return {str(ident): label for ident, label in labels}
@@ -475,12 +483,12 @@ class QueryExecutor:
         cols = {c.name for c in table.columns}
         if match_col not in cols or target_col not in cols:
             return None, "insufficient_evidence"
-        if not all(_IDENT_RE.fullmatch(name) for name in (table.name, match_col, target_col)):
+        if not is_safe_identifier(table.name) or not all(is_safe_identifier(name) for name in (match_col, target_col)):
             return None, "insufficient_evidence"
         eng = table.engine
         sql = (
-            f"SELECT DISTINCT {_quote(target_col, eng)} FROM {_quote(table.name, eng)} "
-            f"WHERE {_quote(match_col, eng)} = ? LIMIT 2"
+            f"SELECT DISTINCT {_quote(target_col, eng, allowlist=cols)} FROM {_quote(table.name, eng, allowlist={table.name})} "
+            f"WHERE {_quote(match_col, eng, allowlist=cols)} = ? LIMIT 2"
         )
         _, rows = self._query(table.target, sql, [value])
         if len(rows) == 1:
