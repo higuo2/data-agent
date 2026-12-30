@@ -3,14 +3,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "enterprise-data-agent-rewrite"
+name = "enterprise-data-agent"
 version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6,<7", "opencc-python-reimplemented==0.1.7"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]
-mysql = ["PyMySQL>=1.1,<2"]
+mysql = ["PyMySQL[rsa]>=1.1,<2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -98,7 +98,7 @@ def test_executor_and_linker_accept_a_fake_connector(catalog, config):
     ).link("SK-0001 的合同金额", {"contracts.contract_header"})
     assert matches
     sql, params = linker_log.calls[0]
-    assert "COUNT(*)" in sql
+    assert "SELECT 1" in sql and "LIMIT 2" in sql and "CAST(" not in sql
     assert params == ["SK-0001"]
     for name in ("plan/executor.py", "retrieve/linking.py"):
         assert "import sqlite3" not in (SRC / name).read_text(encoding="utf-8")

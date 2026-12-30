@@ -4,6 +4,7 @@
 from __future__ import annotations
 import inspect
 import json
+import urllib.error
 from dataclasses import dataclass, field, replace
 from typing import Any
 from ..catalog import Catalog, resolve_identifier_table
@@ -357,6 +358,8 @@ class DataAgent:
                 choice = self._model.choose(question, model_steps)
         except ModelOutputError:
             choice = None
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError) as exc:
+            return None, self._finish(question, "refused", f"model_request_failed:{type(exc).__name__}")
         if choice is None:
             if (
                 self._model is not None

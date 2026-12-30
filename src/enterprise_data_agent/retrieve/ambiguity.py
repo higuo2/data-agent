@@ -69,7 +69,7 @@ class AmbiguityDetector:
         return self._samples_cache
 
     def detect(self, question: str) -> dict[str, Any] | None:
-        q = (question or "").casefold()
+        q = lexical_form(question or "").casefold()
         for case in self.cases:
             value = case.get("value")
             roles = [str(role) for role in case.get("candidate_roles") or []]

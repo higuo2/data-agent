@@ -347,14 +347,16 @@ def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
     for (ft, tt), entries in known_link_pairs.items():
         if len(entries) <= 1:
             continue
+        # Only row-level role_filter / role_filter_required is routed at runtime;
+        # multi-column parallel FK role routing is not yet supported by ObjectGraph.
         unroled = [
             p for p, s in entries
-            if not (s.get("role") or s.get("role_filter") or s.get("role_filter_required"))
+            if not (s.get("role_filter") or s.get("role_filter_required"))
         ]
         if unroled:
             for p in unroled:
                 problems.append(
-                    f"{p}: parallel known links between {ft!r} and {tt!r} require distinct role or role_filter"
+                    f"{p}: parallel known links between {ft!r} and {tt!r} require role_filter or role_filter_required (multi-column FK role routing not supported)"
                 )
     return problems
 

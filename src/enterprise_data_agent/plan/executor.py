@@ -1,12 +1,12 @@
-"""Phase 2 SQL rendering and read-only execution over the synthetic SQLite sources.
+"""Read-only SQL rendering and execution over configured SQLite and MySQL sources.
 
 The renderer is bounded to the contract: only SELECT over one fact source,
 catalog-approved dimension joins on role-filtered dims, typed WHERE/GROUP BY,
-aggregates SUM/COUNT/AVG, bound values, and an allowlist for SQL identifiers.
-Identifiers are resolved exclusively from catalog model/field ids; every
-literal is parameterized. It never renders mutation SQL, never introduces
-subqueries/CTEs/window functions, and refuses plan shapes the validator
-rejects.
+aggregates SUM/COUNT/AVG/COUNT_DISTINCT/MIN/MAX, bound values, and an allowlist
+for SQL identifiers. Identifiers are resolved exclusively from catalog
+model/field ids; every literal is parameterized. It never renders mutation SQL,
+never introduces subqueries/CTEs/window functions, and refuses plan shapes the
+validator rejects.
 """
 from __future__ import annotations
 from dataclasses import replace

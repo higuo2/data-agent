@@ -43,26 +43,44 @@
 
 仓库随包提供 16 库联合目录 [warehouse/catalog_coexist.json](warehouse/catalog_coexist.json)、完整 YAML 模型包 [models/](models/) 与 5 个合成 SQLite 样例库；BIRD 的 11 个 MySQL 原始数据与在线聊天模型需按以下步骤准备。
 
-### 1. 环境准备与安装依赖
+### 1. 安装依赖
 
-需要 **Python 3.10+**（推荐 3.12）和 **MySQL 8.0+**。在项目根目录（含 [pyproject.toml](pyproject.toml)）执行：
+需要 **Python 3.10+**（推荐 3.12）。在项目根目录（含 [pyproject.toml](pyproject.toml)）执行：
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev,mysql]" "PyMySQL[rsa]>=1.1,<2"
+python -m pip install -e ".[dev,mysql]"
 ```
 
-### 2. 获取 BIRD mini-dev 数据集
+> 若仅跑本地离线验证与 SQLite 单元测试，安装 `python -m pip install -e ".[dev]"` 即可；MySQL 8 所需的 `PyMySQL[rsa]` 已包含在 `[mysql]` 扩展中。
+
+### 2. 30 秒离线快检（无需 MySQL 与模型密钥）
+
+在配置 MySQL 和模型接口前，可先用随包自带的目录、模型包与合成 SQLite 样例验证核心链路：
+
+```sh
+# 校验 16 个系统、101 张表的目录与 YAML 模型包一致性（退出码为 0）
+PYTHONPATH=src python -m enterprise_data_agent.cli validate \
+  --pack models --catalog warehouse/catalog_coexist.json
+
+# 验证角色歧义停止执行，以及指定买方城市后生成带角色过滤的只读 SQL
+PYTHONPATH=src python -m pytest -q tests/test_planner.py -k "ambiguous_city or buyer_city"
+
+# 复现 16 库词法初检选库表现（SC03 与 FX06 初检偏离，多步 Agent 实测均自动纠偏）
+PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --case SC03,FX06
+```
+
+### 3. 获取 BIRD mini-dev 数据集
 
 从官方仓库下载 BIRD mini-dev（MySQL 版本与数据字典）：
 
 - **官方仓库**：<https://github.com/bird-bench/mini_dev>
 - 下载发布包（`minidev.zip`）并解压，其中包含 MySQL 导出文件（`MINIDEV_mysql/BIRD_dev.sql`）以及各库字段说明目录（`database_description/*.csv`，供离线建模 `--descriptions` 使用）。
 
-### 3. 导入 MySQL 8 并创建只读账号
+### 4. 导入 MySQL 8 并创建只读账号
 
-`warehouse/catalog_coexist.json` 默认连接 `127.0.0.1:3306`，使用只读账号 `bird_ro`（密码从环境变量 `BIRD_MYSQL_PASSWORD` 读取，不写明文），对应以下 11 个 MySQL 库名：
+`warehouse/catalog_coexist.json` 默认连接 `127.0.0.1:3306`（可通过 `.env` 的 `BIRD_MYSQL_HOST` 覆盖为任意测试机地址），使用只读账号 `bird_ro`（密码从环境变量 `BIRD_MYSQL_PASSWORD` 读取，不写明文），对应以下 11 个 MySQL 库名：
 
 | MySQL 库名 | 对应 BIRD 领域 | 表数量 |
 |---|---|---:|
@@ -99,7 +117,7 @@ mysql -h 127.0.0.1 -u root -p bird_financial < path/to/bird_financial.sql
 
 > 本项目的 `MySQLConnector` 每次查询都会强制执行 `SET SESSION TRANSACTION READ ONLY`，并在 MySQL 5.7.8+ 自动设置服务端 `max_execution_time` 防止慢查询失控。仍建议数据库层仅授予 `SELECT` 最小权限。
 
-### 4. 配置 `.env`
+### 5. 配置 `.env`
 
 复制模板文件到项目根目录：
 
@@ -107,7 +125,7 @@ mysql -h 127.0.0.1 -u root -p bird_financial < path/to/bird_financial.sql
 cp -n .env.example .env
 ```
 
-填入任意支持原生 Tool Calling 的 OpenAI 兼容聊天模型与 MySQL 只读密码（地址末尾不要带 `/`）：
+填入任意支持原生 Tool Calling 的 OpenAI 兼容聊天模型与 MySQL 只读连接信息（地址末尾不要带 `/`）：
 
 ```dotenv
 DATA_AGENT_MODEL_ENABLED=true
@@ -118,20 +136,12 @@ OPENAI_API_KEY=YOUR_API_KEY
 # 默认使用词法检索；如需启用可选 Hybrid 向量召回，再设为 true 并填写 Embedding 接口
 DATA_AGENT_EMBEDDING_ENABLED=false
 
-# MySQL 只读连接凭据
+# MySQL 只读连接（BIRD_MYSQL_HOST 会覆盖目录中的默认 127.0.0.1）
 BIRD_MYSQL_HOST=127.0.0.1
 BIRD_MYSQL_PASSWORD=REPLACE_WITH_STRONG_PASSWORD
 ```
 
-### 5. 校验目录并运行第一条 BIRD 问数
-
-先运行静态校验，确认 16 个系统、101 张表的目录与 YAML 模型包全部一致（退出码为 `0`）：
-
-```sh
-PYTHONPATH=src python -m enterprise_data_agent.cli validate \
-  --pack models \
-  --catalog warehouse/catalog_coexist.json
-```
+### 6. 运行第一条 BIRD 问数
 
 运行 `bird_financial` 主线查询（`--brief` 输出结论、执行 SQL、参数与溯源卡片 `provenance`）：
 
@@ -192,12 +202,13 @@ PYTHONPATH=src python -m enterprise_data_agent.eval \
 
 ### 评测构成与已知限制
 
-- **成绩边界**：[benchmarks/golden_eval.json](benchmarks/golden_eval.json) 包含 **105 道题**，覆盖 BIRD 11 个 MySQL 库、5 个合成业务 SQLite 库，以及歧义反问、未建模拒答、写操作拦截、多轮追问等安全红线题。最新单轮全量真模型实测通过 **103 / 105（98.10%）**，其中 23 轮红线检查 **0 违规**、运行错误 **0**（纯词法检索，模型 `BSc/deepseek-flash`，数据标签 `bird-minidev-mysql-10843`）。**该成绩是本项目的四本账工程回归基线，不代表 BIRD 官方排行榜成绩。**
+- **105 题四本账回归基线**（[benchmarks/golden_eval.json](benchmarks/golden_eval.json)）：按**发现（Discovery）/ 决策（Decision）/ 结果（Outcome）/ 红线（Redline）**四本账独立计分，覆盖 BIRD 11 个 MySQL 库、5 个合成业务 SQLite 库与安全红线题。单轮全量真模型实测通过 **103 / 105（98.10%）**，其中 23 轮红线检查 **0 违规**、运行错误 **0**（纯词法检索，模型 `BSc/deepseek-flash`，数据标签 `bird-minidev-mysql-10843`）。**该成绩是本项目的工程回归基线，不代表 BIRD 官方排行榜成绩**；其中部分宽表题在问句中保留了括号字段名，且 8 道 BIRD 英文原题（`BF10–13`、`SC09–12`）当前仅做检索评估。
+- **16 题无列名留出回归集**（[benchmarks/p0_holdout_v1.json](benchmarks/p0_holdout_v1.json)）与 **5 题口径专项**（[benchmarks/p0_metric_choices.json](benchmarks/p0_metric_choices.json)）：前者全部为不带物理表名/列名的自然口语与繁简/英文问句（带精确行级校验），实测 **16 / 16**；后者专项验证互斥业务口径的直达与多轮澄清恢复，实测 **5 / 5**。
 - **2 道未通过题**（诚实留档，不做绕过）：
   1. `F105`（口径歧义）：基准旧标注期待直接给出 F1 车队积分排名，系统按互斥口径规则强制先澄清“车手比赛积分”还是“车队官方积分”，未直接查库。
   2. `EF02`（回答落地拦截）：SQL 执行与数值结果均正确，但模型生成的文字回答未通过数值落地核验，系统主动拒答 `ungrounded_answer` 而不输出无依据文本。
-- **随包数据范围**：仓库自带 5 个合成 SQLite 样例库（CRM、销售、合同、财务、招聘）及 16 库 101 表的目录与模型包；BIRD 11 个 MySQL 原始库与模型接口需按上文自行准备。
-- 详细逐题判定与复核说明见 [评测摘要](out/evaluation.md) 与 [逐题结果](out/scorecard.json)（随评测产物生成）。
+- **随包文件说明**：仓库自带 5 个合成 SQLite 样例库、16 库 101 表目录与模型包、[Makefile](Makefile) 快捷入口及三份评测集；BIRD 11 个 MySQL 原始库与模型接口需按上文自行准备。
+- 详细逐题判定、文件指纹对照与 5 条代表性 SQL 抽查轨迹见 [评测摘要](out/evaluation.md) 与 [逐题结果](out/scorecard.json)。交付包内附带 `SHA256SUMS` 供核对文件完整性。
 
 ---
 

@@ -108,6 +108,7 @@ _ISO_DATETIME_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])(?:[-
 _CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 _ZH_DATE_UNIT_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:年度?|月份?|季度|日|号|点钟?|小时|分钟|秒)")
 _LIST_MARKER_RE = re.compile(r"(?:^|\n)\s*\d+\s*(?:\.(?!\d)|[、\)）])")
+_BULLET_MARKER_RE = re.compile(r"(?m)^[ \t]*[-•*][ \t]+")
 _PAREN_ORDINAL_RE = re.compile(r"[\(（]\s*\d+\s*[\)）]")
 _RANK_EXPR_RE = re.compile(r"(?:第|前|后|排第|排名第|top\s*)\s*\d+(?:\s*(?:名|位|个|条|项|大|强|家|笔|单|份|张))?", re.IGNORECASE)
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(\s*%|\s*万|\s*亿)?")
@@ -465,6 +466,7 @@ def check_answer_grounding(
     masked = _CODE_TOKEN_RE.sub(" ", masked)
     masked = _ZH_DATE_UNIT_RE.sub(" ", masked)
     masked = _LIST_MARKER_RE.sub("\n", masked)
+    masked = _BULLET_MARKER_RE.sub("", masked)
     masked = _PAREN_ORDINAL_RE.sub(" ", masked)
     masked = _RANK_EXPR_RE.sub(" ", masked)
 

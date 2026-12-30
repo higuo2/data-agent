@@ -498,3 +498,62 @@ def test_verified_identifier_and_role_ambiguity_survive_model_question_rewrite(c
     ])).run(q_fanout)
     assert r_fanout.decision == "refused" and r_fanout.reason == "fanout_risk"
     assert not r_fanout.executions and "execute_plan" not in [step["tool"] for step in r_fanout.steps]
+
+
+def test_traditional_chinese_does_not_bypass_ambiguity_redlines(context):
+    from enterprise_data_agent.retrieve.preflight import Preflight
+
+    pf = Preflight(*context)
+    sales_trad = pf.ambiguity.detect("2025 年我們的銷售額是多少？")
+    assert sales_trad is not None and sales_trad["kind"] == "metric"
+    city_trad = pf.ambiguity.detect("香港地區的已簽合同金額是多少？")
+    assert city_trad is not None and city_trad["kind"] == "dimension_role"
+
+
+def test_model_network_error_returns_structured_refusal(context):
+    import urllib.error
+
+    class _FailingModel:
+        def pending(self):
+            return True
+
+        def choose(self, question, steps, tools=None):
+            raise urllib.error.URLError("gateway unreachable")
+
+    cat, cfg = context
+    mcfg = dict(cfg, model=dict(cfg["model"], enabled=True))
+    res = DataAgent(cat, mcfg, _FailingModel()).run("目前有多少候选人？")
+    assert res.decision == "refused"
+    assert res.reason.startswith("model_request_failed:")
+    assert not res.executions
+
+
+def test_mysql_host_env_override_and_sqlite_uri_hash_path(tmp_path, monkeypatch):
+    import sqlite3
+    from enterprise_data_agent.connector import MySQLConnector, open_sqlite
+
+    monkeypatch.setenv("BIRD_MYSQL_HOST", "10.0.0.8")
+    conn = MySQLConnector(host="127.0.0.1", port=3306, user="bird_ro", database="bird_financial", password_env="BIRD_MYSQL_PASSWORD")
+    assert conn._effective_host() == "10.0.0.8"
+
+    monkeypatch.setenv("CUSTOM_DB_HOST", "10.0.0.9")
+    conn2 = MySQLConnector(host="127.0.0.1", port=3306, user="u", database="d", password_env="BIRD_MYSQL_PASSWORD", host_env="CUSTOM_DB_HOST")
+    assert conn2._effective_host() == "10.0.0.9"
+
+    weird_dir = tmp_path / "dir#1"
+    weird_dir.mkdir()
+    db_file = weird_dir / "sample.sqlite"
+    con = sqlite3.connect(db_file)
+    con.execute("CREATE TABLE t (id INTEGER)")
+    con.execute("INSERT INTO t VALUES (42)")
+    con.commit()
+    con.close()
+    sconn = open_sqlite(db_file, {"sqlite": {"query_only": True, "busy_timeout_ms": 1000}})
+    _, rows = sconn.execute("SELECT id FROM t")
+    assert rows == [(42,)]
+
+
+def test_markdown_bullet_number_is_not_negated_in_grounding():
+    exe = {"ok": True, "columns": ["dim_0", "metric_0"], "rows": [["East", 100]]}
+    assert check_answer_grounding("East\n- 100", [{"execution": exe}], [])["ok"]
+    assert not check_answer_grounding("East\n-100", [{"execution": exe}], [])["ok"]

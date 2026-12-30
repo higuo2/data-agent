@@ -2,7 +2,6 @@
 
 问数与离线只读扫库路径统一走这里的 ReadOnlyConnector 契约与 open_connector 工厂。
 不改写业务 SQL、不补业务条件；调用方已经渲染好语句并绑定参数。
-Phase 17 的可写会话库不走这里。
 """
 from __future__ import annotations
 import os
@@ -10,6 +9,7 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
+from urllib.parse import quote as _uri_quote
 
 _SQLITE_ALLOWED = frozenset({"select", "pragma"})
 _MYSQL_ALLOWED = frozenset({"select"})
@@ -135,6 +135,7 @@ def open_mysql(spec: dict[str, Any], config: dict[str, Any], *, driver: Any = No
     settings = _mysql_settings(config)
     return MySQLConnector(
         host=conn["host"],
+        host_env=conn.get("host_env", ""),
         port=conn["port"],
         database=conn["database"],
         user=conn["user"],
@@ -180,7 +181,7 @@ class SqliteConnector:
         statement = _check_single_statement(sql, _SQLITE_ALLOWED)
         try:
             con = sqlite3.connect(
-                f"file:{self.path}?mode=ro",
+                f"file:{_uri_quote(str(self.path), safe='/:\\\\')}?mode=ro",
                 uri=True,
                 timeout=self.timeout_seconds,
             )
@@ -247,12 +248,14 @@ class MySQLConnector:
         database: str,
         user: str,
         password_env: str,
+        host_env: str = "",
         connect_timeout: int = 10,
         read_timeout: int = 30,
         charset: str = "utf8mb4",
         driver: Any = None,
     ):
         self.host = host
+        self.host_env = host_env
         self.port = port
         self.database = database
         self.user = user
@@ -262,6 +265,18 @@ class MySQLConnector:
         self.charset = charset
         self._driver = driver
         self._table_comments: dict[str, str] | None = None
+
+    def _effective_host(self) -> str:
+        if self.host_env:
+            override = os.environ.get(self.host_env, "").strip()
+            if override:
+                return override
+        if self.password_env.endswith("_PASSWORD"):
+            sibling_env = self.password_env[: -len("_PASSWORD")] + "_HOST"
+            override = os.environ.get(sibling_env, "").strip()
+            if override:
+                return override
+        return self.host
 
     def _connect(self) -> Any:
         password = os.environ.get(self.password_env)
@@ -277,7 +292,7 @@ class MySQLConnector:
                 ) from exc
         try:
             return driver.connect(
-                host=self.host,
+                host=self._effective_host(),
                 port=self.port,
                 user=self.user,
                 password=password,
@@ -400,6 +415,11 @@ def _validate_mysql_spec(spec: dict[str, Any]) -> dict[str, Any]:
         out[key] = val.strip()
     if not _ENV_NAME_RE.fullmatch(out["password_env"]):
         raise ValueError(f"mysql password_env must be an environment variable name: {out['password_env']!r}")
+    host_env = str(spec.get("host_env") or "").strip()
+    if host_env:
+        if not _ENV_NAME_RE.fullmatch(host_env):
+            raise ValueError(f"mysql host_env must be an environment variable name: {host_env!r}")
+        out["host_env"] = host_env
     port = spec.get("port")
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
         raise ValueError("mysql configuration requires integer port between 1 and 65535")

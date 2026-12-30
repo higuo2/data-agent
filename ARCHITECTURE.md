@@ -103,7 +103,7 @@ LIMIT 100
   - 多币种金额事实表默认按币种分组，禁止跨币种相加；无币种字段的库禁止编造货币单位。
 - **派生计算与回答数值落地核验**：
   - 跨期同比/差值/占比由模型拆成单期认证查询后交 `compare_results` 确定性计算，不让模型手算。
-  - `final_answer` 输出前由 `check_answer_grounding` 逐行核对分组标签、数值、正负号、单位与时间窗，拦截幻觉数字并最多有界重试 1 次；仍不通过则拒答 `ungrounded_answer`（例如评测中的 `EF02`）。
+  - `final_answer` 输出前由 `check_answer_grounding` 逐行核对分组标签、数值、正负号、数量/百分比单位（`% / 万 / 亿`）与时间窗，拦截幻觉数字并最多有界重试 1 次；仍不通过则拒答 `ungrounded_answer`（例如评测中的 `EF02`）。不编造货币单位由币种策略元信息与工具提示共同约束。
 
 ---
 
@@ -158,10 +158,12 @@ PYTHONPATH=src python -m enterprise_data_agent.cli promote \
   --path out/candidates/bird_financial \
   --reviewer "data-owner" \
   --accept-suggested --safe-only \
-  --dest models/bird_financial
+  --dest models
 ```
 
-将系统定义合并到运行目录（如 `warehouse/catalog_coexist.json`）中。
+（`promote` 会按 YAML 内的 `metadata.domain` 和对象类型自动归位到 `models/<domain>/<kind>/`。）随后将系统定义合并到运行目录（如 `warehouse/catalog_coexist.json`）中。
+
+> **模型包构建方式说明**：仓内 `models/` 共 615 份 YAML。5 套合成业务库与首批接入域（如 `bird_financial`）在候选基础上做了人工语义精修（含角色过滤、互斥口径与枚举 `value_labels`）；后续接入的多套 BIRD 域均按上述 `cli catalog --descriptions` → `cli profile --enrich` → 人工复核 → `cli promote --safe-only` 流水线批量生成并校验。
 
 ### 第 5 步：静态校验与回归验证（`cli validate` + `eval`）
 
@@ -177,28 +179,14 @@ PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --out out/r
 
 ---
 
-## 4. 设计参考与实现边界
+## 4. 设计参考与复用/自研决策
 
-本项目在设计上重点借鉴了以下两个开源项目，均采用纯 Python 原生实现，不依赖其托管服务或运行时：
+本项目重点参考了以下两个开源项目的架构思想，并结合“关系型 BI 多库问数 + 严禁模型写 SQL”的约束选择纯 Python 原生实现，不依赖其托管服务或运行时：
 
-### 阿里 UnifiedModel (UModel)
-
-- **项目地址**：<https://github.com/alibaba/UnifiedModel>
-- **借鉴点**：用版本化 YAML（`entity_set` / `metric_set` / `dimension` / `entity_set_link`）统一描述各业务系统的数据结构、存储位置和对象关系，由对象图而非大模型生成可执行查询计划。
-- **本项目对应实现**：
-  - [catalog/umodel.py](src/enterprise_data_agent/catalog/umodel.py)：YAML 模型包加载、合并与静态校验。
-  - [plan/plan_gen.py](src/enterprise_data_agent/plan/plan_gen.py)：`ObjectGraph` 沿 `status: known` 安全边做有界 BFS 生成 JOIN。
-  - [plan/queryplan.py](src/enterprise_data_agent/plan/queryplan.py) 与 [plan/sql_renderer.py](src/enterprise_data_agent/plan/sql_renderer.py)：独立计划校验与 SQLite/MySQL 双引擎只读 SQL 渲染。
-- **实现边界**：未部署上游 Go 运行时，也未验证与上游服务的协议双向兼容；扩展了本项目所需的角色过滤、多币种策略、互斥口径约束与只读校验规则。
-
-### NVIDIA Auto Ontology
-
-- **项目地址**：<https://github.com/NVIDIA/auto-ontology>
-- **借鉴点**：通过离线扫库统计探针 + 语义分类自动起草候选本体与同义词，降低手工维护词表成本，再由人工审核转正，把“候选发现”与“正式查询”严格隔离。
-- **本项目对应实现**：
-  - [onboard/ingest.py](src/enterprise_data_agent/onboard/ingest.py) 与 [onboard/semantic_compiler.py](src/enterprise_data_agent/onboard/semantic_compiler.py)：只读扫表、外部 CSV 数据字典合并、SQL 客观统计探针（含 PII 样本扣留）与按表语义分类。
-  - [onboard/profile.py](src/enterprise_data_agent/onboard/profile.py) 与 [onboard/promote.py](src/enterprise_data_agent/onboard/promote.py)：起草 `status: candidate` 候选 YAML、检测平行外键冲突与人工安全升格。
-- **实现边界**：明确**不采用**其 `run_sql` / `ask_question` 自由 SQL 问答路径；历史查询日志挖掘与表结构漂移自动重扫尚未实现。
+| 参考项目 | 借鉴的核心设计 | 未直接复用源码的原因 | 本项目对应实现与边界 |
+|---|---|---|---|
+| **[阿里 UnifiedModel (UModel)](https://github.com/alibaba/UnifiedModel)** | 用版本化 YAML 分离建模 `entity_set` / `metric_set` / `dimension` / `entity_set_link`，由对象图而非 LLM 生成可执行查询计划 | 上游面向云观测/SPL 生态且核心引擎为闭源/Go 运行时，缺少关系型 BI 所需的 1:N 防扇出、多币种分列、角色过滤与互斥口径校验 | [umodel.py](src/enterprise_data_agent/catalog/umodel.py)、[plan_gen.py](src/enterprise_data_agent/plan/plan_gen.py)、[queryplan.py](src/enterprise_data_agent/plan/queryplan.py)、[sql_renderer.py](src/enterprise_data_agent/plan/sql_renderer.py)；YAML 中 `schema.url` 仅为受 UModel 启发的本地扩展格式，未验证与上游 Go 服务的协议双向兼容 |
+| **[NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology)** | 离线扫库统计探针 + 语义分类自动起草 `status: candidate` 候选本体，再经人工审核升格为 `known`，降低手工词表维护成本 | 上游在线问答采用 `run_sql` / `ask_question` 自由 SQL 路径，与本项目“硬禁 `run_sql`”的安全红线冲突，且依赖栈较重 | [ingest.py](src/enterprise_data_agent/onboard/ingest.py)、[semantic_compiler.py](src/enterprise_data_agent/onboard/semantic_compiler.py)、[profile.py](src/enterprise_data_agent/onboard/profile.py)、[promote.py](src/enterprise_data_agent/onboard/promote.py)；彻底隔离离线起草与在线查询，历史 SQL 日志挖矿与表结构漂移自动重扫待实现 |
 
 ---
 
@@ -219,14 +207,13 @@ PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --out out/r
 | `onboard/` | 离线新库接入流水线（扫库、字典合并、统计探针、候选起草与人工升格） |
 | `retrieve/` | 三级词法 + 可选 Hybrid 检索、精确编号链接、角色/口径歧义检测与明文 SQL 写操作快闸 |
 | `plan/` | `SemanticRequest` 契约、会话状态、对象图 BFS、聚合/点查/主从编译、独立校验、SQL 渲染与只读执行 |
-| `agent/` | 工具注册表（9 个只读/语义工具，硬禁 `run_sql`）、OpenAI 兼容 `HttpModel`、受控派生分析、数值落地校验与主循环 |
+| `agent/` | 工具注册表（9 个对模型暴露的只读/语义工具，另含 1 个内部澄清记录器 `ask_user`，硬禁 `run_sql`）、OpenAI 兼容 `HttpModel`、受控派生分析、数值落地校验与主循环 |
 | `eval/` | 四本账评测器（Discovery / Decision / Outcome / Redline 独立计分与可复核 manifest） |
 
-### 当前边界
+### 当前边界与演进项
 
-当前版本面向本地命令行与多库验证场景。若部署为企业在线服务，还需补充以下工程能力：
-- HTTP API 服务化与多用户会话隔离；
-- 身份传递与按用户维度的行/列级访问控制（RLS / CLS）；
-- 生产级审计日志、全局查询预算与中断取消；
-- 密钥托管服务集成与自动表结构漂移检测；
-- 可选 Embedding 向量召回服务（默认关闭，当前基线完全运行在纯词法检索下）。
+当前版本面向本地命令行与多库验证场景，以下能力明确列为后续演进项：
+- **多列平行外键角色路由**：当前仅支持行内 `role_filter`（如 `party_role='BUYER'`）；对同一对表间多条平行外键（如 `home_team_api_id` / `away_team_api_id`）采用 Fail-Closed 拦截，后续需在维度绑定 `via_relationship_id` 并按 join 索引分配表别名。
+- **连接池与协议演进**：当前 `MySQLConnector` 按查询建连、`HttpModel` 将轨迹压缩进单轮上下文；高并发服务化时需补充连接池与标准多轮 `tool` role 交互。
+- **企业在线服务控制**：HTTP API、身份传递、按用户维度的行/列级权限（RLS / CLS）、生产审计、全局查询预算与取消、密钥托管以及表结构漂移自动重扫。
+- **可选 Hybrid 向量召回**：`retrieve/embedding.py` 已实现可插拔接口，默认关闭，当前全部评测运行在纯词法检索下，尚未完成大规模 Hybrid vs Lexical 对照实验。

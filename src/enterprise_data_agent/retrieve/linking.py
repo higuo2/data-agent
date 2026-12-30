@@ -61,16 +61,18 @@ class ExactEntityLinker:
                         continue
                     if not is_safe_identifier(column.name):
                         continue
-                    if column.primary_key or column.data_type.upper() in {"TEXT", "VARCHAR", "CHAR"}:
+                    dt = column.data_type.upper()
+                    is_text = dt in {"TEXT", "VARCHAR", "CHAR"} or dt.startswith(("VARCHAR(", "CHAR("))
+                    if column.primary_key or is_text:
                         try:
                             qtbl = quote_identifier(table.name, table.engine, allowlist={table.name})
                             qcol = quote_identifier(column.name, table.engine, allowlist=col_allowlist)
-                            cast_expr = cast_text_expr(qcol, table.engine)
+                            lhs = qcol if is_text else cast_text_expr(qcol, table.engine)
                             _, rows = self._connector_for(table.target).execute(
-                                f"SELECT COUNT(*) FROM {qtbl} WHERE {cast_expr} = ?",
+                                f"SELECT 1 FROM {qtbl} WHERE {lhs} = ? LIMIT 2",
                                 [value],
                             )
-                            count = int(rows[0][0] or 0) if rows else 0
+                            count = len(rows) if rows else 0
                         except (ConnectorError, ValueError, OSError):
                             continue
                         if count:
