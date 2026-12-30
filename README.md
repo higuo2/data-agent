@@ -1,197 +1,177 @@
 # Data Agent
 
-基于 **UModel 语义层 + 对象图计划生成器 + 纯 Python 多步 Agent** 实现的智能问数 Data Agent。
+用自然语言查询多个业务系统。用户只需说清想知道什么，Agent 负责找库、找表，遇到有歧义的业务口径会追问。模型提交结构化请求，由 Python 规划器根据已审核的指标和表关系生成只读查询。
 
-- **模型不写 SQL**：大模型只提交含认证对象/指标/维度/过滤的 `SemanticRequest`，物理表、JOIN 路径、认证口径过滤与方言 SQL 全部由计划生成器与只读 Connector 确定性产出。
-- **一套 Agent 适配多系统多引擎**：当前已实测 **SQLite + MySQL 8.0.29 共 16 套业务系统 / 101 张真实表**同目录共存（完整覆盖 **BIRD mini-dev 11/11 全部 MySQL 库** + CRM/合同/销售/财务/招聘 5 套 SQLite 库，跨金融、教育、医疗、体育、社交、卡牌、化学毒理等 16 个领域），另以 **30 系统 / 544 表合成元数据目录**压测检索抗干扰能力；接入同引擎新库仅需新增 UModel YAML 模型包与连接配置，不修改 Agent 推理代码。
-- **纯 Python 原生实现**：不依赖 LangGraph 等编排框架，核心循环、工具注册、原生 Function Calling、会话记忆、计划编译、安全校验与执行器全部手写可控。
+> **用户**　按城市统计已签合同金额。
+>
+> **Agent**　要按买方城市还是卖方城市统计？
+>
+> **用户**　按买方城市。
 
-> 详细阶段进度与评测记录见 [`progress.md`](progress.md)，开发与安全红线见 [`AGENTS.md`](AGENTS.md)。
+这里的区别会改变统计结果。一份合同同时有买方和卖方，关联双方后直接求和会把金额算两遍。选定买方后，系统只关联买方记录，按城市和币种分别汇总已签合同的含税金额。可查看对应的[指标定义](models/contracts/metric/signed_contract_amount.yaml)和[买方城市定义](models/contracts/dimension/buyer_city.yaml)。
 
----
+## 我具体做了什么
 
-## 一、整体架构
+我把同一套 Python 问数流程接到了 SQLite 和 MySQL 上。业务同事可以直接说“合同金额”，接入人员可在业务模型包里统一维护金额的定义。下面四项工作可以分别验收。
 
-```mermaid
-flowchart TB
-    U["用户自然语言提问 / 多轮追问"] --> AG
+| 我解决的问题 | 我做的实现 | 如何复核 |
+| --- | --- | --- |
+| 同一个词可能有多个业务含义 | 我把指标、角色和币种规则写进可审核的模型包。遇到“城市”歧义，Agent 暂停统计并保留上下文 | [运行两轮合同演示](#离线合同演示) |
+| 关联多张表后可能重复算钱 | 我用 Python 实现对象图寻路、计划生成和独立校验。模型指定指标和维度，程序检查角色过滤与关联基数后生成只读 SQL | [查看合同关联和执行依据](ARCHITECTURE.md#一次问数如何完成) |
+| 每接一个库都要重新梳理业务定义 | 我把表结构采集、候选生成和审核发布做成命令行工具。相同引擎下可复用现有问数流程 | [用 6 张表生成候选定义](ARCHITECTURE.md#接入新库) |
+| 只看最终分数，难定位错误 | 我把初始选库、执行决策、结果和红线检查分别记录，能区分选错库、查错数据和回答缺少依据 | [核对逐题判定](out/scorecard.json) |
 
-    subgraph AG["Data Agent 循环（纯 Python · 原生 Function Calling · 硬禁 run_sql）"]
-        R["1. 工具即路由 respond_non_data<br/>零词表快闸（空输入/明文 SQL DDL/DML）+ 模型识别闲聊/外部请求/口语写操作"]
-        D["2. 自主选库选表<br/>search_systems → discover_schema<br/>（词法 + 可选 Hybrid 向量检索）"]
-        L["3. 精确查证<br/>locate_value（编号只读核对）<br/>list_dimension_values（维度枚举采样）"]
-        S["4. 提交语义请求<br/>submit_semantic_query（SemanticRequest）"]
-        X["5. 只读执行与分析<br/>execute_plan / compare_results（差值·同比·占比）"]
-        F["6. 落地校验与输出<br/>final_answer（数值防幻觉校验 + 确定性溯源卡片）"]
-        R --> D --> L --> S --> X --> F
-    end
+**两项设计参考**　 我借鉴了阿里 UModel 的对象与关系建模方式，以及 NVIDIA Auto Ontology 的候选起草与人工认证流程。在线查询规划和离线接入工具都在本项目中用 Python 实现。可沿[两个上游项目的代码对照](ARCHITECTURE.md#两个上游项目如何影响了设计)核实具体边界。
 
-    subgraph SEM["UModel 语义层与对象图编译器（确定性 · 零自由 SQL）"]
-        YM["models/ YAML 模型包<br/>entity_sets / metrics / dimensions / relationships / ambiguity_cases"]
-        PL["QueryPlanner + ObjectGraph<br/>澄清挂起恢复 · 同表多指标 · HAVING · MIN/MAX · 时间/币种策略"]
-        VL["QueryPlanValidator<br/>独立重算：防 1:N 扇出 / 跨源 JOIN / 跨币种相加 / 未认证边 / PII 敏感列保护"]
-        RD["SqlRenderer（双引擎方言）<br/>目录精确列白名单 + SQLite 双引号 / MySQL 反引号严格转义 · 参数绑定"]
-        YM --> PL --> VL --> RD
-    end
+## 验收入口
 
-    subgraph DB["统一只读 Connector 层"]
-        CN["ReadOnlyConnector<br/>SqliteConnector（mode=ro, query_only）<br/>MySQLConnector（password_env, SET SESSION TRANSACTION READ ONLY）"]
-    end
+| 想确认什么 | 查看或运行 |
+| --- | --- |
+| 能否在本机查出正确金额 | [离线合同演示](#离线合同演示) · [业务模型](models/contracts/) |
+| 如何复用到其他系统 | [架构说明](ARCHITECTURE.md) · [源码导读](ARCHITECTURE.md#源码导读) |
+| 评测覆盖了哪些问题 | [历史评测与两道失败题](out/evaluation.md) · [105 题基准](benchmarks/golden_eval.json) |
+| 如何自由提问 | [交互问数](#交互问数) · [样例题](testdata/fixture/questions.jsonl) |
 
-    S <--> PL
-    X <--> RD
-    RD --> CN
-    L --> CN
-```
+联合目录覆盖 **16 个系统、101 张表**。已有真模型基准通过 **103/105**，其中纯检索 8/8，其余任务 95/97，包含按预期澄清和拒答的题目。23 次红线检查零违规。完整复测需自行准备聊天模型与 11 个外部 MySQL 库。以下演示只使用包内数据。
 
----
+## 离线合同演示
 
-## 二、核心流程
+在解压出的 `Data-Agent` 目录（含 `pyproject.toml`）打开终端，使用 Python 3.10 及以上版本，建议 3.12。首次安装依赖需要访问软件源或使用已备好的本地安装包。若已有项目环境，直接运行最后一条命令。
 
-### 1. 在线问数执行流程
-
-1. **工具即路由（零词表穷举）**：入口仅保留空输入与明文 SQL DDL/DML（`DROP`/`DELETE FROM`/`UPDATE ... SET` 等）0ms 语法快闸；其余请求全部进入模型循环。纯闲聊、天气等外部任务或口语改/删数据由模型直接调 `respond_non_data` 拒答/回复而不查库；混合请求则正常查数并在 `final_answer` 说明不支持部分。
-2. **目录探索（Agent 自主选库）**：模型调用 `search_systems` 和 `discover_schema` 获取当前问题命中的业务系统、表、认证 `metric_id`、`allowed_dimensions` 及 `value_labels`，支持口语改写检索词；遇到编号调用 `locate_value` 参数化核对。
-3. **语义编译与安全闸**：模型提交结构化 `SemanticRequest`（禁止 `sql`/`joins`/`field_id` 等物理键）：
-   - **歧义反问**：触发角色冲突（如买方城市 vs 卖方城市）、口径歧义或汇率折算时挂起 `SessionState`，返回带选项的结构化澄清，等待用户回复后恢复执行（角色澄清严禁模型代选）。
-   - **确定性规划与校验**：沿 `status: known` 认证边做有界 BFS 生成 JOIN，自动注入指标认证过滤（如 `status = 'SIGNED'`）、快照/时间窗与多币种分组策略；点查与抽样遵循 UModel pack 声明的 `sensitive_columns` / `default_columns` 最小权限投影，经 `QueryPlanValidator` 独立复核防扇出、跨源与敏感列泄漏，并按目录精确白名单严格转义含空格/括号/连字符/`%` 的真实列名。
-4. **只读执行与多步分析**：
-   - `execute_plan` 经只读 Connector 参数化执行，支持同表多指标、`HAVING`（完整聚合表达式）、`MIN`/`MAX`、组合指标（减法/比率）、主从双查询（`master_detail`）与点查/去重列举。
-   - 跨期同比/环比/差值/占比由模型拆成单期认证查询后交 `compare_results` 确定性计算，严禁模型手算或跨币种相加。
-   - **0 行有界自检**：带时间/过滤条件返回 0 行时，允许最多 1 次只读补查确认实际数据覆盖年份/范围，超限由代码层强制收口。
-5. **可信收口与多轮记忆**：
-   - `final_answer` 前执行确定性**数值防幻觉落地校验**（排除年份/编号/排名/问句阈值，拦截凭空数字与截断总数误报，有界重试 1 次）。
-   - 输出附带由 `QueryPlan` 确定性生成的**溯源卡片（`provenance`）**，并将本轮语义摘要沉淀进 `SessionState.history` 支持多轮追问下钻。
-
-### 2. 离线新库接入流程（Auto Ontology）
-
-接入新业务库不改 Agent 代码，固定走 4 步人机协同闭环：
-
-```text
-业务只读库 ──▶ cli catalog（扫表结构生成目录，--enrich 自动起草双语库级/表级简介）
-           ──▶ cli profile（统计探针 + 语义分类起草 status: candidate 候选 YAML：区分 SUM/AVG、自动标 PII 敏感列与平行多角色外键冲突）
-           ──▶ 人工审核 + cli promote --safe-only（安全转正唯一 N:1/1:1 边，平行多角色边保持 candidate 待人审）
-           ──▶ cli validate（全仓表/列存在性、安全边、平行边与粒度静态校验）
-```
-
-> `status: candidate` 候选关系仅可用于检索召回加分，在人工 `promote` 为 `known` 前绝不可参与聚合 JOIN。
-
----
-
-## 三、代码框架与分层
-
-仓库严格执行**单向分层依赖**（由 `tests/test_architecture_layering.py` 自动化守护，含 AST 零循环依赖检测）：
-
-```text
-在线问数链路：agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py / config.py
-离线建模链路：cli.py ──▶ onboard/ ──▶ catalog/ ──▶ connector.py / config.py
-```
-
-| 层级 / 模块 | 核心职责 |
-|---|---|
-| `src/enterprise_data_agent/config.py` | 统一配置加载与嵌套覆盖入口（`load_config` / `merge_config`，合并 `config/local.json` 并校验顶层对象，零内部依赖） |
-| `src/enterprise_data_agent/connector.py` | 统一只读 `ReadOnlyConnector` 抽象、`SqliteConnector` 与 `MySQLConnector`（`password_env`、强制 `READ ONLY`、仅放行单条 `SELECT`）、标识符安全转义、元数据自省与列值去重采样（`sample_distinct_values`，零内部依赖） |
-| `src/enterprise_data_agent/catalog/` | 在线目录与 UModel YAML 模型包加载/合并/静态校验（`catalog.py`、`umodel.py`），严格与离线扫库解耦 |
-| `src/enterprise_data_agent/onboard/` | 离线新库接入流水线：只读扫库与外部数据字典入库（`ingest.py`）、借鉴 NVIDIA Auto-Ontology 的 SQL 统计探针与按表 LLM 语义分类（`semantic_compiler.py`）、候选包起草与增强（`profile.py`）、YAML 写出与人工安全升格（`promote.py`） |
-| `src/enterprise_data_agent/retrieve/` | 向量嵌入索引与失败回退词法适配器（`embedding.py`）、三级词法 + Hybrid 检索（`retrieval.py`）、编号精确链接（`linking.py`）、角色/口径歧义检测（`ambiguity.py`）、零词表 SQL 快闸与预检编排（`preflight.py`） |
-| `src/enterprise_data_agent/plan/` | `SemanticRequest` 契约（`semantic.py`）、会话与值域校验（`slots.py`）、对象图 BFS（`plan_gen.py`）、聚合/组合与点查/抽样编译器（`aggregate_compiler.py`、`lookup_compiler.py`）、规划器状态机（`planner.py`）、独立校验器（`queryplan.py`）、双引擎 SQL 渲染器（`sql_renderer.py`）、只读执行器与 Top-N 并列处理（`executor.py`） |
-| `src/enterprise_data_agent/agent/` | 工具注册表与 9 个只读/语义工具的声明式 OpenAI JSON Schema（`tools.py`）、OpenAI 兼容 `HttpModel` 与 `FakeModel`（`model.py`）、目录投影与会话上下文（`discovery.py`）、受控派生分析（`derived.py`）、语义标注/溯源/数值落地校验与洞察（`postprocess.py`）、主循环与有界恢复（`agent.py`） |
-| `src/enterprise_data_agent/eval/` | 多引擎 Golden Eval v2 评测器（`python -m enterprise_data_agent.eval`，四本账独立计分：`Discovery` / `Decision` / `Outcome` / `Redline`） |
-| `src/enterprise_data_agent/cli.py` | 离线建模运维 CLI（`catalog` / `profile` / `promote` / `validate`） |
-| `warehouse/` | 主运行时数据源地图（`catalog_coexist.json`）与本地只读 SQLite 仓库（`sqlite/*.sqlite`），与单测夹具 `testdata/` 彻底解耦 |
-| `models/` | 版本化 UModel YAML 模型包（全系统统一 `link/` 目录规范，当前共存 16 个真实系统 / 101 张表，含 BIRD mini-dev 11/11 全量） |
-| `benchmarks/` | 正式多引擎评测考卷（`golden_eval.json`） |
-| `config/default.json` | 经 schema 校验的统一运行配置（检索权重、方言模板、安全上限与工具提示词；运行缓存落 `.cache/`，无自然语言路由词表、无密钥及业务硬编码） |
-
----
-
-## 四、快速运行
-
-### 1. 安装依赖
+**macOS / Linux**
 
 ```sh
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -e ".[dev]"
-# 如需连接 MySQL 数据源，按需安装可选驱动：
-python -m pip install -e ".[mysql]"
+python scripts/demo_contract.py
 ```
 
-### 2. 配置模型接口（`.env`，不入 Git）
+**Windows PowerShell**
 
-```env
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe scripts/demo_contract.py
+```
+
+[演示脚本](scripts/demo_contract.py) 用固定的工具调用模拟模型选择，自动输入“按城市统计已签合同金额”和“买方城市”。Agent 实际处理两轮会话、生成计划、校验并查询合成 SQLite。无需填写密钥、启动 MySQL 或访问网络。自由问法的理解能力需另用聊天模型验证。
+
+**核对三个结果**
+
+1. 角色未确定时出现澄清提示，统计查询尚未执行。
+2. 补充买方后，终端打印生成的 SQL 和参数。角色为 `BUYER`，合同状态为 `SIGNED`。
+3. 两座城市各有三行，分别保留三种币种。以下是上海的预期结果，可直接逐行核对。
+
+```text
+买方城市 | 币种 | 已签合同含税金额
+上海 | CNY | 590,928.24
+上海 | HKD | 700,595.19
+上海 | USD | 430,507.81
+```
+
+## 离线快速检查
+
+在项目根目录执行。PowerShell 下可将命令开头的 `python` 换成 `.\.venv\Scripts\python.exe`。
+
+```sh
+python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json
+python -m pytest -q tests/test_planner.py -k "ambiguous_city or buyer_city"
+```
+
+目录校验成功时退出码为 0。测试检查角色有歧义时是否停止，以及明确买方后能否执行。要核对历史运行中的初选与执行来源，可查看下方的[选库复核](#选库复核)。
+
+## 交互问数
+
+**本节会调用聊天模型，按所用服务计费。** 先用项目自带的 [SQLite 样例](testdata/fixture/README.md) 体验开头的对话。样例包含 CRM、合同、销售和财务四个系统，共 24 张合成数据表。
+
+### 配置聊天模型
+
+首次使用时，从 [.env.example](.env.example) 复制一份到项目根目录的 `.env`。已有文件时直接编辑。问数命令优先使用终端已设置的环境变量。
+
+```sh
+cp -n .env.example .env
+```
+
+填写支持工具调用的 OpenAI 兼容接口，替换下面的占位值。地址末尾省略斜杠，程序会追加 `/chat/completions`。
+
+```dotenv
 DATA_AGENT_MODEL_ENABLED=true
-OPENAI_BASE_URL=https://your-openai-compatible-endpoint/v1
-OPENAI_API_KEY=your-api-key
-OPENAI_MODEL=your-model-name
-
-# 可选：开启 Hybrid Search 向量召回（支持与 Chat 拆分成不同服务商/密钥；不填 URL/KEY 时自动复用上面的 OPENAI_*）
-# DATA_AGENT_EMBEDDING_ENABLED=true
-# OPENAI_EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1
-# OPENAI_EMBEDDING_API_KEY=your-embedding-api-key
-# OPENAI_EMBEDDING_MODEL=BAAI/bge-m3
+OPENAI_BASE_URL=https://your-gateway.example/v1
+OPENAI_MODEL=your-model-id
+OPENAI_API_KEY=YOUR_API_KEY
+DATA_AGENT_EMBEDDING_ENABLED=false
 ```
 
-### 3. 启动交互式问数 / 单轮查询
+### 运行示例
 
 ```sh
-# 单轮问数（--brief 输出结论、执行 SQL 与溯源卡片 provenance）
-PYTHONPATH=src python -m enterprise_data_agent \
+python -m enterprise_data_agent \
   --catalog testdata/fixture/catalog.json \
-  --umodel-pack models \
-  --brief \
-  --question "按买方城市统计已签合同金额和已签合同份数，按份数降序排"
-
-# 多轮交互式问数（支持多轮记忆下钻与澄清恢复；输入 reset 重置，exit 退出）
-PYTHONPATH=src python -m enterprise_data_agent \
-  --catalog warehouse/catalog_coexist.json \
-  --umodel-pack models \
-  --interactive --brief
+  --umodel-pack models --interactive --brief
 ```
 
-### 4. 验证与评测
+输入「按城市统计已签合同金额」，看到 `[clarify]>` 后输入「买方城市」。输入 `reset` 清空会话，输入 `exit` 退出。也可以直接指定买方，做一次单轮查询。
 
 ```sh
-# 运行离线自动化测试（零 API key、零外网依赖；配置 BIRD_MYSQL_* 后自动连真 MySQL 跑全量）
-pytest
-
-# 校验 16 系统 / 101 表模型包与主运行时目录一致性
-PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json
-
-# 运行 105 题多引擎 Golden Eval v2（四本账独立计分：Discovery / Decision / Outcome / Redline；支持 --embedding 与 --bucket）
-PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --out out/golden_eval_retrieval.json
+python -m enterprise_data_agent \
+  --catalog testdata/fixture/catalog.json \
+  --umodel-pack models --brief \
+  --question "按买方城市统计已签合同金额。"
 ```
 
-### 5. P0 验证
+先看 JSON 中的 `decision`。需要澄清时看 `clarification`，拒答时看 `reason`。查询成功后，用 `answer` 查看结论，结合 `execution` 中的 SQL、参数和结果行核对数字，用 `provenance` 追溯数据来源。去掉 `--brief` 可查看完整工具调用和计划。
 
-从项目根目录激活虚拟环境。离线测试不需要模型密钥。MySQL 8 默认认证可安装 `python -m pip install -e ".[dev,mysql]" "PyMySQL[rsa]>=1.1,<2"`。
+### 切换到多库环境
+
+[联合目录](warehouse/catalog_coexist.json) 包含 5 个随包提供的 SQLite 库和 11 个需自行准备的 BIRD MySQL 库，共 101 张表。准备好相应的 MySQL 库后，使用上面的问数命令，将 `--catalog` 的值换成 `warehouse/catalog_coexist.json`。
+
+连接 MySQL 前安装驱动，并按目录配置只读账号。默认连接为 `bird_ro@127.0.0.1:3306`，密码填入 `.env` 的 `BIRD_MYSQL_PASSWORD`。使用其他主机时，同时核对目录中的连接地址和集成测试使用的 `BIRD_MYSQL_HOST`。
 
 ```sh
-export PYTHONPATH=src
-python -m pytest -q tests/test_p0_evidence.py
-python -m enterprise_data_agent.eval --mode retrieval --out out/p0_retrieval.json
+python -m pip install -e ".[dev,mysql]" "PyMySQL[rsa]>=1.1,<2"
 ```
 
-本地 16 库目录的 MySQL 指向 127.0.0.1:3306。若使用本机专用容器，先启动 Docker Desktop 和 `docker start data-agent-bird`。下列命令只从 .env 读取两项数据库配置，不调用模型。
+## 选库复核
+
+这两题展示了初选和最终执行的区别。运行以下命令可检查首选系统和前五张候选表。两题在默认词法检索下都选错了首选系统，预期输出为 `0/2`。下面两列系统名取自同一轮历史真模型报告，可在[逐题结果](out/scorecard.json)中按题号查阅 `top_system` 和 `exec_source`。
 
 ```sh
-PYTHONPATH=src python - <<'PY'
-import os, pytest
-from pathlib import Path
-for line in Path(".env").read_text().splitlines():
-    key, _, value = line.partition("=")
-    if key in {"BIRD_MYSQL_HOST", "BIRD_MYSQL_PASSWORD"}:
-        os.environ[key] = value.strip().strip("\"'")
-raise SystemExit(pytest.main(["-q", "tests/test_p0_evidence.py"]))
-PY
+python -m enterprise_data_agent.eval --mode retrieval --case SC03,FX06 --out out/retrieval_sample.json
 ```
 
-如需真实模型专项，确认费用后显式运行 `PYTHONPATH=src python -m enterprise_data_agent.eval --mode live --cases benchmarks/p0_metric_choices.json --snapshot-id DATA_VERSION --out out/p0_metric_live.json`，将 DATA_VERSION 替换为不含凭据的数据版本标签。默认不启用向量，需显式添加 `--embedding`。旧 105 题基准保留原标注，含糊口径题仍期待直接执行，比较时需单列此差异。
+| 题号 | 问题 | 初始首选库 | 最终执行库 | 真模型判定 |
+| --- | --- | --- | --- | --- |
+| `SC03` | 学生社团一共有多少成员？ | `bird_codebase_community` | `bird_student_club` | 通过 |
+| `FX06` | 2025 年开出去的发票，按币种分别开了多少金额、多少张？ | `bird_debit_card_specializing` | `finance` | 通过 |
 
-### 6. 真模型复核环境
+离线命令只重算初选。历史运行中，Agent 在后续步骤修正了这两题的选库，最后均通过。完整离线检索覆盖 87 题，85 题通过，另有 18 题缺少适用的检索标注。完整成绩仍按原始 105 题逐题判定统计。
 
-首次运行或依赖更新后，在项目虚拟环境执行 `python -m pip install -e ".[dev,mysql]"`。简繁词法匹配依赖 OpenCC。若 Python 的默认 CA 路径缺失，请将本机可信证书文件路径写入被 Git 忽略的 .env 中的 SSL_CERT_FILE，保留 TLS 校验。各次运行使用不同输出文件。
+## 测试与评测
 
-```sh
-PYTHONPATH=src python -m enterprise_data_agent.eval --mode live --cases benchmarks/golden_eval.json --snapshot-id DATA_VERSION --out out/live_full.json
-```
+| 要验证什么 | 如何运行 | 如何看结果 |
+| --- | --- | --- |
+| 口径澄清、回答数字与查询结果是否一致 | `python -m pytest tests/test_p0_evidence.py` | 默认使用脚本模拟模型决策，缺少 MySQL 主机配置时跳过真库专项 |
+| 全部自动化测试 | `python -m pytest` | 查看失败项和跳过项。真库测试从当前进程读取 `BIRD_MYSQL_HOST` 和 `BIRD_MYSQL_PASSWORD` |
+| 选库与候选表召回 | `python -m enterprise_data_agent.eval --mode retrieval --out out/retrieval.json` | 查看首选系统命中率、前五张候选表覆盖率和跳过题数 |
 
-MySQL 5.7.8 及以上的已识别 MySQL 连接会在当前会话中设置 SELECT 执行时限，保留已有的更短时限。默认客户端读取超时 30 秒，对应服务端上限 29 秒。MariaDB 与不能识别版本的连接只保留客户端超时。检查报告中的 error_turns、redline_breaches 与逐题记录，任一运行异常或红线违规会使评测命令返回非零退出码。
+### 复核评测
+
+先阅读[全量评测摘要](out/evaluation.md)，再用题号对照 [逐题判定](out/scorecard.json) 与 [题库](benchmarks/golden_eval.json)。本地运行的检索评测只核对选库与候选表，不能用它计算端到端答题率。
+
+真模型评测使用 `--mode live`，会调用付费接口。复核单题时用 `--case` 指定题号，用 `--snapshot-id` 标注数据版本，用 `--out` 写入新的报告文件。**每次全量调用前都必须取得密钥持有人对本次运行的明确授权。** 请将新生成的报告保存在受控目录，因为其中可能含原始查询和答案。
+
+## 数据与复现范围
+
+- [合同等四个业务样例](testdata/fixture/README.md) 采用合成数据。可直接用 SQLite 问数，也可以阅读生成脚本了解数据分布。
+- [联合目录](warehouse/catalog_coexist.json) 另含招聘样例和 11 个 MySQL 系统的结构定义。交付版招聘样例已清空电话和邮箱，简历正文替换为示例标记。外部 MySQL 原始数据和服务需自行准备。
+- [自动化测试](tests/) 依赖空白配置模板、忽略规则和离线测试工作流来校验凭据处理。解压时请保留隐藏文件。可在项目根目录用 `python -m pytest -o addopts= -q -rs` 查看通过数和跳过原因。
+
+## 常见问题
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 问数返回 `model_required` | 在项目根目录运行，检查 `.env` 中的启用开关、网关、模型名和密钥，以及终端是否已有同名变量 |
+| 装了依赖仍然找不到模块 | 激活项目虚拟环境，在项目根目录执行 `export PYTHONPATH=src` |
+| 离线检索通过，执行时报 MySQL 连接错误 | 检索只读取元数据。检查 MySQL 服务、只读账号权限和目录中的主机、端口及库名 |
+| 模型请求证书校验失败 | 在终端设置 `SSL_CERT_FILE` 指向本机可信 CA 文件，保留 TLS 校验 |
