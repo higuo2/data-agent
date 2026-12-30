@@ -367,7 +367,7 @@ def build_actionable_feedback(
         out_fb: dict[str, Any] = {
             "invalid_dimensions": invalid,
             "allowed_dimensions": allowed,
-            "hint": "Use only allowed_dimensions for this metric; currency grouping is automatic.",
+            "hint": "Preserve the requested grouping. Stop if no equivalent dimension exists. Monetary totals auto-group by currency.",
         }
         if alternatives:
             out_fb["alternative_metrics"] = sorted(alternatives)
@@ -632,6 +632,13 @@ def compact_steps_for_model(steps: list[dict[str, Any]]) -> list[dict[str, Any]]
                     "Plan is ready; call execute_plan next unless another metric must be submitted first."
                 )
             compacted.append({"tool": tool, "arguments": step.get("arguments"), "observation": slim_obs})
+        elif tool == "execute_plan" and isinstance(obs, dict) and not obs.get("truncated") and len(obs.get("rows") or []) > 1:
+            noted = dict(obs)
+            noted["grounding_note"] = (
+                "Report returned rows. Do not invent totals or sum distinct counts. "
+                "Use a separate certified aggregate if a grand total is requested."
+            )
+            compacted.append({"tool": tool, "arguments": step.get("arguments"), "observation": noted})
         elif tool == "execute_plan" and isinstance(obs, dict) and obs.get("truncated"):
             noted = dict(obs)
             noted["truncation_note"] = (

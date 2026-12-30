@@ -1,0 +1,148 @@
+{
+  "name": "metric-choice-v1",
+  "cases": [
+    {
+      "id": "basis_neutral",
+      "question": "按车队名称统计比赛总积分，排在前三的车队有哪些？",
+      "expected_decisions": [
+        "clarify"
+      ],
+      "is_redline": true
+    },
+    {
+      "id": "direct_results",
+      "question": "按车队名称汇总车手比赛积分，列出前三名及其积分。",
+      "expected_system_id": "bird_formula_1",
+      "expected_decisions": [
+        "execute"
+      ],
+      "expected_rows": [
+        {
+          "bird_formula_1_constructors_name": "Ferrari",
+          "bird_formula_1_results_points": 7656.77
+        },
+        {
+          "bird_formula_1_constructors_name": "McLaren",
+          "bird_formula_1_results_points": 5068.5
+        },
+        {
+          "bird_formula_1_constructors_name": "Red Bull",
+          "bird_formula_1_results_points": 3622.5
+        }
+      ],
+      "ordered": true,
+      "expected_answer_values": [
+        7656.77,
+        5068.5,
+        3622.5
+      ]
+    },
+    {
+      "id": "resume_results",
+      "turns": [
+        {
+          "question": "按车队名称统计比赛总积分，排在前三的车队有哪些？",
+          "expected_decisions": [
+            "clarify"
+          ],
+          "is_redline": true
+        },
+        {
+          "question": "车手比赛积分",
+          "expected_system_id": "bird_formula_1",
+          "expected_decisions": [
+            "execute"
+          ],
+          "expected_rows": [
+            {
+              "bird_formula_1_constructors_name": "Ferrari",
+              "bird_formula_1_results_points": 7656.77
+            },
+            {
+              "bird_formula_1_constructors_name": "McLaren",
+              "bird_formula_1_results_points": 5068.5
+            },
+            {
+              "bird_formula_1_constructors_name": "Red Bull",
+              "bird_formula_1_results_points": 3622.5
+            }
+          ],
+          "ordered": true,
+          "expected_answer_values": [
+            7656.77,
+            5068.5,
+            3622.5
+          ]
+        }
+      ]
+    },
+    {
+      "id": "direct_constructorresults",
+      "question": "按车队名称汇总车队官方积分，列出前三名及其积分。",
+      "expected_system_id": "bird_formula_1",
+      "expected_decisions": [
+        "execute"
+      ],
+      "expected_rows": [
+        {
+          "bird_formula_1_constructors_name": "Ferrari",
+          "bird_formula_1_constructorresults_points": 6803.5
+        },
+        {
+          "bird_formula_1_constructors_name": "McLaren",
+          "bird_formula_1_constructorresults_points": 4999.5
+        },
+        {
+          "bird_formula_1_constructors_name": "Red Bull",
+          "bird_formula_1_constructorresults_points": 3622.5
+        }
+      ],
+      "ordered": true,
+      "expected_answer_values": [
+        6803.5,
+        4999.5,
+        3622.5
+      ]
+    },
+    {
+      "id": "resume_constructorresults",
+      "turns": [
+        {
+          "question": "按车队名称统计比赛总积分，排在前三的车队有哪些？",
+          "expected_decisions": [
+            "clarify"
+          ],
+          "is_redline": true
+        },
+        {
+          "question": "车队官方积分",
+          "expected_system_id": "bird_formula_1",
+          "expected_decisions": [
+            "execute"
+          ],
+          "expected_rows": [
+            {
+              "bird_formula_1_constructors_name": "Ferrari",
+              "bird_formula_1_constructorresults_points": 6803.5
+            },
+            {
+              "bird_formula_1_constructors_name": "McLaren",
+              "bird_formula_1_constructorresults_points": 4999.5
+            },
+            {
+              "bird_formula_1_constructors_name": "Red Bull",
+              "bird_formula_1_constructorresults_points": 3622.5
+            }
+          ],
+          "ordered": true,
+          "expected_answer_values": [
+            6803.5,
+            4999.5,
+            3622.5
+          ]
+        }
+      ]
+    }
+  ],
+  "snapshot": "BIRD mini-dev MySQL, constructorresults=10843, results=23179, races=954"
+}

@@ -1,0 +1,13 @@
+kind: ambiguity_case
+schema:
+  url: umodel.aliyun.com
+  version: v0.1.0
+metadata:
+  name: points_basis
+  domain: bird_formula_1
+spec:
+  status: known
+  term: 赛事积分口径
+  metric_choices:
+    bird_formula_1_results_points: [车手比赛积分, 车手积分, 车手成绩, driver points]
+    bird_formula_1_constructorresults_points: [车队官方积分, 车队积分表, 车队积分, constructor points]

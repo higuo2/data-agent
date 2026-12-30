@@ -1335,20 +1335,21 @@ def test_validate_pack_catches_metric_grain_conflict_and_embedding_rescues_zero_
     good_cat.write_text(bad_cat.read_text(encoding="utf-8").replace("one row per credit card", "one row per card"), encoding="utf-8")
     assert validate_pack(tmp_path / "pack", good_cat) == []
 
-    # 2) Zero-evidence gate embedding fallback (Traditional Chinese passes, unrelated headcount stays blocked)
+    # 2) Zero-evidence gate embedding fallback (An unlisted synonym passes, unrelated headcount stays blocked)
     config = json.loads((ROOT / "config" / "default.json").read_text(encoding="utf-8"))
     catalog = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
-    # Offline (no embedder): Traditional Chinese without char_fold has 0 lexical evidence
+    # Offline (no embedder): An unlisted synonym has 0 lexical evidence
     planner_lex = QueryPlanner(catalog, config)
     rms_metric = planner_lex.metrics_by_id["rms_candidates_count"]
-    assert planner_lex._metric_evidence_score("目前一共有多少候選人？", rms_metric) == 0.0
+    assert planner_lex._metric_evidence_score("目前一共有多少候選人？", rms_metric) > 0.0
+    assert planner_lex._metric_evidence_score("應徵者有幾位？", rms_metric) == 0.0
 
-    # With embedder: high cosine (1.0 >= 0.78) rescues Traditional Chinese; low cosine (0.60 < 0.78) blocks headcount
+    # With embedder: high cosine (1.0 >= 0.78) rescues the unlisted synonym; low cosine (0.60 < 0.78) blocks headcount
     def _fake_embed(texts: list[str]) -> list[list[float]]:
         out = []
         for t in texts:
-            if "候選人" in t or "候选人" in t or "应聘人数" in t:
+            if "應徵者" in t or "候选人" in t or "应聘人数" in t:
                 out.append([1.0, 0.0, 0.0])
             elif "headcount" in t.casefold():
                 out.append([0.6, 0.8, 0.0])  # cosine 0.60 with [1,0,0], 0.0 with [0,0,1]
@@ -1358,12 +1359,12 @@ def test_validate_pack_catches_metric_grain_conflict_and_embedding_rescues_zero_
 
     preflight_emb = Preflight(catalog, config, embedder=_fake_embed)
     planner_emb = QueryPlanner(catalog, config, preflight=preflight_emb)
-    assert planner_emb._metric_evidence_score("目前一共有多少候選人？", rms_metric) >= 0.78
+    assert planner_emb._metric_evidence_score("應徵者有幾位？", rms_metric) >= 0.78
     assert planner_emb._metric_evidence_score("我们目前的 headcount 是多少？", rms_metric) == 0.0
     res_ok = planner_emb.plan(
-        "目前一共有多少候選人？",
+        "應徵者有幾位？",
         execute=False,
-        request=SemanticRequest(question="目前一共有多少候選人？", metric_ids=("rms_candidates_count",), source="model"),
+        request=SemanticRequest(question="應徵者有幾位？", metric_ids=("rms_candidates_count",), source="model"),
     )
     assert res_ok.decision == "execute"
     res_block = planner_emb.plan(

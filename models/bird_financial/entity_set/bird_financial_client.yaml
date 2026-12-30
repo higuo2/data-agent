@@ -7,6 +7,7 @@ metadata:
   domain: bird_financial
   display_name: 客户
 spec:
+  aliases: [bank client, bank customer, clients, customers]
   description: 客户信息表，记录每个客户的详细信息，包括客户ID、性别、出生日期和所在分行地区ID。 (Client information table, recording detailed information for each client, including client ID, gender, birth date, and branch location ID.)
   canonical_key: bird_financial.client.client_id
   status: known

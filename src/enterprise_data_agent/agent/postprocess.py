@@ -63,6 +63,15 @@ def annotate_execution_semantics(
         out["query_mode"] = str(plan_json["query_mode"])
     if plan_json.get("source_id"):
         out["source_id"] = str(plan_json["source_id"])
+    metrics = plan_json.get("metrics") or []
+    rows = out.get("rows") or []
+    if (cols == ["metric_0"] and len(rows) == 1 and isinstance(rows[0], (list, tuple))
+            and list(rows[0]) == [0] and len(metrics) == 1
+            and metrics[0].get("aggregate") in ("count", "count_distinct")):
+        out["count_note"] = (
+            "Zero is a valid count for the requested scope. Report it as such. "
+            "Do not infer source coverage from samples or treat zero as a missing result."
+        )
     applied: list[dict[str, Any]] = []
     for flt in plan_json.get("filters") or []:
         if isinstance(flt, dict) and flt.get("field_id"):
@@ -95,10 +104,10 @@ def annotate_execution_semantics(
 
 
 _CODE_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\d+[A-Za-z0-9_-]*")
-_ISO_DATETIME_RE = re.compile(r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?")
+_ISO_DATETIME_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])(?:[-/](?:0?[1-9]|[12]\d|3[01]))?(?!\d)(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?")
 _CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 _ZH_DATE_UNIT_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:年度?|月份?|季度|日|号|点钟?|小时|分钟|秒)")
-_LIST_MARKER_RE = re.compile(r"(?:^|\n)\s*\d+\s*[\.、\)）]")
+_LIST_MARKER_RE = re.compile(r"(?:^|\n)\s*\d+\s*(?:\.(?!\d)|[、\)）])")
 _PAREN_ORDINAL_RE = re.compile(r"[\(（]\s*\d+\s*[\)）]")
 _RANK_EXPR_RE = re.compile(r"(?:第|前|后|排第|排名第|top\s*)\s*\d+(?:\s*(?:名|位|个|条|项|大|强|家|笔|单|份|张))?", re.IGNORECASE)
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(\s*%|\s*万|\s*亿)?")
@@ -273,29 +282,102 @@ def _extract_raw_numbers(text: str) -> set[float]:
 
 
 def _matches_grounded(num: float, decimals: int, unit: str, pool: set[float]) -> bool:
-    tol = max(0.01, (10.0 ** (-decimals)) * 0.6)
-    unit_clean = (unit or "").strip()
-    candidates: list[float] = [num]
-    if unit_clean == "%":
-        candidates.append(num / 100.0)
-    elif unit_clean == "万":
-        candidates.append(num * 10000.0)
-        tol = max(tol * 10000.0, 50.0)
-    elif unit_clean == "亿":
-        candidates.append(num * 1e8)
-        tol = max(tol * 1e8, 500000.0)
-    for target in pool:
-        at = abs(target)
-        for cand in candidates:
-            if abs(cand - at) <= tol:
-                return True
-            if unit_clean == "%" and abs(cand - at * 100.0) <= max(0.06, (10.0 ** (-decimals)) * 0.6):
-                return True
-            if unit_clean == "万" and abs(num - at / 10000.0) <= max(0.01, (10.0 ** (-decimals)) * 0.6):
-                return True
-            if unit_clean == "亿" and abs(num - at / 1e8) <= max(0.01, (10.0 ** (-decimals)) * 0.6):
-                return True
-    return False
+    scale = {"万": 1e4, "亿": 1e8}.get(unit.strip(), 1.0)
+    # Compare in the displayed unit, with at most half a last-place rounding error.
+    tolerance = 0.5 * 10 ** -decimals
+    return any(abs(num - target / scale) <= tolerance + 1e-10 for target in pool)
+
+
+def _row_evidence(payload: dict[str, Any]) -> list[tuple[set[str], set[float], set[float]]]:
+    """Keep group keys together with the values they qualify, including derived rows."""
+    evidence = []
+    columns = payload.get("columns") or []
+    for row in payload.get("rows") or []:
+        labels, values, percentages = set(), set(), set()
+        if isinstance(row, dict):
+            cells = list(row.items())
+            if isinstance(row.get("key"), dict):
+                labels.update(str(v).casefold() for v in row["key"].values() if v is not None)
+        elif isinstance(row, (list, tuple)):
+            cells = [(columns[i] if i < len(columns) else "", v) for i, v in enumerate(row)]
+        else:
+            continue
+        for col, v in cells:
+            if v is None or isinstance(v, (dict, list, bool)):
+                continue
+            fv = _to_float_or_none(v)
+            if str(col).startswith("dim_") or col in ("currency", "time_bucket") or fv is None:
+                if str(v).strip():
+                    labels.add(str(v).strip().casefold())
+            elif str(col).endswith("_pct"):
+                percentages.add(fv)
+            else:
+                values.add(fv)
+                if col in ("share", "growth_rate", "ratio"):
+                    percentages.add(fv * 100)
+        evidence.append((labels, values, percentages))
+    return evidence
+
+
+def _label_positions(text, evidence):
+    labels = {key for keys, _, _ in evidence for key in keys if key and not key.isdecimal()}
+    if not labels:
+        return []
+    # Prefer the longest name and avoid matching single letters inside words.
+    forms = []
+    for key in sorted(labels, key=lambda k: (-len(k), k)):
+        pattern = re.escape(key)
+        if key[0].isascii() and key[0].isalnum():
+            pattern = r"(?<![a-z0-9_])" + pattern
+        if key[-1].isascii() and key[-1].isalnum():
+            pattern += r"(?![a-z0-9_])"
+        forms.append(pattern)
+    return [(m.start(), m.end(), m.group().casefold()) for m in re.finditer("|".join(forms), text, re.I)]
+
+
+def _bound_pool(text, match, positions, evidence, percent, default):
+    """Bind explicit label-before-value claims within one sentence to their row."""
+    before = text[:match.start()]
+    start = max(before.rfind(mark) for mark in ("。", "，", ",", ";", "；", "\n", "!", "？")) + 1
+    active = set()
+    for left, right, label in reversed(positions):
+        if right > match.start():
+            continue
+        if left < start:
+            break
+        if active and not any(active | {label} <= keys for keys, _, _ in evidence):
+            break
+        active.add(label)
+    # Label-only subheadings scope the indented or bulleted rows below them.
+    line_start = before.rfind("\n") + 1
+    if line_start and active:
+        for line in reversed(before[:line_start - 1].split("\n")):
+            title = line.strip(" #*：:\t").casefold()
+            if not title:
+                break
+            if any(title in keys for keys, _, _ in evidence):
+                active.add(title)
+                break
+            if not line.lstrip().startswith(("-", "*", "•")):
+                break
+    # An immediately trailing currency or label may also identify the row.
+    for left, right, label in positions:
+        if left < match.end():
+            continue
+        if "\n" in text[match.end():left] or text[match.end():left].strip():
+            break
+        if not active or any(active | {label} <= keys for keys, _, _ in evidence):
+            active.add(label)
+        break
+    if not active:
+        return default
+    candidates = set()
+    for keys, values, rates in evidence:
+        if active <= keys:
+            candidates.update(rates if percent else values)
+    if percent and not candidates and not any(keys and rates for keys, _, rates in evidence):
+        return default
+    return candidates
 
 
 def check_answer_grounding(
@@ -304,12 +386,13 @@ def check_answer_grounding(
     steps: list[dict[str, Any]],
     question: str = "",
 ) -> dict[str, Any]:
-    """确定性数值落地校验：拦截 final_answer 中凭空编造的数字与截断总数误报；
-    排除年份/日期/时间/编号/序号排名及用户问句/过滤条件自带阈值，避免误杀正常回答。"""
+    """Check numerical support, explicit group labels, signs, units and truncated totals."""
     text = str(summary or "").strip()
     if not text:
         return {"ok": True}
     grounded: set[float] = set()
+    evidence = []
+    percentages: set[float] = set()
     context_allowed: set[float] = _extract_raw_numbers(question)
     truncated_counts: set[int] = set()
     for entry in executions:
@@ -319,13 +402,16 @@ def check_answer_grounding(
         plan = entry.get("plan") if isinstance(entry.get("plan"), dict) else {}
         if not exe.get("ok"):
             continue
+        evidence.extend(_row_evidence(exe))
         _collect_numbers_from_rows(exe.get("rows") or [], grounded)
         if isinstance(exe.get("detail"), dict):
+            evidence.extend(_row_evidence(exe["detail"]))
             _collect_numbers_from_rows(exe["detail"].get("rows") or [], grounded)
             if not exe["detail"].get("truncated"):
                 grounded.add(float(int(exe["detail"].get("row_count") or 0)))
         for part in exe.get("parts") or []:
             if isinstance(part, dict):
+                evidence.extend(_row_evidence(part))
                 _collect_numbers_from_rows(part.get("rows") or [], grounded)
         if isinstance(exe.get("values"), list):
             grounded.add(float(len(exe["values"])))
@@ -337,7 +423,9 @@ def check_answer_grounding(
                 grounded.add(float(int(rc)))
         for ins in exe.get("insights") or []:
             if isinstance(ins, dict):
-                for k in ("top_value", "total", "share_pct"):
+                if ins.get("share_pct") is not None:
+                    percentages.add(float(ins["share_pct"]))
+                for k in ("top_value", "total"):
                     fv = _to_float_or_none(ins.get(k))
                     if fv is not None:
                         grounded.add(fv)
@@ -352,16 +440,35 @@ def check_answer_grounding(
         if step.get("tool") == "compare_results":
             obs = step.get("observation")
             if isinstance(obs, dict) and obs.get("ok"):
+                evidence.extend(_row_evidence(obs))
                 _collect_numbers_from_rows(obs.get("rows") or [], grounded)
+    for _, _, rates in evidence:
+        percentages.update(rates)
     # 掩码排除编号、日期/时间、中文时间单位、序号与排名短语
-    masked = _ISO_DATETIME_RE.sub(" ", text)
+    masked = re.sub(r"(?<!\d)(?:19|20)\d{2}\s*(?:vs\.?|对比|相比|比)\s*(?:19|20)\d{2}(?!\d)", " ", text, flags=re.I)
+    # Only suppress a date range supported by the request or executed window.
+    years = context_allowed.copy()
+    for entry in executions:
+        for flt in ((entry.get("execution") or {}).get("applied_filters") or []):
+            if isinstance(flt, dict) and flt.get("op") == "between":
+                for key in ("start", "end_exclusive"):
+                    date = str(flt.get(key) or "")
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                        years.add(int(date[:4]) - int(key == "end_exclusive" and date.endswith("-01-01")))
+    masked = re.sub(
+        r"(?<!\d)((?:19|20)\d{2})\s*(?:至|到|through|to|–|—|-)\s*((?:19|20)\d{2})(?!\d)(?:\s*年)?",
+        lambda m: " " if all(int(v) in years for v in m.groups()) else m.group(),
+        masked, flags=re.I,
+    )
+    masked = _ISO_DATETIME_RE.sub(" ", masked)
     masked = _CLOCK_TIME_RE.sub(" ", masked)
     masked = _CODE_TOKEN_RE.sub(" ", masked)
     masked = _ZH_DATE_UNIT_RE.sub(" ", masked)
-    masked = _LIST_MARKER_RE.sub(" ", masked)
+    masked = _LIST_MARKER_RE.sub("\n", masked)
     masked = _PAREN_ORDINAL_RE.sub(" ", masked)
     masked = _RANK_EXPR_RE.sub(" ", masked)
 
+    positions = _label_positions(masked, evidence)
     ungrounded: list[str] = []
     for m in _NUMBER_TOKEN_RE.finditer(masked):
         raw_tok = m.group(0).strip()
@@ -369,12 +476,16 @@ def check_answer_grounding(
         frac_part = m.group(2) or ""
         unit = (m.group(3) or "").strip()
         val = float(f"{int_part}.{frac_part}" if frac_part else int_part)
-        # 单独 4 位年份（1900-2100）若出现在时间语境中直接放行
-        if not frac_part and not unit and 1900 <= val <= 2100:
+        prefix = masked[:m.start()]
+        if re.search(r"(?:[-−]|减少|下降|降低|缩减|下滑|负增长|decreased by|down by)\s*(?:了|约|大约)?\s*$", prefix, re.I):
+            val = -val
+        if val in context_allowed and re.search(
+            r"(?:超过|高于|低于|多于|少于|至少|至多|阈值|上限|[><≤≥]|over|under)\s*$", prefix, re.I
+        ):
             continue
-        if any(abs(val - cv) <= 1e-6 for cv in context_allowed):
-            continue
-        if _matches_grounded(val, len(frac_part), unit, grounded):
+        percent = unit.strip() == "%"
+        pool = _bound_pool(masked, m, positions, evidence, percent, percentages if percent else grounded)
+        if _matches_grounded(val, len(frac_part), unit, pool):
             continue
         if raw_tok not in ungrounded:
             ungrounded.append(raw_tok)
@@ -392,7 +503,7 @@ def check_answer_grounding(
     hints: list[str] = []
     if ungrounded:
         hints.append(
-            f"Numbers {ungrounded} were not found in executed rows or compare_results outputs. "
+            f"Numbers {ungrounded} do not match their group, sign, unit or executed values. "
             "Rewrite final_answer using ONLY exact grounded numbers (or call compare_results for derived percentages/diffs)."
         )
     if truncated_claim:

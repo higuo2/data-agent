@@ -4,7 +4,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any
-from ..retrieve.ambiguity import term_in_question
+from ..retrieve.ambiguity import lexical_form, term_in_question
 from ..retrieve.retrieval import _char_ngrams
 from .semantic import SemanticRequest
 
@@ -149,6 +149,8 @@ def merge_clarification_answer(
     exact = [item for item in options if item.casefold() == text]
     if len(exact) == 1:
         return exact[0]
+    if clarification.get("metric_choices"):
+        return explicit_metric_choice(text, clarification["metric_choices"])
     dims = {str(d.get("id") or ""): d for d in ontology.get("dimensions", [])}
     metrics = {str(m.get("id") or ""): m for m in ontology.get("metrics", [])}
     parts = [part for part in _ANSWER_SPLIT.split(text) if part]
@@ -289,7 +291,8 @@ def _term_evidence_score(
 ) -> float:
     """评估模型提交的认证指标/维度与问句之间的词法/子串/ngram 重叠证据分。"""
     cfg = _slot_config(config)
-    text = (question or "").casefold()
+    text = lexical_form(question or "").casefold()
+    aliases = [lexical_form(a) for a in aliases]
     hit = _best_alias_hit(text, aliases, cfg)
     if hit == "exact":
         return 1.0
@@ -304,7 +307,7 @@ def _term_evidence_score(
     for term in (*aliases, *extra_terms):
         if not term:
             continue
-        folded_term = str(term).casefold()
+        folded_term = lexical_form(str(term)).casefold()
         t_eff = _strip_generic_terms(folded_term, generics) if strip_generic and generics else folded_term
         if not t_eff.strip():
             continue
@@ -495,3 +498,10 @@ def check_unknown_value_filters(
             out["hint"] = f"Value(s) {missing} not in {dim.get('id')}; found in sibling dimension(s) {siblings}. Switch dimension_id in dimension_filters."
         return out
     return None
+
+def explicit_metric_choice(text: str, choices: dict[str, list[str]]) -> str | None:
+    """Only a unique, explicitly named basis can resolve a certified choice."""
+    folded = lexical_form(text).casefold()
+    hits = {mid for mid, labels in choices.items() for label in labels
+            if term_in_question(folded, lexical_form(label.strip()), group_marks=())}
+    return next(iter(hits)) if len(hits) == 1 else None

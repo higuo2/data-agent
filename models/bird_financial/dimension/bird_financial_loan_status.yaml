@@ -10,6 +10,11 @@ spec:
   aliases:
   - 贷款状态
   - loan status
+  - loan contract status
+  - running contract
+  - running contracts
+  - finished contract
+  - finished contracts
   description: 贷款的还款状态 (The repayment status of a loan.)
   value_labels:
     A:

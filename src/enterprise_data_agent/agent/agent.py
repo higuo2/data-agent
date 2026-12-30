@@ -19,6 +19,7 @@ from ..plan.slots import (
     clarification_kind_key,
     merge_clarification_answer,
 )
+from ..retrieve.ambiguity import lexical_form, term_in_question
 from ..retrieve.linking import EntityMatch
 from ..retrieve.preflight import sql_mutation_guard
 from ..retrieve.retrieval import Candidate
@@ -65,6 +66,7 @@ class _TurnState:
     retries: int = 0
     unknown_value_retried: bool = False
     refusal_feedback_used: bool = False
+    required_groups: list[set[str]] = field(default_factory=list)
     output_retried: bool = False
     mismatch_rejected: set[tuple[str, str]] = field(default_factory=set)
     executions: list[dict[str, Any]] = field(default_factory=list)
@@ -222,24 +224,20 @@ class DataAgent:
                 return self._after_execute(question, observed, {"plan": observed})
             elif choice.name == "final_answer":
                 summary = str(observed.get("summary") or "").strip()
-                if (
-                    summary
-                    and self.acfg["grounding_check_enabled"]
-                    and not self._turn.grounding_retried
-                    and self._model is not None
-                    and self._model.pending()
-                ):
+                if summary and self.acfg["grounding_check_enabled"]:
                     check = check_answer_grounding(
                         summary, self._turn.executions, self.steps,
                         self._session.working_question() or question,
                     )
                     if not check.get("ok"):
-                        self._turn.grounding_retried = True
                         self.steps[-1]["observation"] = {
                             "accepted": False,
                             "reason": "ungrounded_answer",
                             **check,
                         }
+                        if self._turn.grounding_retried or not self._model or not self._model.pending():
+                            return self._finish(question, "refused", "ungrounded_answer")
+                        self._turn.grounding_retried = True
                         continue
                 self._turn.answer = summary or None
                 if self._turn.caveat_reason:
@@ -554,6 +552,15 @@ class DataAgent:
             if kept_request is not None:
                 self._session.semantic_request = kept_request
             return None
+        if reason == "dimension_not_reachable":
+            # Keep the user's named grouping when correcting an unreachable join.
+            text = lexical_form(self._turn.user_input).casefold()
+            for did in (self._session.semantic_request or {}).get("dimension_ids") or []:
+                dim = self.planner.dimensions_by_id.get(did, {})
+                names = {lexical_form(a).casefold() for a in dim.get("aliases", []) if a}
+                matched = {a for a in names if term_in_question(text, a, group_marks=())}
+                if matched:
+                    self._turn.required_groups.append(matched)
         if self._refusal_feedback_once(reason):
             # 被拒请求不得继续污染下一轮 overlay 重试；仅保留此前已编译成功的 kept_request。
             self._session.semantic_request = kept_request
@@ -623,6 +630,11 @@ class DataAgent:
         # 仅在澄清恢复轮次（pending_clarification 挂起）保留上轮槽位 overlay；普通重试直接用模型新提交的完整请求，避免脏字段残留。
         if stored and self._session.pending_clarification:
             incoming = SemanticRequest.from_json(stored).overlay(incoming)
+        if self._turn.required_groups:
+            aliases = {lexical_form(a).casefold() for did in incoming.dimension_ids
+                       for a in self.planner.dimensions_by_id.get(did, {}).get("aliases", []) if a}
+            if any(not (aliases & group) for group in self._turn.required_groups):
+                return self._finish(self._turn.user_input, "refused", "dimension_not_reachable")
         pair = (str(incoming.metric_id or ""), str(incoming.system_id or ""))
         if pair[1] and pair in self._turn.mismatch_rejected:
             # 同一 (指标, 系统) 已被 system_mismatch 拒过还原样重交：进 planner 前
@@ -753,6 +765,8 @@ class DataAgent:
         return self._finish(question, "refused", "max_steps")
 
     def _finish(self, question: str, decision: str, reason: str) -> AgentResult:
+        if self._turn.grounding_retried and not self._turn.answer and decision in {"execute", "answer_with_caveat"}:
+            decision, reason = "refused", "ungrounded_answer"
         pending = self._session.pending_clarification if self._session else None
         if decision == "refused" and pending:
             # 已经知道要向用户问什么：报 refused 是自相矛盾的标签。
@@ -1003,6 +1017,7 @@ class DataAgent:
             execute=False,
             session=self._session,
             request=request,
+            user_text=self._turn.user_input,
             cached_systems=self._turn.discovered_systems if use_discovered else None,
             cached_candidates=self._turn.discovered_candidates if use_discovered else None,
             cached_matches=self._turn.located_matches if use_located else None,
@@ -1067,7 +1082,7 @@ class DataAgent:
         pending = self._session.pending_clarification
         if not self.model_enabled or self._model is None or not pending:
             return
-        if str(pending.get("kind") or "") != "metric":
+        if pending.get("metric_choices") or str(pending.get("kind") or "") != "metric":
             return
         options = [str(item) for item in pending.get("options") or []]
         try:

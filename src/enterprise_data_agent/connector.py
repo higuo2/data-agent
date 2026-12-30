@@ -297,6 +297,17 @@ class MySQLConnector:
         try:
             with con.cursor() as cursor:
                 cursor.execute("SET SESSION TRANSACTION READ ONLY")
+                # Close the server-side SELECT before a client socket timeout
+                # can leave it consuming resources on a disconnected session.
+                version = str(getattr(con, "server_version", ""))
+                match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+                if match and "mariadb" not in version.lower() and tuple(map(int, match.groups())) >= (5, 7, 8):
+                    budget_ms = max(1, int(self.read_timeout * 1000) - min(1000, int(self.read_timeout * 100)))
+                    cursor.execute(
+                        "SET SESSION max_execution_time = "
+                        "CAST(LEAST(COALESCE(NULLIF(@@session.max_execution_time, 0), %s), %s) AS UNSIGNED)",
+                        (budget_ms, budget_ms),
+                    )
                 if bound:
                     cursor.execute(_qmark_to_pyformat(statement), bound)
                 else:

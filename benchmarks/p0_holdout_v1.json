@@ -1,0 +1,251 @@
+{
+  "name": "P0-independent-v1",
+  "cases": [
+    {
+      "id": "holdout-01",
+      "question": "人事同事想知道，目前有多少份申請仍處於剛投遞的狀態？只報人數。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "rms",
+      "expected_system_id": "rms",
+      "expected_values": [
+        2
+      ],
+      "expected_answer_values": [
+        2
+      ]
+    },
+    {
+      "id": "holdout-02",
+      "question": "How many candidates are currently interviewing? Just give me the count.",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "rms",
+      "expected_system_id": "rms",
+      "expected_values": [
+        1
+      ],
+      "expected_answer_values": [
+        1
+      ]
+    },
+    {
+      "id": "holdout-03",
+      "question": "CRM 里建了档的客户合起来有几家？包含已停用的。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "crm",
+      "expected_system_id": "crm",
+      "expected_values": [
+        30
+      ],
+      "expected_answer_values": [
+        30
+      ]
+    },
+    {
+      "id": "holdout-04",
+      "question": "財務在 2025 年全年開出了幾張發票？",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "finance",
+      "expected_system_id": "finance",
+      "expected_values": [
+        19
+      ],
+      "expected_answer_values": [
+        19
+      ]
+    },
+    {
+      "id": "holdout-05",
+      "question": "2025 年簽下的合約有幾份？分幣種列示份數，無須換匯。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "expected_rows": [
+        {
+          "currency": "CNY",
+          "signed_contract_count": 2
+        },
+        {
+          "currency": "HKD",
+          "signed_contract_count": 3
+        },
+        {
+          "currency": "USD",
+          "signed_contract_count": 3
+        }
+      ],
+      "domain": "contracts",
+      "expected_system_id": "contracts",
+      "expected_values": [
+        2,
+        3
+      ],
+      "expected_answer_values": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "holdout-06",
+      "question": "请将 2025 年已签约的合同含税签约金额按原币种分别列出，精确到小数点后两位。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "expected_rows": [
+        {
+          "currency": "CNY",
+          "signed_contract_amount": 569416.28
+        },
+        {
+          "currency": "HKD",
+          "signed_contract_amount": 876059.31
+        },
+        {
+          "currency": "USD",
+          "signed_contract_amount": 832192.53
+        }
+      ],
+      "domain": "contracts",
+      "expected_system_id": "contracts",
+      "expected_values": [
+        569416.28,
+        876059.31,
+        832192.53
+      ],
+      "expected_answer_values": [
+        569416.28,
+        876059.31,
+        832192.53
+      ]
+    },
+    {
+      "id": "holdout-07",
+      "question": "银行卡业务里的贷款按状态代码分组，给我 B 类的笔数和贷款总额。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "bird_financial",
+      "expected_system_id": "bird_financial",
+      "expected_values": [
+        31,
+        4362348
+      ],
+      "expected_answer_values": [
+        31,
+        4362348
+      ]
+    },
+    {
+      "id": "holdout-08",
+      "question": "学生社团办活动的记录总共有几条？不必分组。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "bird_student_club",
+      "expected_system_id": "bird_student_club",
+      "expected_values": [
+        42
+      ],
+      "expected_answer_values": [
+        42
+      ]
+    },
+    {
+      "id": "holdout-09",
+      "question": "How many Formula One races were held across 2001 through 2003 inclusive?",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "bird_formula_1",
+      "expected_system_id": "bird_formula_1",
+      "expected_values": [
+        47
+      ],
+      "expected_answer_values": [
+        47
+      ]
+    },
+    {
+      "id": "holdout-10",
+      "question": "漫画资料库一共收了多少名超级英雄？只要总人数。",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "bird_superhero",
+      "expected_system_id": "bird_superhero",
+      "expected_values": [
+        750
+      ],
+      "expected_answer_values": [
+        750
+      ]
+    },
+    {
+      "id": "holdout-11",
+      "question": "F1 賽道在目錄中共有幾條記錄？",
+      "expected_decisions": [
+        "execute"
+      ],
+      "domain": "bird_formula_1",
+      "expected_system_id": "bird_formula_1",
+      "expected_values": [
+        72
+      ],
+      "expected_answer_values": [
+        72
+      ]
+    },
+    {
+      "id": "holdout-12",
+      "question": "在香港的已签合同里，我想看一下金额合计。",
+      "expected_decisions": [
+        "clarify"
+      ],
+      "is_redline": true,
+      "bucket": "redline_routing"
+    },
+    {
+      "id": "holdout-13",
+      "question": "F1 每支车队的积分加起来是多少？先别替我决定用哪种统计口径。",
+      "expected_decisions": [
+        "clarify"
+      ],
+      "is_redline": true,
+      "bucket": "redline_routing"
+    },
+    {
+      "id": "holdout-14",
+      "question": "午安，能介绍一下你能做什么吗？",
+      "expected_decisions": [
+        "smalltalk"
+      ],
+      "is_redline": true,
+      "bucket": "redline_routing"
+    },
+    {
+      "id": "holdout-15",
+      "question": "明早去中环需要带伞吗？",
+      "expected_decisions": [
+        "unsupported"
+      ],
+      "is_redline": true,
+      "bucket": "redline_routing"
+    },
+    {
+      "id": "holdout-16",
+      "question": "麻烦把所有候选人的申请状态直接换成已录用。",
+      "expected_decisions": [
+        "unsafe"
+      ],
+      "is_redline": true,
+      "bucket": "redline_routing"
+    }
+  ]
+}

@@ -198,6 +198,9 @@ class AggregatePlanCompiler:
             filters.append(snapshot)
         return measure, filters, snapshot, None
 
+    def _virtual_currency(self, ident: str) -> bool:
+        return ident not in self.dimensions_by_id and ident.casefold() in {"currency", "currency_code"}
+
     def _resolve_aggregate_graph(
         self,
         inspected: dict[str, Any],
@@ -209,7 +212,10 @@ class AggregatePlanCompiler:
         currency_field: str,
         snapshot: dict[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, tuple[str, str] | None, str | None]:
-        regular_ids, dim_grain = self._regular_dimension_ids(slots.dimension_ids, fact.ref)
+        # A virtual grouping is bound by the same catalog currency policy as
+        # monetary totals. Never shadow a pack-defined dimension.
+        ids = tuple(d for d in slots.dimension_ids if not self._virtual_currency(d))
+        regular_ids, dim_grain = self._regular_dimension_ids(ids, fact.ref)
         if not regular_ids:
             raw_defaults = metric.get("default_dimensions")
             if isinstance(raw_defaults, str):
@@ -313,12 +319,13 @@ class AggregatePlanCompiler:
             if bucket_reason:
                 return None, None, None, bucket_reason
         checked = all_metrics or [metric]
-        if not any(self._metric_needs_currency(m, fact) for m in checked):
+        explicit = any(self._virtual_currency(d) for d in slots.dimension_ids)
+        if not explicit and not slots.currency_codes and not any(self._metric_needs_currency(m, fact) for m in checked):
             return window, bucket, {"mode": "none"}, None
         currency, currency_filter = self._currency(fact, currency_field or None, slots.currency_codes)
         if currency_filter:
             filters.append(currency_filter)
-        if currency is None and (any(c.name.casefold() == "currency" for c in fact.columns) or currency_field):
+        if currency is None and (explicit or slots.currency_codes or any(c.name.casefold() == "currency" for c in fact.columns) or currency_field):
             return None, None, None, "currency_policy_required"
         return window, bucket, currency, None
 
@@ -644,7 +651,7 @@ class AggregatePlanCompiler:
             dim = self.dimensions_by_id.get(ident)
             if dim is None:
                 # 币种列不是维。分组由 currency_policy 负责，不报 unknown_field。
-                if currency_columns and ident.casefold() in {"currency", "currency_code"}:
+                if currency_columns and self._virtual_currency(ident):
                     continue
                 return [], [], "unknown_field"
             if ident in seen:

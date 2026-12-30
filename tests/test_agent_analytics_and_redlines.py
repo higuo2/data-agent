@@ -620,13 +620,13 @@ def test_stage1_four_ledger_separation_signed_diff_and_compare_results_scoring(c
     ok_zh, issues_zh = _check_expected_values([-5862216, -19.08], res_zh_text)
     assert ok_zh is True and issues_zh == []
 
-    # 2) 全量模式四本账分离：初检表未命中（繁体词法）但 Agent 改写后执行正确并返回真值 -> discovery_ok=False, outcome_ok=True, passed=True
+    # 2) 全量模式四本账分离：初检表未命中（未收录同义词）但 Agent 改写后执行正确并返回真值 -> discovery_ok=False, outcome_ok=True, passed=True
     coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
-    case_trad = {
-        "id": "T_TRAD",
+    case_unseen = {
+        "id": "T_UNSEEN",
         "bucket": "answer_accuracy",
         "domain": "rms",
-        "question": "目前一共有多少候選人？",
+        "question": "應徵者有幾位？",
         "expected_system_id": "rms",
         "expected_tables": ["rms.candidates"],
         "expected_decisions": ["execute"],
@@ -643,7 +643,7 @@ def test_stage1_four_ledger_separation_signed_diff_and_compare_results_scoring(c
     summary = evaluate_golden_cases(
         coexist,
         _enabled(config),
-        [case_trad],
+        [case_unseen],
         model_factory=lambda _c: FakeModel([
             ToolChoice("discover_schema", {"question": "候选人 数量", "system_id": "rms"}),
             ToolChoice("submit_semantic_query", {"question": "目前一共有多少候选人？", "metric_id": "rms_candidates_count"}),
@@ -662,7 +662,7 @@ def test_stage1_four_ledger_separation_signed_diff_and_compare_results_scoring(c
     assert summary["ledgers"]["decision"]["hits"] == 1
 
     # 3) retrieval 模式跳过非检索题，决策/结果/红线账本严格为 None (N/A)
-    ret = evaluate_golden_cases(coexist, config, [case_trad, case_ret_skip], retrieval_only=True)
+    ret = evaluate_golden_cases(coexist, config, [case_unseen, case_ret_skip], retrieval_only=True)
     assert ret["evaluated_cases"] == 1 and ret["skipped_cases"] == 1
     assert ret["ledgers"]["decision"]["accuracy"] is None
     assert ret["ledgers"]["outcome"]["value_accuracy"] is None
@@ -887,11 +887,11 @@ def test_stage4_semantic_index_descriptions_explicit_embedding_fallback_and_agen
     assert sys_fb[0]["system_id"] == "rms" and any(c.ref == "rms.candidates" for c in tbl_fb)
 
     # 4) 评测发现账分离记录初检 table_top5 与 Agent 改写二次召回 agent_table_recall
-    case_trad = {
+    case_unseen = {
         "id": "T_DISC",
         "bucket": "answer_accuracy",
         "domain": "rms",
-        "question": "目前一共有多少候選人？",
+        "question": "應徵者有幾位？",
         "expected_system_id": "rms",
         "expected_tables": ["rms.candidates"],
         "expected_decisions": ["execute"],
@@ -900,7 +900,7 @@ def test_stage4_semantic_index_descriptions_explicit_embedding_fallback_and_agen
     ev = evaluate_golden_cases(
         coexist,
         _enabled(config),
-        [case_trad],
+        [case_unseen],
         model_factory=lambda _c: FakeModel([
             ToolChoice("discover_schema", {"question": "候选人 数量", "system_id": "rms"}),
             ToolChoice("submit_semantic_query", {"question": "目前一共有多少候选人？", "metric_id": "rms_candidates_count"}),
@@ -1340,22 +1340,24 @@ def test_phase4_retrieval_zero_score_idf_cjk_ngram_and_entity_set_ranking(config
     2) 中英混写别名（如 抗CENTROMEA / 拿offer）不再靠 ASCII 2-gram 误撞英文句；
     3) 英语虚词过滤 + 指标跨系统 IDF 稀释：BF12 正确选出 bird_financial 及 client/district；
     4) entity_set 本表直接命中不被外键边稀释：F104 命中 races、BF06 命中 bird_financial.client；
-    5) FakeModel 在 RMS02 繁体问句上从 no_lexical_match 拿到系统简介后自主切到 rms 并答出 6。"""
+    5) FakeModel 在 未收录别名问句上从 no_lexical_match 拿到系统简介后自主切到 rms 并答出 6。"""
     from enterprise_data_agent.retrieve import SemanticRetriever
     from enterprise_data_agent.retrieve.retrieval import _char_ngrams
 
     coexist = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
     ret = SemanticRetriever(coexist, config["retrieval"])
 
-    # 1) 全 0 分（繁体问句无词法重叠）不再按字母序强推假 Top-1
-    sys_trad, tbl_trad = ret.retrieve("目前一共有多少候選人？")
-    assert sys_trad == [] and tbl_trad == []
+    assert ret.retrieve("目前一共有多少候選人？")[0][0]["system_id"] == "rms"
+
+    # 1) 全 0 分（未收录别名无词法重叠）不再按字母序强推假 Top-1
+    sys_unseen, tbl_unseen = ret.retrieve("應徵者有幾位？")
+    assert sys_unseen == [] and tbl_unseen == []
 
     agent = DataAgent(coexist, _enabled(config), FakeModel([]))
-    search_obs = agent.registry.call("search_systems", {"question": "目前一共有多少候選人？"})
+    search_obs = agent.registry.call("search_systems", {"question": "應徵者有幾位？"})
     assert search_obs.get("no_lexical_match") is True
     assert any(s["system_id"] == "rms" for s in search_obs.get("systems", []))
-    disc_obs = agent.registry.call("discover_schema", {"question": "目前一共有多少候選人？"})
+    disc_obs = agent.registry.call("discover_schema", {"question": "應徵者有幾位？"})
     assert disc_obs.get("no_lexical_match") is True and disc_obs.get("tables") == []
     assert any(s["system_id"] == "rms" for s in disc_obs.get("available_systems", []))
 
@@ -1378,14 +1380,14 @@ def test_phase4_retrieval_zero_score_idf_cjk_ngram_and_entity_set_ranking(config
     assert sys_f104 and sys_f104[0]["system_id"] == "bird_formula_1" and all(s["score"] > 0.0 for s in sys_f104)
     assert "bird_formula_1.races" in {t.ref for t in tbl_f104[:5]}
 
-    # 4) FakeModel RMS02：首跳 discover_schema 返回 no_lexical_match -> 模型读简介切 rms 并查出 6
+    # 4) FakeModel 同义词：首跳 discover_schema 返回 no_lexical_match -> 模型读简介切 rms 并查出 6
     rms02 = DataAgent(coexist, _enabled(config), FakeModel([
-        ToolChoice("discover_schema", {"question": "目前一共有多少候選人？"}),
+        ToolChoice("discover_schema", {"question": "應徵者有幾位？"}),
         ToolChoice("discover_schema", {"question": "候选人 数量", "system_id": "rms"}),
         ToolChoice("submit_semantic_query", {"question": "目前一共有多少候选人？", "metric_id": "rms_candidates_count"}),
         ToolChoice("execute_plan", {}),
         ToolChoice("final_answer", {"summary": "目前共有 6 名候选人。"}),
-    ])).run("目前一共有多少候選人？")
+    ])).run("應徵者有幾位？")
     assert rms02.decision == "execute"
     assert rms02.steps[0]["observation"].get("no_lexical_match") is True
     assert "6" in (rms02.answer or "")

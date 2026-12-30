@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable
 from ..catalog import Catalog
-from ..retrieve.ambiguity import metric_option_labels, term_in_question
+from ..retrieve.ambiguity import lexical_form, metric_option_labels, term_in_question
 from ..retrieve.linking import EntityMatch
 from ..retrieve.preflight import Preflight
 from ..retrieve.retrieval import Candidate
@@ -21,7 +21,7 @@ from .semantic import SemanticRequest
 from .slots import (
     SessionState, _best_alias_hit, _is_candidate, _partition_hits,
     _slot_config, _term_evidence_score, apply_session_slots,
-    clarification_kind_key,
+    clarification_kind_key, explicit_metric_choice,
     is_abandon, merge_clarification_answer,
     normalize_dimension_values, record_clarification_choice,
 )
@@ -50,6 +50,10 @@ class QueryPlanner:
         self.metrics_by_id = {str(m.get("id") or ""): m for m in catalog.ontology.get("metrics", []) if m.get("id")}
         self.dimensions_by_id = {str(d.get("id") or ""): d for d in catalog.ontology.get("dimensions", []) if d.get("id")}
         # JOIN 只从这里要，不要在 _aggregate_plan 里手写边。
+        self.metric_choices = {
+            mid: case for case in catalog.ontology.get("ambiguity_cases", [])
+            for mid in case.get("metric_choices", {})
+        }
         self.generator = PlanGenerator(catalog, self.config)
         self._row_sample = _row_sample_config(self.config)
         self._agg = AggregatePlanCompiler(
@@ -82,6 +86,7 @@ class QueryPlanner:
         slots: SemanticRequest | dict[str, Any] | None = None,
         request: SemanticRequest | None = None,
         *,
+        user_text: str | None = None,
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
@@ -104,7 +109,7 @@ class QueryPlanner:
             session.reset_for_new_question(question)
 
         return self._plan_question(
-            question, session, execute, slots, request,
+            question, session, execute, slots, request, user_text=user_text,
             cached_systems=cached_systems,
             cached_candidates=cached_candidates,
             cached_matches=cached_matches,
@@ -124,7 +129,7 @@ class QueryPlanner:
             return PlanningResult(answer, {}, "closed", "clarification abandoned", session=session)
         pending = session.pending_clarification or {}
         chosen = merge_clarification_answer(answer, pending, self.catalog.ontology, self.config)
-        if chosen is None and (answer or "").strip() and request is not None:
+        if chosen is None and not pending.get("metric_choices") and (answer or "").strip() and request is not None:
             kind = clarification_kind_key(pending)
             options = {str(item) for item in pending.get("options") or []}
             # 角色澄清（dimension_role）严禁模型代选，只认 merge_clarification_answer 匹配到的用户明示回答；
@@ -153,6 +158,7 @@ class QueryPlanner:
         slots: SemanticRequest | dict[str, Any] | None,
         request: SemanticRequest | None = None,
         *,
+        user_text: str | None = None,
         cached_systems: list[dict[str, Any]] | None = None,
         cached_candidates: list[Candidate] | None = None,
         cached_matches: list[EntityMatch] | None = None,
@@ -189,9 +195,30 @@ class QueryPlanner:
                 return PlanningResult(question, inspected, "refused", "fx_policy_required", session=session)
             session.pending_clarification = {"kind": "fx_policy", "question": text, "options": []}
             return PlanningResult(question, inspected, "clarify", text, session=session)
-        paired = self._paired_metrics(question, inspected, session, execute, active_request=active_request)
-        if paired is not None:
-            return paired
+        # Scope the conflict to the requested metrics, never to a global word.
+        # A rewritten tool query is not user confirmation.
+        for mid in active_request.metric_ids:
+            case = self.metric_choices.get(mid)
+            if not case:
+                continue
+            choices = case["metric_choices"]
+            resolved = session.resolved_choices.get("metric")
+            if resolved in choices:
+                continue
+            selected = explicit_metric_choice(user_text if user_text is not None else question, choices)
+            if selected == mid:
+                continue
+            if len(active_request.metric_ids) > 1:
+                return PlanningResult(question, inspected, "refused", "ambiguous_multi_metric", session=session)
+            labels = [{"id": key, "label": names[0]} for key, names in choices.items()]
+            prompt = str(self.config["clarification"]["metric_question"]).format(term=case["term"])
+            prompt += " " + " / ".join(item["label"] for item in labels)
+            pending = {"kind": "metric", "options": list(choices), "option_labels": labels,
+                       "metric_choices": choices, "question": prompt, "term": case["term"]}
+            session.pending_clarification = pending
+            session.semantic_request = active_request.to_json()
+            inspected = dict(inspected, clarification=pending, decision="clarify")
+            return PlanningResult(question, inspected, "clarify", prompt, session=session, request=active_request)
         if active_request.entity_values:
             allowed = set(active_request.entity_values)
             inspected = dict(inspected)
@@ -199,6 +226,14 @@ class QueryPlanner:
                 item for item in inspected.get("resolved_entities") or []
                 if str(item.get("value") or "") in allowed
             ]
+            verified = {str(e["value"]) for e in inspected["resolved_entities"] if int(e.get("rows") or 0) > 0}
+            if allowed - verified:
+                # Unresolved identifiers must never degrade to a broader read.
+                return PlanningResult(question, inspected, "refused", "unresolved_entity",
+                                      session=session, request=active_request)
+        paired = self._paired_metrics(question, inspected, session, execute, active_request=active_request)
+        if paired is not None:
+            return paired
         proposal, missing_witness, model_metric_dropped = self._normalize_plan_inputs(
             question, inspected, session, active_request,
         )
@@ -360,7 +395,19 @@ class QueryPlanner:
 
     def _apply_session_slots(self, slots: SemanticRequest, session: SessionState) -> SemanticRequest:
         """把澄清选定的指标/维角色与对应被澄清值写回请求。"""
-        return apply_session_slots(slots, session)
+        resolved = apply_session_slots(slots, session)
+        chosen = session.resolved_choices.get("metric")
+        group = self.metric_choices.get(chosen, {}).get("metric_choices", {})
+        if not group:
+            return resolved
+        # Rebind only references to the confirmed alternatives. Unrelated
+        # sort/filter ids must still fail normal validation.
+        return replace(
+            resolved,
+            sort_by=chosen if resolved.sort_by in group else resolved.sort_by,
+            having=tuple(dict(h, metric_id=chosen) if h.get("metric_id") in group else h
+                         for h in resolved.having),
+        )
 
     def _clarification_satisfied(
         self,
@@ -375,7 +422,33 @@ class QueryPlanner:
         if kind == "dimension_role":
             # 只认用户回答。模型自己填一个维度不算已经澄清。
             chosen = session.resolved_choices.get(kind)
-            return bool(chosen and chosen in options)
+            if chosen and chosen in options:
+                return True
+            # A literal in a certified local column must not activate unrelated
+            # role pairs in other systems. Require a real user-supplied code.
+            value = str(clarification.get("value") or "").casefold()
+            roles = [self.dimensions_by_id.get(opt, {}) for opt in options]
+            systems = {str(dim.get("field") or "").partition(".")[0] for dim in roles}
+            if not value or not systems or "" in systems or not slots.metric_ids:
+                return False
+            facts = {self.metrics_by_id.get(mid, {}).get("model") for mid in slots.metric_ids}
+            # Grouped results expose all codes, so a separate filter is optional.
+            if not term_in_question((session.original_question or question).casefold(), value, group_marks=()):
+                return False
+            local = set()
+            for did, dim in self.dimensions_by_id.items():
+                fact = str(dim.get("field") or "").rpartition(".")[0]
+                if (fact and facts == {fact} and fact.partition(".")[0] not in systems
+                        and not _is_candidate(dim)
+                        and value in {str(k).casefold() for k in dim.get("value_labels") or {}}):
+                    local.add(did)
+            if len(local) != 1:
+                return False
+            selected = local.pop()
+            filters = [f for f in slots.dimension_filters if f.get("dimension_id") == selected]
+            if filters:
+                return all(value in {str(v).casefold() for v in f.get("values") or []} for f in filters)
+            return selected in slots.dimension_ids
         if kind == "metric":
             chosen = session.resolved_choices.get(kind)
             if chosen and chosen in options:
@@ -485,6 +558,10 @@ class QueryPlanner:
                     return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
                 return self._agg._aggregate_plan(question, inspected, primary, slots)
             return self._agg._aggregate_plan(question, inspected, primary, slots, extra_metrics=metrics[1:])
+        if slots.entity_values and not model_metric_dropped:
+            # A point lookup must succeed as such. A row sample or a dimension
+            # listing cannot preserve the requested entity constraint.
+            return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
         if self._lookup._wants_row_sample(question, slots):
             return self._lookup._row_sample_plan(question, inspected, slots, active_request=active_request)
         if model_metric_dropped:
@@ -610,6 +687,19 @@ class QueryPlanner:
                 if metric is None or _is_candidate(metric):
                     continue
                 score = self._metric_evidence_score(question, metric)
+                # A certified categorical label can witness a row count on its
+                # own fact, never a different measure or arbitrary filter text.
+                if score <= 0 and metric.get("aggregation") in {"count", "count_distinct"}:
+                    for flt in request.dimension_filters:
+                        dim = self.dimensions_by_id.get(flt.get("dimension_id"), {})
+                        if _is_candidate(dim) or str(dim.get("field") or "").rpartition(".")[0] != metric.get("model"):
+                            continue
+                        labels = dim.get("value_labels") or {}
+                        if any(term_in_question(lexical_form(question).casefold(), lexical_form(label), group_marks=())
+                               for v in flt.get("values") or [] for label in labels.get(v, [])
+                               if len(label) >= 2):
+                            score = 0.8
+                            break
                 shadowed = (score < 1.0) and self._is_shadowed_by_unmodeled_table(metric, inspected, request=request)
                 inherited = mid in recent
                 blocked = (score < min_score) if has_entity else ((score <= 0.0 and not inherited) or shadowed)
@@ -652,6 +742,10 @@ class QueryPlanner:
         cfg = _slot_config(self.config)
         usable = [item for item in self.catalog.ontology.get("metrics", []) if not _is_candidate(item)]
         exact, fuzzy = _partition_hits((question or "").casefold(), usable, cfg)
+        # An empty proposal cannot turn an explicit blocked grouping into metric guidance.
+        facts = {str(self.metrics_by_id[mid].get("model") or "") for mid in exact}
+        if len(facts) == 1 and self._agg._named_parent_fanout(question, next(iter(facts))):
+            return PlanningResult(question, inspected or {}, "refused", "fanout_risk", session=session)
         ids = list(dict.fromkeys([*exact, *fuzzy]))
         allow_table_guidance = (proposal is None or proposal.source != "model" or has_discovered)
         if len(ids) < 2 and cfg["alias_match"] != "exact" and inspected and allow_table_guidance:
@@ -745,6 +839,8 @@ class QueryPlanner:
                 return None
             if active_request is not None and active_request.metric_ids and active_request.metric_id not in ids:
                 return None
+        if any(mid in self.metric_choices for mid in ids):
+            return None
         base = self._paired_base_slots(question, active_request)
         parts, ran, reasons, all_ok = [], [], [], True
         for metric_id in ids:

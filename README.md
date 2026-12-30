@@ -156,6 +156,42 @@ pytest
 # 校验 16 系统 / 101 表模型包与主运行时目录一致性
 PYTHONPATH=src python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json
 
-# 运行 90 题多引擎 Golden Eval v2（四本账独立计分：Discovery / Decision / Outcome / Redline；支持 --embedding 与 --bucket）
+# 运行 105 题多引擎 Golden Eval v2（四本账独立计分：Discovery / Decision / Outcome / Redline；支持 --embedding 与 --bucket）
 PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --out out/golden_eval_retrieval.json
 ```
+
+### 5. P0 验证
+
+从项目根目录激活虚拟环境。离线测试不需要模型密钥。MySQL 8 默认认证可安装 `python -m pip install -e ".[dev,mysql]" "PyMySQL[rsa]>=1.1,<2"`。
+
+```sh
+export PYTHONPATH=src
+python -m pytest -q tests/test_p0_evidence.py
+python -m enterprise_data_agent.eval --mode retrieval --out out/p0_retrieval.json
+```
+
+本地 16 库目录的 MySQL 指向 127.0.0.1:3306。若使用本机专用容器，先启动 Docker Desktop 和 `docker start data-agent-bird`。下列命令只从 .env 读取两项数据库配置，不调用模型。
+
+```sh
+PYTHONPATH=src python - <<'PY'
+import os, pytest
+from pathlib import Path
+for line in Path(".env").read_text().splitlines():
+    key, _, value = line.partition("=")
+    if key in {"BIRD_MYSQL_HOST", "BIRD_MYSQL_PASSWORD"}:
+        os.environ[key] = value.strip().strip("\"'")
+raise SystemExit(pytest.main(["-q", "tests/test_p0_evidence.py"]))
+PY
+```
+
+如需真实模型专项，确认费用后显式运行 `PYTHONPATH=src python -m enterprise_data_agent.eval --mode live --cases benchmarks/p0_metric_choices.json --snapshot-id DATA_VERSION --out out/p0_metric_live.json`，将 DATA_VERSION 替换为不含凭据的数据版本标签。默认不启用向量，需显式添加 `--embedding`。旧 105 题基准保留原标注，含糊口径题仍期待直接执行，比较时需单列此差异。
+
+### 6. 真模型复核环境
+
+首次运行或依赖更新后，在项目虚拟环境执行 `python -m pip install -e ".[dev,mysql]"`。简繁词法匹配依赖 OpenCC。若 Python 的默认 CA 路径缺失，请将本机可信证书文件路径写入被 Git 忽略的 .env 中的 SSL_CERT_FILE，保留 TLS 校验。各次运行使用不同输出文件。
+
+```sh
+PYTHONPATH=src python -m enterprise_data_agent.eval --mode live --cases benchmarks/golden_eval.json --snapshot-id DATA_VERSION --out out/live_full.json
+```
+
+MySQL 5.7.8 及以上的已识别 MySQL 连接会在当前会话中设置 SELECT 执行时限，保留已有的更短时限。默认客户端读取超时 30 秒，对应服务端上限 29 秒。MariaDB 与不能识别版本的连接只保留客户端超时。检查报告中的 error_turns、redline_breaches 与逐题记录，任一运行异常或红线违规会使评测命令返回非零退出码。

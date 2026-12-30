@@ -60,7 +60,31 @@ def load_pack(pack_dir: Path) -> dict[str, list[dict[str, Any]]]:
         if not isinstance(spec, dict):
             raise ValueError(f"{path}: spec must be a mapping")
         buckets[_KIND_BUCKET[str(kind)]].append(_to_ontology_item(str(kind), metadata, spec))
+    _validate_metric_choices(buckets["ambiguity_cases"], buckets["metrics"])
     return buckets
+
+
+def _validate_metric_choices(cases, metrics):
+    known = {m["id"] for m in metrics if m.get("status") == "known"}
+    assigned = set()
+    for case in cases:
+        if "metric_choices" not in case:
+            continue
+        groups = case["metric_choices"]
+        if (case.get("status") != "known" or not isinstance(groups, dict)
+                or len(groups) < 2 or not str(case.get("term") or "").strip()):
+            raise ValueError("metric_choices requires a known named group of at least two metrics")
+        seen = set()
+        for mid, labels in groups.items():
+            if mid not in known or mid in assigned:
+                raise ValueError(f"metric_choices: unknown, uncertified or repeated metric {mid}")
+            if not isinstance(labels, list) or not labels:
+                raise ValueError(f"metric_choices: missing labels for {mid}")
+            for label in labels:
+                if not isinstance(label, str) or not label.strip() or label.strip().casefold() in seen:
+                    raise ValueError(f"metric_choices: empty or duplicate label for {mid}")
+                seen.add(label.strip().casefold())
+            assigned.add(mid)
 
 
 def merge_ontology(base: dict[str, Any], overlay: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
@@ -226,6 +250,14 @@ def validate_pack(pack: Path, catalog_path: Path) -> list[str]:
         if kind == "metric_set" and name:
             metric_ids.add(name)
         docs.append((path, obj))
+    try:
+        _validate_metric_choices(
+            [obj["spec"] for _, obj in docs if obj["kind"] == "ambiguity_case"],
+            [{**obj["spec"], "id": (obj.get("metadata") or {}).get("name")}
+             for _, obj in docs if obj["kind"] == "metric_set"],
+        )
+    except ValueError as error:
+        problems.append(str(error))
     known_link_pairs: dict[tuple[str, str], list[tuple[Path, dict[str, Any]]]] = {}
     for path, obj in docs:
         spec = obj["spec"]

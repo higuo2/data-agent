@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
-from .ambiguity import term_in_question
+from .ambiguity import lexical_form, term_in_question
 from .embedding import _EmbeddingIndex, _embedding_missing_reason, _embedding_settings, _http_embedder
 
 _TOKEN = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
@@ -216,6 +216,7 @@ class SemanticRetriever:
         return systems, tables
 
     def rank_systems(self, question: str, limit: int = 3) -> list[dict[str, float | str]]:
+        question = lexical_form(question)
         qtokens = _ascii_stem_tokens(question)
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()
@@ -281,6 +282,7 @@ class SemanticRetriever:
         limit: int = 8,
         system_ids: set[str] | None = None,
     ) -> list[Candidate]:
+        question = lexical_form(question)
         qtokens = _ascii_stem_tokens(question)
         q = (question or "").casefold()
         ngram_sizes = self._ngram_sizes()
@@ -461,6 +463,7 @@ class SemanticRetriever:
     def _metric_system_weights(self, question: str) -> dict[str, float]:
         """对命中问句的指标别名/词元按跨系统出现频次做 IDF 稀释，避免通用词（如 number/count）给无关系统满分。"""
         q = (question or "").casefold()
+        question = lexical_form(question)
         qtokens = _ascii_stem_tokens(question)
         ngram_sizes = self._ngram_sizes()
         qgrams = _char_ngrams(question, ngram_sizes)

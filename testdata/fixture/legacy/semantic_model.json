@@ -187,7 +187,10 @@
       "id": "signed_contract_count",
       "aliases": [
         "合同签约数",
-        "签约数"
+        "签约数",
+        "合约份数",
+        "已签合约数",
+        "signed contract count"
       ],
       "model": "contracts.contract_header",
       "measure": "contract_id",

@@ -179,7 +179,7 @@ def build_default_tool_specs(
                         "maxItems": 4,
                         "description": "Multiple certified English metric_ids from the SAME fact table with identical certified filters for a single combined query.",
                     },
-                    "dimension_ids": {"type": "array", "items": {"type": "string"}, "description": "Exact English dimension_ids to group by or list distinct values."},
+                    "dimension_ids": {"type": "array", "items": {"type": "string"}, "description": "Group by or list DISTINCT values only. For unfiltered record/profile lists, OMIT dimension_ids and metric_id and set top_n for a bounded sample of approved fields. For explicit currency grouping, including counts, use the virtual dimension 'currency'."},
                     "dimension_filters": {
                         "type": "array",
                         "description": "Structured filters on non-time dimensions. Never put time_role dimensions here (use time_phrases instead). Passing dimension_filters WITHOUT metric_id returns matching entity rows (including names/attributes listed in entity_sets.attributes).",
@@ -196,7 +196,7 @@ def build_default_tool_specs(
                     },
                     "time_bucket_grain": {"type": "string", "enum": ["day", "month", "quarter", "year"], "description": "ONLY set when the user explicitly asks to break down/trend by day/month/quarter/year (e.g. '按月', '按年', '趋势'). OMIT for whole-period totals (e.g. '全年总额') or cross-period comparison."},
                     "time_phrases": {"type": "array", "items": {"type": "string"}, "description": "At most ONE period per call: relative phrase, quarter, year (e.g. 'YYYY'), or ISO range like 'YYYY-MM-DD/YYYY-MM-DD'. For cross-period diff/growth_rate, run TWO separate single-period calls without time_bucket_grain."},
-                    "currency_codes": {"type": "array", "items": {"type": "string"}, "description": "Leave empty to auto-group multi-currency metrics by currency, or pass 1 code (e.g. 'USD') to filter."},
+                    "currency_codes": {"type": "array", "items": {"type": "string"}, "description": "Monetary totals auto-group by currency. To filter, pass exactly one currency code."},
                     "comparisons": {
                         "type": "array",
                         "description": "Row-level WHERE threshold on individual records ONLY (e.g. single order > 1000). NEVER use comparisons to filter grouped sums/totals/counts — use 'having' instead.",

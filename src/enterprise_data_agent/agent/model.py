@@ -7,6 +7,7 @@ import os
 import random
 import re
 import time
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -249,7 +250,9 @@ class HttpModel:
                 if wait is None:
                     wait = base_delay * (2 ** attempt) + random.uniform(0.0, 0.5 * base_delay)
                 time.sleep(wait)
-            except (TimeoutError, urllib.error.URLError):
+            except (TimeoutError, urllib.error.URLError) as exc:
+                if isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+                    raise
                 if attempt >= max_retries:
                     raise
                 time.sleep(base_delay * (2 ** attempt) + random.uniform(0.0, 0.5 * base_delay))

@@ -1,11 +1,23 @@
 # 歧义检测：角色或指标口径不明确时返回澄清问题，不擅自选定字段。
 from __future__ import annotations
 import re
+from functools import lru_cache
+from opencc import OpenCC
 from typing import Any, Callable
 
 
 # 默认分组词（可由 config.clarification.group_marks 覆盖）：剥掉之后「每个客户」才对得上名词「客户」。
 _DEFAULT_GROUP_MARKS = ("每个", "各个", "按", "各")
+
+
+@lru_cache(maxsize=1)
+def _converter() -> OpenCC:
+    return OpenCC("t2s")
+
+
+def lexical_form(text: str) -> str:
+    """Normalize Chinese script for lexical comparison only, never for stored values."""
+    return _converter().convert(text) if text and not text.isascii() else text
 
 
 def _without_group_marks(text: str, group_marks: tuple[str, ...] = _DEFAULT_GROUP_MARKS) -> str:
