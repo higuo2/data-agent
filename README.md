@@ -4,13 +4,18 @@
 
 用户只需要用自然语言提问，不需要知道系统名、表名或列名。大模型只负责理解意图、探索目录并提交结构化语义请求（`SemanticRequest`），不编写自由 SQL；真正的表关联、口径过滤、安全校验和只读 SQL 生成全部由确定性的 Python 代码完成。
 
-项目已支持 SQLite 与 MySQL 共用同一套问数代码，当前联合目录包含 **16 个业务系统、101 张表**（完整覆盖 BIRD mini-dev 11 个 MySQL 库 + 5 个本地合成 SQLite 样例库）。接入同引擎新库只需新增目录配置和 YAML 模型包，无需修改 Agent 推理代码。
+项目已支持 SQLite 与 MySQL 共用同一套问数代码，当前联合目录已完成 **16 个业务系统、101 张表的元数据接入**（BIRD mini-dev 11 个 MySQL 库 + 5 个本地合成 SQLite 样例库），支持已建模范围内的语义查询。接入同引擎新库只需新增目录配置和 YAML 模型包，无需修改 Agent 推理代码。
 
-**核心工程实现**：
+**核心工程实现与设计借鉴**：
 - **纯 Python 多步 Agent 循环**：无重框架黑盒，内置目录发现、多库纠偏、会话记忆、澄清挂起/恢复与受控派生计算；硬禁 `run_sql`。
-- **确定性对象图查询规划器**：基于 UModel 风格的 YAML 模型包自动执行安全 JOIN 寻路、参数化过滤、1:N 防扇出、多币种策略校验与只读方言渲染。
-- **离线自动建模接入流水线**：参考 Auto Ontology 思路实现扫库、字典合并、统计探针、LLM 语义起草与人工安全升格发布。
+- **确定性对象图查询规划器**：借鉴 [阿里 UnifiedModel (UModel)](https://github.com/alibaba/UnifiedModel) 的语义层与对象关系建模思想，纯 Python 自研对象图寻路、独立计划校验、1:N 运行时防扇出唯一性预检、多币种策略校验与只读方言渲染。
+- **离线自动建模接入流水线**：借鉴 [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) 的离线扫库探针与语义起草思路，纯 Python 自研目录采集、字典合并、统计探针、LLM 语义起草与人工安全升格发布。
 - **工程验证与四本账评测**：400+ 条自动化测试与覆盖发现/决策/结果/红线四本账的回归评测框架。
+
+| 参考项目 | 借鉴的核心设计 | 本项目原生实现范围 |
+|---|---|---|
+| **[阿里 UnifiedModel (UModel)](https://github.com/alibaba/UnifiedModel)** | 实体集/指标集/维度/关系边分离建模、由对象图生成查询计划 | 纯 Python 自研加载校验、BI 对象图规划、防扇出与只读 SQL 渲染（未直接集成上游 Go 运行时） |
+| **[NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology)** | 离线扫库统计探针 + LLM 语义起草候选本体再经人审转正 | 纯 Python 自研离线接入 CLI，将候选建模与在线禁 `run_sql` 查询彻底隔离 |
 
 ## 它能做什么：以 BIRD 银行库（`bird_financial`）为例
 
@@ -230,8 +235,8 @@ PYTHONPATH=src python -m enterprise_data_agent.eval \
 
 ### 评测构成与已知限制
 
-- **105 题四本账回归基线**（[benchmarks/golden_eval.json](benchmarks/golden_eval.json)）：按**发现（Discovery）/ 决策（Decision）/ 结果（Outcome）/ 红线（Redline）**四本账独立计分，覆盖 BIRD 11 个 MySQL 库、5 个合成业务 SQLite 库与安全红线题。单轮全量真模型实测通过 **103 / 105（98.10%）**，其中 23 轮红线检查 **0 违规**、运行错误 **0**（纯词法检索，模型 `BSc/deepseek-flash`，数据标签 `bird-minidev-mysql-10843`）。**该成绩是本项目的工程回归基线，不代表 BIRD 官方排行榜成绩**；其中部分宽表题在问句中保留了括号字段名，且 8 道 BIRD 英文原题（`BF10–13`、`SC09–12`）当前仅做检索评估。
-- **16 题无列名留出回归集**（[benchmarks/p0_holdout_v1.json](benchmarks/p0_holdout_v1.json)）与 **5 题口径专项**（[benchmarks/p0_metric_choices.json](benchmarks/p0_metric_choices.json)）：前者全部为不带物理表名/列名的自然口语与繁简/英文单表问句（含 2 题精确行级 `expected_rows` 校验、9 题数值校验与 5 题红线拦截），历史实测 **16 / 16**；后者专项验证互斥业务口径的含糊澄清、明确直达与多轮恢复，已纳入离线自动化单测 [tests/test_p0_evidence.py](tests/test_p0_evidence.py)（历史在线专项复测 **5 / 5**，本包 `out/` 随附主集与留出集的逐题实跑 JSON）。
+- **105 题四本账历史回归基线**（[benchmarks/golden_eval.json](benchmarks/golden_eval.json)）：按**发现（Discovery）/ 决策（Decision）/ 结果（Outcome）/ 红线（Redline）**四本账独立计分，覆盖 BIRD 11 个 MySQL 库、5 个合成业务 SQLite 库与安全红线题。在现有评分规则（`evidence-v1`）下，单轮全量真模型历史实测通过 **103 / 105（98.10%）**，其中 23 轮红线检查 **0 违规**、运行错误 **0**（纯词法检索，模型 `BSc/deepseek-flash`，数据标签 `bird-minidev-mysql-10843`；该轮评测后仅合入了少量边界安全/校验增强与文档整理，详见 [out/evaluation.md](out/evaluation.md)）。**该成绩为现有评分规则下的工程回归通过率，不代表 BIRD 官方排行榜成绩**；其中部分宽表题在问句中保留了括号字段名，且 8 道 BIRD 英文原题（`BF10–13`、`SC09–12`）当前仅做检索评估。
+- **16 题无列名留出回归集**（[benchmarks/p0_holdout_v1.json](benchmarks/p0_holdout_v1.json)）与 **5 题口径专项**（[benchmarks/p0_metric_choices.json](benchmarks/p0_metric_choices.json)）：前者全部为不带物理表名/列名的自然口语与繁简/英文单表问句（含 2 题精确行级 `expected_rows` 校验、9 题数值校验与 5 题红线拦截），历史实测 **16 / 16**；后者专项验证互斥业务口径的含糊澄清、明确直达与多轮恢复，已纳入 MySQL 集成测试 [tests/test_p0_evidence.py](tests/test_p0_evidence.py)（配置 `BIRD_MYSQL_HOST` 后执行；历史在线专项复测 **5 / 5**，本包 `out/` 随附主集与留出集的逐题实跑 JSON）。
 - **2 道未通过题**（诚实留档，不做绕过）：
   1. `F105`（口径歧义）：基准旧标注期待直接给出 F1 车队积分排名，系统按互斥口径规则强制先澄清“车手比赛积分”还是“车队官方积分”，未直接查库。
   2. `EF02`（回答落地拦截）：SQL 执行与数值结果均正确，但模型生成的文字回答未通过数值落地核验，系统主动拒答 `ungrounded_answer` 而不输出无依据文本。

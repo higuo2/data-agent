@@ -557,3 +557,110 @@ def test_markdown_bullet_number_is_not_negated_in_grounding():
     exe = {"ok": True, "columns": ["dim_0", "metric_0"], "rows": [["East", 100]]}
     assert check_answer_grounding("East\n- 100", [{"execution": exe}], [])["ok"]
     assert not check_answer_grounding("East\n-100", [{"execution": exe}], [])["ok"]
+
+
+def test_duplicate_buyer_rows_trigger_runtime_fanout_risk(tmp_path):
+    """P0-1 regression: a 1:N role_filter join must reject silent measure multiplication
+    if duplicate rows exist for the same fact key under the pinned role."""
+    import shutil
+    import sqlite3
+    from dataclasses import replace as dc_replace
+    from enterprise_data_agent.config import load_config
+    from enterprise_data_agent.plan import QueryExecutor, QueryPlanner, SemanticRequest
+
+    fixture_dir = ROOT / "testdata" / "fixture"
+    work_dir = tmp_path / "dup_buyer"
+    shutil.copytree(fixture_dir / "data", work_dir / "data")
+    shutil.copy2(fixture_dir / "catalog.json", work_dir / "catalog.json")
+
+    db_path = work_dir / "data" / "contracts.sqlite"
+    con = sqlite3.connect(db_path)
+    # Duplicate every BUYER row in contract_party so a naive join would double amounts.
+    cols = [row[1] for row in con.execute("PRAGMA table_info(contract_party)").fetchall()]
+    pk_col = cols[0]
+    other_cols = cols[1:]
+    buyer_rows = con.execute(
+        f"SELECT {', '.join(other_cols)} FROM contract_party WHERE party_role = 'BUYER'"
+    ).fetchall()
+    assert buyer_rows
+    placeholders = ", ".join("?" for _ in other_cols)
+    for idx, row in enumerate(buyer_rows, start=1):
+        con.execute(
+            f"INSERT INTO contract_party ({pk_col}, {', '.join(other_cols)}) VALUES (?, {placeholders})",
+            (f"DUP-BUYER-{idx}", *row),
+        )
+    con.commit()
+    con.close()
+
+    cat = Catalog.load(work_dir / "catalog.json", umodel_pack=ROOT / "models")
+    cfg = load_config(ROOT / "config/default.json")
+    planner = QueryPlanner(cat, cfg)
+    planned = planner.plan(
+        "按买方城市统计已签合同金额",
+        slots=SemanticRequest(metric_ids=("signed_contract_amount",), dimension_ids=("buyer_city",)),
+        execute=False,
+    )
+    assert planned.decision == "execute" and planned.plan is not None
+    # Verify independent execution catches the duplicate buyer rows as fanout_risk.
+    result = QueryExecutor(cat, cfg).execute(dc_replace(planned.plan))
+    assert not result["ok"]
+    assert "fanout_risk" in result["issues"]
+
+
+def test_validator_independently_rejects_stripped_metric_filter_and_candidate_metric():
+    """P1-1 regression: QueryPlanValidator must re-check certified metric filters and
+    reject candidate metrics even if an upstream plan is tampered with."""
+    import copy
+    from dataclasses import replace as dc_replace
+    from enterprise_data_agent.config import load_config
+    from enterprise_data_agent.plan import QueryPlanValidator, QueryPlanner, SemanticRequest
+
+    cat = Catalog.load(ROOT / "testdata/fixture/catalog.json", umodel_pack=ROOT / "models")
+    cfg = load_config(ROOT / "config/default.json")
+    planned = QueryPlanner(cat, cfg).plan(
+        "已签合同总金额是多少？",
+        slots=SemanticRequest(metric_ids=("signed_contract_amount",)),
+        execute=False,
+    )
+    assert planned.decision == "execute" and planned.plan is not None
+    validator = QueryPlanValidator(cat, cfg)
+    assert validator.validate(planned.plan).valid
+
+    # 1) Stripping certified status='SIGNED' filter must fail validation.
+    tampered_filters = tuple(
+        f for f in planned.plan.filters
+        if not (str(f.get("field_id") or "").endswith(".status") and str(f.get("value")) == "SIGNED")
+    )
+    assert len(tampered_filters) < len(planned.plan.filters)
+    stripped = validator.validate(dc_replace(planned.plan, filters=tampered_filters))
+    assert not stripped.valid
+    assert "metric_not_certified" in stripped.reasons
+
+    # 2) Marking the metric as candidate in ontology must fail validation.
+    cat_cand = copy.deepcopy(cat)
+    for m in cat_cand.ontology.get("metrics", []):
+        if m.get("id") == "signed_contract_amount":
+            m["status"] = "candidate"
+    cand_check = QueryPlanValidator(cat_cand, cfg).validate(planned.plan)
+    assert not cand_check.valid
+    assert "metric_not_certified" in cand_check.reasons
+
+
+def test_cli_validate_shell_invocation_does_not_import_agent():
+    """Layering check: running `cli validate` via real argv=None entrypoint must not import agent/."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "from enterprise_data_agent import cli; "
+        "sys.argv = ['cli', 'validate', '--pack', 'models', '--catalog', 'warehouse/catalog_coexist.json']; "
+        "rc = cli.main(); "
+        "assert rc == 0, rc; "
+        "loaded = [m for m in sys.modules if m == 'enterprise_data_agent.agent' or m.startswith('enterprise_data_agent.agent.')]; "
+        "assert not loaded, loaded"
+    )
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+    proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

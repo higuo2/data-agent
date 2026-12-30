@@ -327,21 +327,7 @@ def phrase_messages(settings: dict[str, Any], question: str, options: list[str])
     ]
 
 
-def load_env_file(path: Path) -> None:
-    """把 .env 里还没设置的变量放进环境。已有的环境变量保持不变。"""
-    if not path.is_file():
-        return
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-            value = value[1:-1]
-        if key and key not in os.environ:
-            os.environ[key] = value
+from ..config import load_env_file  # noqa: F401 (backward-compatible re-export)
 
 
 def open_model(config: dict[str, Any]) -> tuple[HttpModel | None, str | None]:

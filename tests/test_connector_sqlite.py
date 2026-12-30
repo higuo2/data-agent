@@ -84,6 +84,8 @@ def test_executor_and_linker_accept_a_fake_connector(catalog, config):
 
         def execute(self, sql, params=()):
             self.calls.append((sql, list(params)))
+            if "HAVING COUNT(*) > 1" in sql:
+                return ["1"], []
             return ["metric_0"], [(7,)]
 
     recorder = Recording()

@@ -224,14 +224,23 @@ class SqlRenderer:
             sql += " WHERE " + " AND ".join(where)
         return sql
 
-    def uniqueness_sql(self, plan: QueryPlan, catalog: Catalog, unique_key: str) -> tuple[str, list[Any]]:
+    def uniqueness_sql(
+        self,
+        plan: QueryPlan,
+        catalog: Catalog,
+        unique_key: str | tuple[str, ...] | list[str],
+    ) -> tuple[str, list[Any]]:
         engine = catalog.engine_for_system(plan.source_id)
         params: list[Any] = []
-        field = unique_key if "." in unique_key else f"{plan.fact.get('model_id')}.{unique_key}"
-        _, _, _, qref = self._qualified(field, plan, catalog, engine)
+        keys = [unique_key] if isinstance(unique_key, str) else list(unique_key)
+        qrefs = []
+        for item in keys:
+            field = item if "." in item else f"{plan.fact.get('model_id')}.{item}"
+            _, _, _, qref = self._qualified(field, plan, catalog, engine)
+            qrefs.append(qref)
         from_sql = self._from_where(plan, catalog, params, engine)
         sql = (
-            f"SELECT 1 {from_sql} GROUP BY {qref} "
+            f"SELECT 1 {from_sql} GROUP BY {', '.join(qrefs)} "
             f"HAVING COUNT(*) > 1 LIMIT 1"
         )
         return sql, params

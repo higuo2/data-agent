@@ -123,7 +123,11 @@ class QueryExecutor:
         if str(plan.query_mode or "").casefold() == "master_detail":
             return self._execute_master_detail(plan)
         if plan.unique_key:
-            probe = self._probe_unique_key(plan)
+            probe = self._probe_unique_key(plan, plan.unique_key)
+            if probe is not None:
+                return probe
+        elif self._needs_one_to_many_uniqueness_probe(plan):
+            probe = self._probe_fact_primary_key_uniqueness(plan)
             if probe is not None:
                 return probe
         sql, params = self.renderer.render(plan, self.catalog)
@@ -250,15 +254,40 @@ class QueryExecutor:
     def _query(self, target: Any, sql: str, params: list[Any]) -> tuple[list[str], list[tuple]]:
         return self._connector_for(target).execute(sql, params)
 
-    def _probe_unique_key(self, plan: QueryPlan) -> dict[str, Any] | None:
-        sql, params = self.renderer.uniqueness_sql(plan, self.catalog, str(plan.unique_key))
+    def _needs_one_to_many_uniqueness_probe(self, plan: QueryPlan) -> bool:
+        """Any aggregate plan joining a 1:N edge (even with role_filter/current_filter)
+        must verify at runtime that the join restores at most one row per fact key."""
+        if str(plan.query_mode or "").casefold() != "aggregate" or not plan.joins:
+            return False
+        rels = self.validator.relationships_by_id
+        for join in plan.joins:
+            rel = rels.get(str(join.get("relationship_id") or ""))
+            if rel and str(rel.get("cardinality") or "").casefold() == "one_to_many":
+                return True
+        return False
+
+    def _probe_fact_primary_key_uniqueness(self, plan: QueryPlan) -> dict[str, Any] | None:
+        table = self._fact_table(plan)
+        pk_cols = [col.name for col in table.columns if col.primary_key]
+        if not pk_cols:
+            return {
+                "ok": False,
+                "issues": ["fanout_risk"],
+                "details": [f"cannot prove 1:N join uniqueness: fact {table.ref!r} declares no primary key"],
+            }
+        key: str | list[str] = pk_cols[0] if len(pk_cols) == 1 else pk_cols
+        return self._probe_unique_key(plan, key)
+
+    def _probe_unique_key(self, plan: QueryPlan, unique_key: str | list[str] | None = None) -> dict[str, Any] | None:
+        key = unique_key if unique_key is not None else str(plan.unique_key)
+        sql, params = self.renderer.uniqueness_sql(plan, self.catalog, key)
         table = self._fact_table(plan)
         _, rows = self._query(table.target, sql, params)
         if rows:
             return {
                 "ok": False,
                 "issues": ["fanout_risk"],
-                "details": [f"unique_key {plan.unique_key!r} is not unique after filters"],
+                "details": [f"unique_key {key!r} is not unique after filters/joins"],
             }
         return None
 

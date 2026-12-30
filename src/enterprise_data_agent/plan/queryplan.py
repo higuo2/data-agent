@@ -452,6 +452,54 @@ class QueryPlanValidator:
             if mgrain and fact is not None and not _grain_compatible(mgrain, fact.grain):
                 issues.append(PlanIssue(ISSUE_GRAIN_MISMATCH, f"{path}.metric_id",
                                         f"metric grain {mgrain!r} conflicts with fact grain {fact.grain!r}"))
+            mstatus = str(metric.get("status") or "").casefold()
+            if mstatus.startswith("candidate"):
+                issues.append(PlanIssue(ISSUE_METRIC_NOT_CERTIFIED, f"{path}.metric_id",
+                                        f"metric {metric_id!r} status {metric.get('status')!r} is not certified"))
+            self._validate_metric_filters(plan, metric, fact_ref, path, issues)
+
+    def _validate_metric_filters(
+        self,
+        plan: QueryPlan,
+        metric: dict[str, Any],
+        fact_ref: str,
+        path: str,
+        issues: list[PlanIssue],
+    ):
+        """Re-verify every certified filter declared on a metric is present in plan.filters."""
+        for raw in metric.get("filters") or []:
+            parsed = parse_declared_filter(str(raw).strip())
+            if parsed is None:
+                issues.append(PlanIssue(
+                    ISSUE_METRIC_NOT_CERTIFIED,
+                    f"{path}.filters",
+                    f"metric {metric.get('id')!r} declares unsupported certified filter {raw!r}",
+                ))
+                continue
+            field = str(parsed.get("field") or parsed["column"])
+            expected_field = field if field.count(".") == 2 else f"{fact_ref}.{parsed['column']}"
+            expected_op = str(parsed["op"]).casefold()
+            expected_val = parsed["value"]
+            matched = False
+            for f in plan.filters:
+                if str(f.get("field_id") or "") != expected_field:
+                    continue
+                if str(f.get("op") or "").casefold() != expected_op:
+                    continue
+                if expected_op == "in":
+                    actual = f.get("value")
+                    if isinstance(actual, list) and {str(v) for v in actual} == {str(v) for v in expected_val}:
+                        matched = True
+                        break
+                elif str(f.get("value")) == str(expected_val):
+                    matched = True
+                    break
+            if not matched:
+                issues.append(PlanIssue(
+                    ISSUE_METRIC_NOT_CERTIFIED,
+                    f"{path}.filters",
+                    f"missing certified metric filter {raw!r} on {expected_field!r}",
+                ))
 
     def _validate_joins(self, plan: QueryPlan, issues: list[PlanIssue]):
         fact_ref = plan.fact.get("model_id") or ""
@@ -593,6 +641,15 @@ class QueryPlanValidator:
             if dim_id and dim_id not in self.dimensions_by_id:
                 issues.append(PlanIssue(ISSUE_UNKNOWN_FIELD, f"{path}.dimension_id",
                                         f"dimension {dim_id!r} not declared in the ontology"))
+            elif dim_id:
+                dim_def = self.dimensions_by_id[dim_id]
+                dstatus = str(dim_def.get("status") or "").casefold()
+                if dstatus.startswith("candidate"):
+                    issues.append(PlanIssue(
+                        ISSUE_UNKNOWN_FIELD,
+                        f"{path}.dimension_id",
+                        f"dimension {dim_id!r} status {dim_def.get('status')!r} is not certified",
+                    ))
 
     def _approved_plan_tables(self, plan: QueryPlan) -> set[str]:
         """Tables a plan may reference: the fact plus approved join targets."""

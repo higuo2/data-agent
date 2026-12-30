@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from .catalog import Catalog, validate_pack
-from .config import load_config
+from .config import load_config, load_env_file
 from .onboard import (
     catalog_from_sources,
     enrich_catalog_descriptions,
@@ -76,8 +76,6 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if argv is None:
-        from .agent.model import load_env_file
-
         load_env_file(Path.cwd() / ".env")
     args = parser.parse_args(argv)
     if args.command == "profile":
@@ -262,8 +260,6 @@ def _profile(
     catalog = Catalog.load(catalog_path, require_ontology=False)
     client = None
     if enrich:
-        from .agent.model import load_env_file
-
         load_env_file(Path.cwd() / ".env")
         client, err = _open_enrich_model(config)
         if err or client is None:
