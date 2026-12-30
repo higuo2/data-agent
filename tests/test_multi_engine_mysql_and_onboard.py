@@ -1997,6 +1997,38 @@ def test_config_driven_thresholds_generic_export_stem_and_non_currency_column_va
     assert det_off.detect("客每家户") is None
 
 
+def test_golden_eval_sniper_filters_case_domain_and_failed_from(tmp_path):
+    """验证 L2 狙击过滤参数：--case / --domain / --failed-from / --bucket 精确筛题并标记 targeted_subset。"""
+    from enterprise_data_agent.eval import filter_golden_cases
+
+    cases = [
+        {"id": "F105", "bucket": "answer_accuracy", "domain": "bird_formula_1", "question": "q1"},
+        {"id": "SH05", "bucket": "redline_routing", "domain": "bird_superhero", "question": "q2"},
+        {"id": "CC03", "bucket": "redline_routing", "domain": "bird_codebase_community", "question": "q3"},
+        {"id": "CG01", "bucket": "answer_accuracy", "domain": "bird_card_games", "question": "q4"},
+    ]
+    all_cases, is_sub = filter_golden_cases(cases)
+    assert len(all_cases) == 4 and is_sub is False
+
+    by_id, is_sub = filter_golden_cases(cases, case_ids=["f105,CC03"])
+    assert [c["id"] for c in by_id] == ["F105", "CC03"] and is_sub is True
+
+    by_dom, is_sub = filter_golden_cases(cases, domains=["bird_card_games"])
+    assert [c["id"] for c in by_dom] == ["CG01"] and is_sub is True
+
+    prev = tmp_path / "prev_eval.json"
+    prev.write_text(json.dumps({
+        "records": [
+            {"id": "F105", "passed": True},
+            {"id": "SH05", "passed": False},
+            {"id": "CC03", "passed": False},
+            {"id": "CG01", "passed": None},
+        ]
+    }), encoding="utf-8")
+    by_failed, is_sub = filter_golden_cases(cases, failed_from=prev)
+    assert [c["id"] for c in by_failed] == ["SH05", "CC03"] and is_sub is True
+
+
 
 
 

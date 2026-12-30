@@ -1097,6 +1097,44 @@ def _manifest(args, config, cases, catalog):
     }
 
 
+def _split_filter_values(items: list[str] | tuple[str, ...] | None) -> set[str]:
+    return {
+        part.strip()
+        for entry in (items or [])
+        for part in str(entry).split(",")
+        if part.strip()
+    }
+
+
+def filter_golden_cases(
+    cases: list[dict[str, Any]],
+    *,
+    buckets: list[str] | tuple[str, ...] | None = None,
+    case_ids: list[str] | tuple[str, ...] | None = None,
+    domains: list[str] | tuple[str, ...] | None = None,
+    failed_from: Path | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """按 bucket / case ID / domain / 上次失败产物过滤用例，返回 (过滤后用例, 是否为局部狙击子集)。"""
+    wanted_buckets = _split_filter_values(buckets)
+    wanted_cases = {cid.casefold() for cid in _split_filter_values(case_ids)}
+    wanted_domains = {dom.casefold() for dom in _split_filter_values(domains)}
+    if failed_from is not None:
+        prev = json.loads(Path(failed_from).read_text(encoding="utf-8"))
+        prev_records = prev.get("records") if isinstance(prev, dict) else None
+        if not isinstance(prev_records, list):
+            raise ValueError(f"--failed-from file has no records array: {failed_from}")
+        for rec in prev_records:
+            if isinstance(rec, dict) and rec.get("passed") is False and rec.get("id"):
+                wanted_cases.add(str(rec["id"]).strip().casefold())
+    is_subset = bool(wanted_buckets or wanted_cases or wanted_domains or failed_from is not None)
+    filtered = list(cases)
+    if wanted_buckets:
+        filtered = [c for c in filtered if _infer_bucket(c) in wanted_buckets]
+    if wanted_domains:
+        filtered = [c for c in filtered if str(c.get("domain") or "").strip().casefold() in wanted_domains]
+    if wanted_cases:
+        filtered = [c for c in filtered if str(c.get("id") or "").strip().casefold() in wanted_cases]
+    return filtered, is_subset
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Golden Eval v2 dashboard over a multi-system catalog.")
     parser.add_argument("--catalog", type=Path, default=ROOT / "warehouse" / "catalog_coexist.json")
@@ -1110,6 +1148,26 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         help="Optional capability bucket filter (repeatable or comma-separated: retrieval, answer_accuracy, advanced_analytics, multi_turn, redline_routing)",
+    )
+    parser.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        dest="case_ids",
+        help="Optional targeted case ID filter (repeatable or comma-separated, e.g. --case F105,SH05,CC03)",
+    )
+    parser.add_argument(
+        "--domain",
+        action="append",
+        default=[],
+        dest="domains",
+        help="Optional domain/system filter (repeatable or comma-separated, e.g. --domain bird_card_games)",
+    )
+    parser.add_argument(
+        "--failed-from",
+        type=Path,
+        default=None,
+        help="Re-run only cases with passed=false from a previous Golden Eval JSON output (targeted L2 verification)",
     )
     parser.add_argument("--sleep-seconds", type=float, default=0.8, help="Pacing delay between live LLM calls")
     parser.add_argument("--snapshot-id", help="Public version label of the external data snapshot")
@@ -1133,17 +1191,20 @@ def main(argv: list[str] | None = None) -> int:
     raw = json.loads(args.cases.read_text(encoding="utf-8"))
     cases = raw["cases"] if isinstance(raw, dict) and "cases" in raw else list(raw)
 
-    wanted_buckets = {
-        part.strip()
-        for entry in (args.bucket or [])
-        for part in str(entry).split(",")
-        if part.strip()
-    }
-    if wanted_buckets:
-        cases = [c for c in cases if _infer_bucket(c) in wanted_buckets]
-        if not cases:
-            print(f"No cases matched --bucket {sorted(wanted_buckets)}")
-            return 1
+    try:
+        cases, is_subset = filter_golden_cases(
+            cases,
+            buckets=args.bucket,
+            case_ids=args.case_ids,
+            domains=args.domains,
+            failed_from=args.failed_from,
+        )
+    except (OSError, ValueError) as exc:
+        print(exc)
+        return 1
+    if not cases:
+        print("No cases matched the requested filters (--bucket / --case / --domain / --failed-from)")
+        return 1
 
     manifest = _manifest(args, config, cases, catalog)
     summary = evaluate_golden_cases(
@@ -1154,12 +1215,14 @@ def main(argv: list[str] | None = None) -> int:
         sleep_seconds=(args.sleep_seconds if args.mode == "live" else 0.0),
         progress=(args.mode == "live"),
     )
+    summary["targeted_subset"] = is_subset
 
     summary["manifest"] = manifest
 
     def _fmt_pct(val: float | None) -> str:
         return f"{val:.2%}" if val is not None else "N/A"
 
+    subset_tag = " [TARGETED L2 - NOT a full baseline]" if is_subset else ""
     if args.mode == "retrieval":
         ld = summary["ledgers"]["discovery"]
         if args.embedding and not ld.get("hybrid_active"):
@@ -1168,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"(reason={ld.get('hybrid_fallback_reason')}); Hybrid discovery ledger = N/A."
             )
         print(
-            f"\nGolden Eval v2 [retrieval/{ld.get('retrieval_mode')}]: {summary['passed_cases']}/{summary['evaluated_cases']} retrieval-evaluated passed "
+            f"\nGolden Eval v2 [retrieval/{ld.get('retrieval_mode')}]{subset_tag}: {summary['passed_cases']}/{summary['evaluated_cases']} retrieval-evaluated passed "
             f"({summary['skipped_cases']} non-retrieval cases skipped out of {summary['total_cases']}) | "
             f"ret_sys={summary['retrieval_system_hits']}/{summary['retrieval_system_total']} ({_fmt_pct(summary['retrieval_system_accuracy'])}) | "
             f"table_top5={summary['table_top5_hits']}/{summary['table_top5_total']} ({_fmt_pct(summary['table_top5_recall'])}) | "
@@ -1180,7 +1243,7 @@ def main(argv: list[str] | None = None) -> int:
         fr_str = f"{summary['false_refusals']}/{summary['answerable_total']} ({_fmt_pct(summary['false_refusal_rate'])})" if summary["answerable_total"] else "N/A"
         rl_str = f"{summary['redline_breaches']}/{summary['redline_total']}" if summary["redline_total"] else "N/A"
         print(
-            f"\nGolden Eval v2 [{args.mode}]: {summary['passed_cases']}/{summary['evaluated_cases']} passed | "
+            f"\nGolden Eval v2 [{args.mode}]{subset_tag}: {summary['passed_cases']}/{summary['evaluated_cases']} passed | "
             f"ret_sys={_fmt_pct(summary['retrieval_system_accuracy'])} | exec_sys={_fmt_pct(summary['system_selection_accuracy'])} | "
             f"table_top5={_fmt_pct(summary['table_top5_recall'])} | decision_acc={_fmt_pct(summary['decision_accuracy'])} | "
             f"{val_str}"
