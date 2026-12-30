@@ -305,7 +305,7 @@ def _agent_config(config: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(feedback, list) or any(not str(item).strip() for item in feedback):
         raise ValueError("config.agent.refusal_feedback_reasons must be a list of reasons")
     if any(str(item).strip() == "fanout_risk" for item in feedback):
-        # fanout_risk 按 AGENTS.md 必须澄清或停止，永远不可喂回重试。
+        # fanout_risk 必须澄清或停止，永远不可喂回重试。
         raise ValueError("config.agent.refusal_feedback_reasons must not include fanout_risk")
     max_history = int(raw.get("max_history_turns", 5))
     if not 0 <= max_history <= 20:

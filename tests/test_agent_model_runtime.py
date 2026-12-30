@@ -110,7 +110,7 @@ def test_persistent_invalid_top_n_stops_bounded(catalog, config):
 
 def test_system_mismatch_is_retriable_and_can_recover(catalog, config):
     # live 实测 Q038 三次复发：模型选错 system_id 被整轮终止。系统选择属于
-    # AGENTS.md 允许的重试字段：清掉错选的 system_id 后让模型重交，有界于 max_steps。
+    # 允许重试的字段：清掉错选的 system_id 后让模型重交，有界于 max_steps。
     result = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "去年签署的合同总金额是多少？",
@@ -899,7 +899,7 @@ def test_refusal_feedback_reasons_are_config_driven(catalog, config):
 
 
 def test_refusal_feedback_never_allows_fanout_risk(catalog, config):
-    # fanout_risk 按 AGENTS.md 必须澄清或停止，配置也不许把它放进可恢复集合。
+    # fanout_risk 必须澄清或停止，配置也不许把它放进可恢复集合。
     cfg = copy.deepcopy(config)
     cfg["agent"]["refusal_feedback_reasons"] = ["insufficient_evidence", "fanout_risk"]
     with pytest.raises(ValueError, match="fanout_risk"):
@@ -2340,7 +2340,7 @@ def test_role_clarify_never_model_chosen_retired_in_values_and_include_mapping(c
 
     coexist_cat = Catalog.load(ROOT / "warehouse" / "catalog_coexist.json", umodel_pack=ROOT / "models")
 
-    # 1) AGENTS.md 第 5 条红线：角色澄清恢复轮用户回「随便」，即使模型强填 buyer_city 也绝不代选执行！
+    # 1) 角色歧义规则：角色澄清恢复轮用户回「随便」，即使模型强填 buyer_city 也绝不代选执行！
     role_first = DataAgent(catalog, _enabled(config), FakeModel([
         ToolChoice("submit_semantic_query", {
             "question": "按城市统计已签合同金额",
