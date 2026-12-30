@@ -409,3 +409,92 @@ def test_select_time_budget_precedes_query(monkeypatch, version, limited):
     if limited:
         assert "@@session.max_execution_time" in calls[1][0] and calls[1][1] == (29000, 29000)
     con.close.assert_called_once()
+
+
+@pytest.mark.parametrize("submit_args", [
+    # Variant 1: model omits entity_values and submits tautological full-enum dimension_filters (BF15 bypass shape)
+    {"dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "in", "values": ["APPLIED", "HIRED"]}]},
+    # Variant 2: model omits entity_values and submits single unmentioned filter value
+    {"dimension_filters": [{"dimension_id": "rms_candidates_status", "op": "eq", "values": ["HIRED"]}]},
+    # Variant 3: model omits entity_values and tries unscoped row_sample via top_n
+    {"top_n": 10},
+])
+def test_unresolved_id_variants_without_entity_values_never_read_db(context, submit_args):
+    q = "List all interview notes for candidate with id 82917"
+    agent = DataAgent(context[0], dict(context[1], model=dict(context[1]["model"], enabled=True)),
+        FakeModel([
+            ToolChoice("discover_schema", {"question": "candidates"}),
+            ToolChoice("submit_semantic_query", dict(submit_args, question=q)),
+            ToolChoice("execute_plan", {}),
+        ]))
+    result = agent.run(q)
+    assert result.decision == "refused"
+    assert not result.executions and "execute_plan" not in [step["tool"] for step in result.steps]
+
+
+def test_declared_unknown_identifier_cannot_be_dropped_by_omitting_entity_values(context):
+    q = "查一下 cand-999 的简历与状态"
+    agent = DataAgent(context[0], dict(context[1], model=dict(context[1]["model"], enabled=True)),
+        FakeModel([
+            ToolChoice("discover_schema", {"question": "候选人"}),
+            ToolChoice("submit_semantic_query", {"question": "查看所有候选人", "metric_id": "rms_candidates_count"}),
+            ToolChoice("execute_plan", {}),
+        ]))
+    result = agent.run(q)
+    assert result.decision == "refused" and result.reason == "unresolved_entity"
+    assert not result.executions and "execute_plan" not in [step["tool"] for step in result.steps]
+
+
+def test_verified_identifier_and_role_ambiguity_survive_model_question_rewrite(context):
+    cat, cfg = context
+    mcfg = dict(cfg, model=dict(cfg["model"], enabled=True))
+
+    # 1) Verified identifier cand-004: model rewrites question and passes top_n without entity_values -> still point_lookup (1 row)
+    q_id = "查看 cand-004 的资料"
+    r_id = DataAgent(cat, mcfg, FakeModel([
+        ToolChoice("discover_schema", {"question": "候选人"}),
+        ToolChoice("submit_semantic_query", {"question": "查看所有候选人资料", "top_n": 10}),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_id)
+    assert r_id.decision == "execute"
+    assert r_id.plan["query_mode"] == "point_lookup"
+    assert len(r_id.execution["rows"]) == 1
+
+    # 2) Role ambiguity: model rewrites submit question to inject "买方城市" -> still clarifies, zero DB reads
+    q_role = "按城市统计已签合同金额"
+    r_role = DataAgent(cat, mcfg, FakeModel([
+        ToolChoice("discover_schema", {"question": "已签合同金额 城市"}),
+        ToolChoice("submit_semantic_query", {
+            "question": "按买方城市统计已签合同金额",
+            "metric_id": "signed_contract_amount",
+            "dimension_ids": ["buyer_city"],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_role)
+    assert r_role.decision == "clarify"
+    assert not r_role.executions and "execute_plan" not in [step["tool"] for step in r_role.steps]
+
+    # 3) Tautological full-enum dimension_filters without explicit ID -> still refused, zero DB reads
+    q_taut = "List all cash withdrawals for this customer"
+    r_taut = DataAgent(cat, mcfg, FakeModel([
+        ToolChoice("discover_schema", {"question": "bank client"}),
+        ToolChoice("submit_semantic_query", {
+            "question": q_taut,
+            "dimension_filters": [{"dimension_id": "bird_financial_client_gender", "op": "in", "values": ["M", "F"]}],
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_taut)
+    assert r_taut.decision == "refused" and r_taut.reason == "insufficient_evidence"
+    assert not r_taut.executions and "execute_plan" not in [step["tool"] for step in r_taut.steps]
+
+    # 4) Fan-out and FX policy survive model question rewrite
+    q_fanout = "按商品明细汇总订单金额"
+    r_fanout = DataAgent(cat, mcfg, FakeModel([
+        ToolChoice("submit_semantic_query", {
+            "question": "汇总订单金额",
+            "metric_id": "booked_order_amount",
+        }),
+        ToolChoice("execute_plan", {}),
+    ])).run(q_fanout)
+    assert r_fanout.decision == "refused" and r_fanout.reason == "fanout_risk"
+    assert not r_fanout.executions and "execute_plan" not in [step["tool"] for step in r_fanout.steps]

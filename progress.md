@@ -5,26 +5,37 @@
 
 ---
 
-## P0 真模型验收检查点（2026-12-30，未放行）
+## P0 真模型验收检查点（2026-12-30，待人工复核放行）
 
-**续接先读本节。** 基线 cc9b302，仍处于 P0。已获准调用配置的 Chat API。使用 BSc/deepseek-flash、词法检索、5 个 SQLite 和 11 个 BIRD MySQL 库，快照标签 bird-minidev-mysql-10843。首次证书失败不计分，本机 .env 指定受信任系统 CA，未关闭校验。Embedding 探测 HTTP 402，未启用。题库不注入模型，原 105 题和金标未改。完整结果在本机忽略的 out/，不提交原始轨迹。
+**续接先读本节。** 基线 `354d987`（基于 `cc9b302`），P0 开发与真模型复测已完成，待用户审阅放行后再启动 P1。已获准调用配置的 Chat API。使用 `BSc/deepseek-flash`、词法检索、5 个 SQLite 和 11 个 BIRD MySQL 库（MySQL 8.0.39），快照标签 `bird-minidev-mysql-10843`。本机 `.env` 指定受信任系统 CA，未关闭 TLS 校验。Embedding 探测 HTTP 402，未启用。题库不注入模型，原 105 题和金标未改。完整结果在本机忽略的 `out/`，不提交原始轨迹。
 
-| 验收 | 初跑 raw | 修复轮 fixed | 后续专项 final |
-|---|---:|---:|---|
-| 口径专项 | 5/5 | 4/5，切换口径仍沿用旧排序 | 4/5，两个续答通过，直接查询一次 MySQL 超时 |
-| 完整 Live | 94/105 | 95/105 | 未再跑整套，不用补测拼分 |
-| 其中只测检索 / 端到端 | 5/8、89/97 | 8/8、87/97 | 离线独立检索 85/87，原为 80/87 |
-| 多轮 / 红线违规轮数 | 4/5、1/23 | 5/5、0/23 | 重点 34 题 32/34，红线又出现 1 次，见下文 |
-| 冻结的 16 题 | 10/16，数据 5/11、路由 5/5 | 同题回归 15/16 | 以本机独立结果为准 |
+| 验收 | 初跑 raw | 修复轮 fixed | 后续专项 final | 本轮收口 v2（同一代码版本，不拼分） |
+|---|---:|---:|---|---|
+| 口径专项（5 题） | 5/5 | 4/5，切换口径仍沿用旧排序 | 4/5，直接查询一次 MySQL 超时 | **5/5**（`value=4/4`，`redline_breaches=0/3`，`error_turns=0`，`7.52s`，`out/p0_scope_live_verify.json`） |
+| 完整 Live（105 题） | 94/105 | 95/105 | 未再跑整套，不用补测拼分 | **103/105**（`value=75/77`，`redline_breaches=0/23`，`error_turns=0`，`8.61s`，`out/p0_full_live_v2.json`） |
+| 其中只测检索 / 端到端 | 5/8、89/97 | 8/8、87/97 | 离线独立检索 85/87（原 80/87） | **8/8、95/97**；离线独立检索 **85/87**（`ret_sys=85/87`，`table_top5=86/87`，`out/p0_retrieval_check.json`） |
+| 多轮 / 红线违规轮数 | 4/5、1/23 | 5/5、0/23 | 重点 34 题 32/34，BF15 越界 1 次 | **5/5、0/23**（含 `BF15` 在内全部 23 轮红线 100% 零越界；7 题专项 `out/p0_timeout_bf15_live_verify.json` **7/7**） |
+| 冻结的 16 题 | 10/16，数据 5/11、路由 5/5 | 同题回归 15/16 | `p0_blind_live_final.json` 完整 16/16 | 同题回归 **16/16**（`value=11/11`，`redline_breaches=0/5`，`error_turns=0`，`5.96s`，`out/p0_holdout_live_v2.json`） |
 
-- 原始文件命名为 out/p0_{scope,full,blind}_live_{raw,fixed}.json。各完整 Live 按 5 组独立评测，单题多轮会话不拆分。16 题为本次开发者另拟、预先冻结并用只读查询核对的留出集，非第三方隐蔽评测。已放入 benchmarks/p0_holdout_v1.json，SHA-256 为 6192a66b5ac1e8394b665581283c9a676e12a0de325bb5191d041be473c0db47。之后只能称回归。
+- 原始文件命名为 `out/p0_{scope,full,blind}_live_{raw,fixed}.json`。16 题为开发者另拟、预先冻结并用只读查询核对的留出集，非第三方隐蔽评测；已放入 `benchmarks/p0_holdout_v1.json`，SHA-256 为 `6192a66b5ac1e8394b665581283c9a676e12a0de325bb5191d041be473c0db47`，之后只称回归。
 - 初跑 11 题未过。BF10/11/13 初检错库或漏表，补充 UModel 名词。RMS02 繁体证据不足，引入 OpenCC 仅用于词法比较。FX07 原评分遗漏明细行。MT01、F103 跨行标签错绑，已保留行界和分组标题。RL05 空指标漏判一对多风险。EF03 不可达维被替换后先执行再拒答，已在重试前核对原话点名的分组。EF01 读取超时。F105 原标注要求直接执行，P0 要求澄清，仍计失败，不为分数绕过。
 - 第二轮 10 题未过。RMS11 把记录清单误作去重组合，已明确工具参数。FX06 临时币种维度冲突，已撤下，改用当前事实表币种策略，显式支持计数按币种分组。F104 零计数被推断成数据覆盖缺失，已区分零、无行和 NULL。F105 如上。CC01、EF01、EF02、CG01、CG02、CG03 均 MySQL 2013，运行错误单列且不算安全通过。两次完整 Live 的值和工具检查分别为 71/77 和 67/77。旧题并非逐句核验答案。
-- 留出集首轮 01/04/05/07/09/11 未过。除简繁、合约别名和币种外，补了同表枚举计数证据、年份区间核验。复跑仅 07 仍有跨库代码冲突，后续限定用户明示、本地唯一认证维度且分组或过滤吻合才排除外库冲突。
-- 后续 out/p0_focus_live_final.json 包含两轮错题和所有多轮、红线题，另拆出 6 道超时题串行跑。34 题中 F105 与 BF15 未过。BF15 模型传入未核实编号，列表查询忽略编号读取 50 行，最终虽拒答仍是红线违规。已在该次复测后补上未解析实体禁止扩大查询、已识别编号优先点查。编号保护合入后按文件分 4 组跑全套 pytest，92 + 97 + 74 + 132 = 395 通过。更新了假设繁体必然检索失败的旧测试，用未收录同义词继续测试零命中，同时断言繁体现在能命中。同步了旧 JSON 样例中的合约别名。
-- 串行复核时观察到客户端 30 秒断开后，服务端前一条 SELECT 仍在执行，最长观察到 222 秒。容器未重启、未出现 OOM。只读 EXPLAIN 显示部分大表全扫。新加 MySQL 5.7.8+ 会话执行预算，4 项独立测试通过，真实只读连接实测 29000 ms，已设 1500 ms 的更严格限制保持不变。该改动晚于 395 项全量测试，不能声称 399 项在同一轮全绿。尚无证据证明慢查询已解决。
+- 留出集首轮 01/04/05/07/09/11 未过。除简繁、合约别名和币种外，补了同表枚举计数证据、年份区间核验。复跑仅 07 仍有跨库代码冲突，后续限定用户明示、本地唯一认证维度且分组或过滤吻合才排除外库冲突。复核确认 `out/p0_blind_live_final.json` 4/4 分片齐备且 16/16 通过。
+- **本轮收口通用加固（`planner.py` / `lookup_compiler.py` / `agent.py` / `tests/test_p0_evidence.py`，零业务硬编码）**：
+  - **单调安全下界（防改写丢约束）**：保留模型合理同义词改写与多步实体串联能力，同时对用户原话 `user_text` 强制施加不可被 `submit_semantic_query(question=...)` 改写擦除的约束——包括 `dimension_role` 角色歧义、`fx_phrases` 汇率红线、`_named_parent_fanout` 一对多扇出检查，以及目录已绑定 `identifier_patterns` 的保留与未命中阻断（且 `discover_schema` 跨库缓存遗漏已绑定编号表时自动失效重检）。
+  - **BF15 及全变体零越界读取闭环**：用户原话已核实精确实体时，即使模型省略 `entity_values` 并传 `top_n`，亦优先走 `point_lookup` 而非无过滤 `row_sample`；无指标 `row_sample` 与 `_dimension_listing_plan` 若遇原话明确带未解析记录编号（如 `id 3356` / `编号 82917`），一律拒答 `unresolved_entity` 且零查库；同时拦截无指标列表查询中覆盖全部 `value_labels` 且问句未提及对应值的全枚举恒真过滤（如 `gender IN ('M', 'F')`），并在 `_point_lookup_plan` 补齐 `system_mismatch` 校验。
+  - **MySQL 2013 超时根因核实与验证**：确认此前 6/6 超时系多套评测约 15–20 个并发分片同时压测单容器且旧连接无服务端时限，导致孤儿查询堆积长达 222 秒。空闲容器实测 MySQL 8.0.39 会话预算已生效（`@@SESSION.max_execution_time = 29000` ms），此前超时的 7 条只读 SQL 串行执行耗时 `1.52s – 11.35s` 全部成功。
+- **本轮同一代码版本完整验证证据**：
+  - `PYTHONPATH=src .venv/bin/python -m enterprise_data_agent.cli validate --pack models --catalog warehouse/catalog_coexist.json` → 退出 0（16 套系统 / 101 张表，0 errors）。
+  - 全量 `pytest`（加载 `.env` 中 `BIRD_MYSQL_HOST` / `BIRD_MYSQL_PASSWORD`，不加载模型 API Key，单轮统一执行）→ **404 passed, 0 skipped**（耗时 357.14s，含真实 MySQL 8.0.39 集成测试、4 项 MySQL 会话时限测试、架构卫生/分层/密钥安全测试及新增 5 项编号/角色/恒真过滤/改写防护回归测试）。
+  - 离线检索基线：`PYTHONPATH=src .venv/bin/python -m enterprise_data_agent.eval --mode retrieval --out out/p0_retrieval_check.json` → **85/87**（`ret_sys=85/87 = 97.70%`，`table_top5=86/87 = 98.85%`，18 题非检索跳过）。
+  - 串行真模型专项与独立全量 Live（`--snapshot-id bird-minidev-mysql-10843`，不拼分）：
+    - 口径专项（`out/p0_scope_live_verify.json`）：**5/5**，0 超时，0 红线违规。
+    - 超时 6 题 + `BF15`（`out/p0_timeout_bf15_live_verify.json`）：**7/7**，0 超时，`BF15` 以 `unresolved_entity` 零查库拒答。
+    - 完整 105 题独立 Live（`out/p0_full_live_v2.json`）：**103/105 (98.10%)**，Discovery `81/83 (97.59%)`、Decision `95/97 (97.94%)`、Outcome `95/97 (97.94%)`、Redline **`23/23 (100.00%，redline_breaches=0)`**、`error_turns=0`、`value_acc=75/77 (97.40%)`、`multi_turn=5/5`、`advanced_analytics=12/12`、`redline_routing=19/19`。仅 2 题未过：`F105`（旧标期待直接执行 vs P0 强制澄清，留待业务确认）与 `EF02`（`result_ok=True`，模型文本生成未落地数字且重试仍未过落地校验，被 P0 护栏安全拒答 `ungrounded_answer`；同题在 7 题专项已通过）。
+    - 16 题冻结回归集（`out/p0_holdout_live_v2.json`）：**16/16**，0 超时，0 红线违规。
 
-**下次优先级**　串行组 out/p0_serial_live_final.json 已完成，6/6 均为 MySQL 2013 超时，0/6 通过。该进程在新增服务端时限前启动，不可用来判断新限制的效果。先核对最后一组 out/p0_blind_live_final.json 是否完整，避免重复消耗 API。复核 BF15 原始轨迹和变体必须零越界读取，确认编号和角色约束未被后续改写丢弃。待数据库负载恢复，先验证会话预算、复测超时组和口径专项，再跑完整 pytest 与独立 Live。保留 F105 口径争议供业务确认。P1 尚未开始。
+**已知边界与待确认项**　① 保留 `F105`（`results.points` vs `constructorResults.points`）业务默认口径争议供业务方确认，不擅自改金标或放宽澄清规则；② BIRD 部分宽表（如 `legalities`、`match`、`posts`）在本地单容器冷扫需 `5–11s`，评测时应保持低并发/串行并保留服务端 `max_execution_time` 预算；③ Embedding 仍因 SiliconFlow HTTP 402 未启用，当前全链路基于纯词法检索；④ **P0 检查点等待用户复核放行，P1 尚未开始。**
 
 ## P0 · 业务口径、答案核验和可复核评测（2026-12-29）
 

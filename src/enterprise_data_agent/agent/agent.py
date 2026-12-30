@@ -1004,6 +1004,7 @@ class DataAgent:
         elif self._session.semantic_request:
             request = SemanticRequest.from_json(self._session.semantic_request)
         question = str(arguments["question"])
+        auth_question = self._turn.user_input or question
         if self._session.pending_clarification and self._turn.user_input:
             # 澄清恢复轮次始终把用户本轮原话交给 planner._resume，防止模型改写回原问句吞掉用户回复。
             question = self._turn.user_input
@@ -1012,6 +1013,9 @@ class DataAgent:
             request, bool(self._turn.executions), self.planner.metrics_by_id, self.planner.dimensions_by_id,
         )
         use_located = self._turn.discovered_question == question and self._turn.located_question == question
+        if use_discovered and self._discovered_misses_bound_identifier(auth_question):
+            use_discovered = False
+            use_located = False
         result: PlanningResult = self.planner.plan(
             question,
             execute=False,
@@ -1068,6 +1072,22 @@ class DataAgent:
                 inspected=result.preflight,
             )
         return payload
+
+    def _discovered_misses_bound_identifier(self, text: str) -> bool:
+        """若用户原话命中目录声明的绑定 identifier_patterns 而当前 discover_schema 缓存未覆盖目标表，禁止复用缓存以免遗漏实体链接。"""
+        import re
+
+        cand_refs = {str(getattr(c, "ref", "") or "") for c in (self._turn.discovered_candidates or [])}
+        for item in self.catalog.ontology.get("identifier_patterns") or []:
+            bound = resolve_identifier_table(item) if item.get("table") and item.get("column") else ""
+            if not bound or bound in cand_refs:
+                continue
+            try:
+                if re.search(str(item["regex"]), text or "", re.I):
+                    return True
+            except (KeyError, re.error):
+                continue
+        return False
 
     def _tool_compare_results(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """受控派生分析：对已执行认证结果按 execution_index 做确定性差值、增长率、比值或占比计算。不访问数据库。"""

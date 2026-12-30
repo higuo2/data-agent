@@ -98,7 +98,8 @@ class QueryPlanner:
             return PlanningResult(question, {}, "closed", "session closed", session=session)
 
         if session.pending_clarification:
-            result = self._resume(question, session, request=request)
+            resume_answer = user_text if (user_text is not None and user_text.strip()) else question
+            result = self._resume(resume_answer, session, request=request)
             if result is not None:
                 return result
             question = session.working_question()
@@ -106,7 +107,7 @@ class QueryPlanner:
                 request = SemanticRequest.from_json(session.semantic_request)
             request = replace(request, question=question) if request is not None else None
         else:
-            session.reset_for_new_question(question)
+            session.reset_for_new_question(user_text if (user_text is not None and user_text.strip()) else question)
 
         return self._plan_question(
             question, session, execute, slots, request, user_text=user_text,
@@ -171,12 +172,20 @@ class QueryPlanner:
             active_request = raw_req if raw_req.question else replace(raw_req, question=question)
         else:
             active_request = SemanticRequest(question=question, source="model")
+        auth_text = user_text if (user_text is not None and user_text.strip()) else question
         inspected = self.preflight.inspect(
             question,
             cached_systems=cached_systems,
             cached_candidates=cached_candidates,
             cached_matches=cached_matches,
         )
+        # Monotonic safety floor: a rewritten submit_semantic_query(question=...)
+        # must never erase a dimension_role collision or FX policy trigger present
+        # in the authentic user utterance.
+        if auth_text != question and not inspected.get("clarification"):
+            user_clar = self.preflight.ambiguity.detect(auth_text)
+            if user_clar and clarification_kind_key(user_clar) == "dimension_role":
+                inspected = dict(inspected, clarification=user_clar, decision="clarify")
         preflight_decision = str(inspected.get("decision") or "")
         if preflight_decision in {"unsafe", "unsupported"}:
             return PlanningResult(
@@ -189,7 +198,7 @@ class QueryPlanner:
                 session=session, request=active_request,
             )
         # 财务汇率安全红线闸（非业务路由）：要求折算/兑换币种且无汇率口径时强制反问，绝不静默换算。
-        if question_has_phrase(question, self.config, "fx_phrases"):
+        if question_has_phrase(question, self.config, "fx_phrases") or question_has_phrase(auth_text, self.config, "fx_phrases"):
             text = str(self.pcfg.get("fx_question") or "").strip()
             if not text:
                 return PlanningResult(question, inspected, "refused", "fx_policy_required", session=session)
@@ -231,13 +240,18 @@ class QueryPlanner:
                 # Unresolved identifiers must never degrade to a broader read.
                 return PlanningResult(question, inspected, "refused", "unresolved_entity",
                                       session=session, request=active_request)
+        else:
+            inspected, missing_declared = self._preserve_declared_identifiers(auth_text, inspected)
+            if missing_declared:
+                return PlanningResult(question, inspected, "refused", "unresolved_entity",
+                                      session=session, request=active_request)
         paired = self._paired_metrics(question, inspected, session, execute, active_request=active_request)
         if paired is not None:
             return paired
         proposal, missing_witness, model_metric_dropped = self._normalize_plan_inputs(
             question, inspected, session, active_request,
         )
-        clarify_result = self._prebuild_clarify(question, inspected, proposal, session, missing_witness)
+        clarify_result = self._prebuild_clarify(question, inspected, proposal, session, missing_witness, auth_text=auth_text)
         if clarify_result is not None:
             return clarify_result
         entities = tuple(
@@ -264,7 +278,7 @@ class QueryPlanner:
             )
         built, reason = self._build(
             question, inspected, proposal, session,
-            active_request=active_request, model_metric_dropped=model_metric_dropped,
+            active_request=active_request, model_metric_dropped=model_metric_dropped, auth_text=auth_text,
         )
         if built is None and reason == "insufficient_evidence":
             guided = self._postbuild_clarify(
@@ -302,9 +316,11 @@ class QueryPlanner:
         proposal: SemanticRequest,
         session: SessionState,
         missing_witness: tuple[str, ...],
+        *,
+        auth_text: str = "",
     ) -> PlanningResult | None:
         clarification = inspected.get("clarification")
-        if clarification and not self._clarification_satisfied(clarification, session, proposal, question):
+        if clarification and not self._clarification_satisfied(clarification, session, proposal, auth_text or question):
             plan = self._lookup._unresolved_plan(question, inspected, proposal)
             session.pending_clarification = clarification
             session.partial_plan = plan.to_json() if plan else None
@@ -320,7 +336,10 @@ class QueryPlanner:
             metric = self.metrics_by_id.get(proposal.metric_ids[0])
             if (
                 metric is not None
-                and self._agg._named_parent_fanout(question, str(metric.get("model") or ""))
+                and (
+                    self._agg._named_parent_fanout(question, str(metric.get("model") or ""))
+                    or (auth_text and auth_text != question and self._agg._named_parent_fanout(auth_text, str(metric.get("model") or "")))
+                )
                 and not self._lookup._should_route_metric_to_master_detail(question, inspected, metric, proposal)
             ):
                 return PlanningResult(
@@ -539,6 +558,7 @@ class QueryPlanner:
         *,
         active_request: SemanticRequest | None = None,
         model_metric_dropped: str | None = None,
+        auth_text: str = "",
     ) -> tuple[QueryPlan | None, str]:
         # 单个认证指标：组合则 _composite_plan，否则 _aggregate_plan。
         # 同表同过滤多指标：合并单条 _aggregate_plan；异表或异过滤则拒绝，绝不静默丢口径。
@@ -558,12 +578,17 @@ class QueryPlanner:
                     return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
                 return self._agg._aggregate_plan(question, inspected, primary, slots)
             return self._agg._aggregate_plan(question, inspected, primary, slots, extra_metrics=metrics[1:])
-        if slots.entity_values and not model_metric_dropped:
+        has_verified_entity = bool(slots.entity_values) or any(
+            int(e.get("rows") or 0) >= 1 for e in (inspected.get("resolved_entities") or [])
+        )
+        if has_verified_entity and not model_metric_dropped:
             # A point lookup must succeed as such. A row sample or a dimension
             # listing cannot preserve the requested entity constraint.
             return self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
         if self._lookup._wants_row_sample(question, slots):
-            return self._lookup._row_sample_plan(question, inspected, slots, active_request=active_request)
+            return self._lookup._row_sample_plan(
+                question, inspected, slots, active_request=active_request, auth_text=auth_text,
+            )
         if model_metric_dropped:
             dropped_metric = self.metrics_by_id.get(model_metric_dropped)
             if dropped_metric and self._lookup._should_route_metric_to_master_detail(question, inspected, dropped_metric, slots):
@@ -577,8 +602,57 @@ class QueryPlanner:
                 return valued, "ready"
         built, reason = self._lookup._point_lookup_plan(question, inspected, active_request=active_request)
         if built is None and reason == "insufficient_evidence" and (slots.dimension_ids or slots.dimension_filters):
-            return self._lookup._dimension_listing_plan(question, slots, active_request=active_request)
+            return self._lookup._dimension_listing_plan(
+                question, slots, active_request=active_request, inspected=inspected, auth_text=auth_text,
+            )
         return built, reason
+
+    def _preserve_declared_identifiers(
+        self,
+        auth_text: str,
+        inspected: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[str]]:
+        """用户原话命中目录已绑定 identifier_patterns 时：库中存在则保留到 resolved_entities（防改写丢编号），查无此记录则阻断扩大查询。"""
+        import re
+        from ..catalog import resolve_identifier_table
+
+        existing = list(inspected.get("resolved_entities") or [])
+        verified = {
+            str(e.get("value") or "").casefold()
+            for e in existing
+            if int(e.get("rows") or 0) > 0 and e.get("value")
+        }
+        added: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for item in self.catalog.ontology.get("identifier_patterns") or []:
+            bound = resolve_identifier_table(item) if item.get("table") and item.get("column") else ""
+            if not bound or bound not in self.tables:
+                continue
+            try:
+                pat = re.compile(str(item["regex"]), re.I)
+            except (KeyError, re.error):
+                continue
+            for m in pat.finditer(auth_text or ""):
+                val = m.group(0)
+                if val.casefold() in verified:
+                    continue
+                extra = self.preflight.linker.link(val, {bound})
+                hit = [e for e in extra if int(e.rows or 0) > 0 and e.value.casefold() == val.casefold()]
+                if hit:
+                    verified.add(val.casefold())
+                    for h in hit:
+                        added.append({
+                            "entity_type": h.entity_type, "table": h.table,
+                            "column": h.column, "value": h.value,
+                            "match_type": "exact", "rows": h.rows,
+                        })
+                    continue
+                if val not in missing:
+                    missing.append(val)
+        if added:
+            inspected = dict(inspected)
+            inspected["resolved_entities"] = existing + added
+        return inspected, missing
 
     def _resolve_build_metrics(
         self,

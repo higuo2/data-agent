@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 from ..catalog import Catalog, Table, resolve_identifier_table
-from ..retrieve.ambiguity import term_in_question
+from ..retrieve.ambiguity import lexical_form, term_in_question
 from .aggregate_compiler import AggregatePlanCompiler
 from .plan_types import QueryPlan, QueryPlanValidation
 from .semantic import SemanticRequest
@@ -120,6 +120,18 @@ def _row_sample_config(config: dict[str, Any]) -> dict[str, Any]:
     return {"limit": limit, "guidance": guidance}
 
 
+_EXPLICIT_RECORD_ID_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_])(?:id|no\.?|code)\s*(?:is|=|:|#)?\s*#?[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*(?![A-Za-z0-9_])"
+    r"|#[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*(?![A-Za-z0-9_])"
+    r"|编号\s*(?:为|是|:|：)?\s*[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)",
+    re.I,
+)
+
+
+def _has_explicit_record_id(question: str) -> bool:
+    return bool(_EXPLICIT_RECORD_ID_RE.search(question or ""))
+
+
 class LookupPlanCompiler:
     """无状态点查/抽样/主从/未决计划与值域澄清编译器。"""
 
@@ -216,6 +228,7 @@ class LookupPlanCompiler:
         slots: SemanticRequest | None = None,
         *,
         active_request: SemanticRequest | None = None,
+        auth_text: str = "",
     ) -> tuple[QueryPlan | None, str]:
         tables = inspected.get("candidate_tables") or []
         metric = None
@@ -225,6 +238,9 @@ class LookupPlanCompiler:
                 metric = found
         if metric is None and slots is not None and slots.comparisons:
             metric = self._sum_metric_on_candidates(inspected)
+        if metric is None and (_has_explicit_record_id(question) or _has_explicit_record_id(auth_text)):
+            if not any(int(e.get("rows") or 0) >= 1 for e in (inspected.get("resolved_entities") or [])):
+                return None, "unresolved_entity"
         fact_ref = str(metric.get("model") or "") if metric else self._single_sample_table(question, tables)
         fact = self.tables.get(fact_ref) if fact_ref else None
         if fact is None:
@@ -337,9 +353,19 @@ class LookupPlanCompiler:
         return validity, label
 
     def _dimension_listing_plan(
-        self, question: str, slots: SemanticRequest, *, active_request: SemanticRequest | None = None,
+        self,
+        question: str,
+        slots: SemanticRequest,
+        *,
+        active_request: SemanticRequest | None = None,
+        inspected: dict[str, Any] | None = None,
+        auth_text: str = "",
     ) -> tuple[QueryPlan | None, str]:
         """无指标维查询：支持结构化 dimension_filters（单/多维过滤明细或过滤去重）与旧 in_values/去重列举。"""
+        if _has_explicit_record_id(question) or _has_explicit_record_id(auth_text):
+            resolved = (inspected or {}).get("resolved_entities") or []
+            if not any(int(e.get("rows") or 0) >= 1 for e in resolved):
+                return None, "unresolved_entity"
         proj_dims = [
             self.dimensions_by_id[did] for did in slots.dimension_ids
             if did in self.dimensions_by_id and not _is_candidate(self.dimensions_by_id[did])
@@ -364,6 +390,10 @@ class LookupPlanCompiler:
         if mismatch:
             return None, mismatch
         if filter_dims:
+            if slots.source == "model":
+                for d, df in filter_dims:
+                    if self._is_tautological_filter(question, auth_text, d, df):
+                        return None, "insufficient_evidence"
             built_filters = [
                 build_dimension_filter_clause(d, df, value_lookup=self._value_lookup, limit=self._row_sample["limit"], config=self.config)
                 for d, df in filter_dims
@@ -381,6 +411,30 @@ class LookupPlanCompiler:
             ):
                 return None, "insufficient_evidence"
         return self._distinct_values_plan(fact, proj_dims, []), "ready"
+
+    @staticmethod
+    def _is_tautological_filter(question: str, auth_text: str, dim: dict[str, Any], df: dict[str, Any]) -> bool:
+        """拦截无依据的全枚举恒真过滤（如 WHERE gender IN ('M','F') 覆盖全部 value_labels 且问句未提及对应值/标签）。"""
+        vmap = dim.get("value_labels") if isinstance(dim.get("value_labels"), dict) else {}
+        if len(vmap) < 2:
+            return False
+        raw_vals = [str(v).strip() for v in (df.get("values") or []) if str(v or "").strip()]
+        if len(raw_vals) < len(vmap):
+            return False
+        val_set = {v.casefold() for v in raw_vals}
+        all_keys = {str(k).strip().casefold() for k in vmap if str(k or "").strip()}
+        if not all_keys or not all_keys.issubset(val_set):
+            return False
+        combined = f"{lexical_form(question or '').casefold()} {lexical_form(auth_text or '').casefold()}"
+        for k, labels in vmap.items():
+            candidates = [lexical_form(str(k)).casefold()] if len(str(k)) >= 2 else []
+            for lbl in (labels or []):
+                text = lexical_form(str(lbl or "")).strip().casefold()
+                if len(text) >= 2:
+                    candidates.append(text)
+            if not any(term_in_question(combined, c, group_marks=()) for c in candidates if c):
+                return True
+        return False
 
     def _distinct_values_plan(self, fact: Table, dims: list[dict[str, Any]], filters: list[dict[str, Any]]) -> QueryPlan:
         return QueryPlan.from_json({
@@ -421,6 +475,9 @@ class LookupPlanCompiler:
         col = str(entity.get("column") or "")
         if fact is None or not self._is_exact_column(fact, col):
             return None, "insufficient_evidence"
+        mismatch = self._system_mismatch(fact.ref, active_request)
+        if mismatch:
+            return None, mismatch
         canonical = self._agg._canonical_entity(fact.ref)
         projection: list[str] = []
         validity, label = (None, None)
