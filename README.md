@@ -6,6 +6,12 @@
 
 项目已支持 SQLite 与 MySQL 共用同一套问数代码，当前联合目录包含 **16 个业务系统、101 张表**（完整覆盖 BIRD mini-dev 11 个 MySQL 库 + 5 个本地合成 SQLite 样例库）。接入同引擎新库只需新增目录配置和 YAML 模型包，无需修改 Agent 推理代码。
 
+**核心工程实现**：
+- **纯 Python 多步 Agent 循环**：无重框架黑盒，内置目录发现、多库纠偏、会话记忆、澄清挂起/恢复与受控派生计算；硬禁 `run_sql`。
+- **确定性对象图查询规划器**：基于 UModel 风格的 YAML 模型包自动执行安全 JOIN 寻路、参数化过滤、1:N 防扇出、多币种策略校验与只读方言渲染。
+- **离线自动建模接入流水线**：参考 Auto Ontology 思路实现扫库、字典合并、统计探针、LLM 语义起草与人工安全升格发布。
+- **工程验证与四本账评测**：400+ 条自动化测试与覆盖发现/决策/结果/红线四本账的回归评测框架。
+
 ## 它能做什么：以 BIRD 银行库（`bird_financial`）为例
 
 在 BIRD 的捷克银行库（8 张表、107 万行）里，贷款表 `loan` 和地区表 `district` 不能直接关联，必须经 `account` 跳两张表；地区表的大区列名是无语义代码 `A3`；贷款状态则是单字母 `A / B / C / D`。
@@ -14,7 +20,7 @@
 |---|---|---|
 | **两跳对象图 JOIN**（`BF01`） | 按捷克大区统计银行贷款总额是多少？ | 模型只提交指标 `bird_financial_loan_amount` 和维度 `bird_financial_district_region`。Python 规划器沿两条认证关系边自动生成 `loan → account → district.A3` 两跳只读 SQL，返回 8 个大区总额（如南摩拉维亚 `19,678,848`）。 |
 | **语义枚举映射**（`BF04`） | 违约欠款中的贷款总额是多少？ | 语义层将“违约欠款中”映射为参数化过滤 `status = 'D'`，返回 `11,217,804`，同时因库内无币种字段而严守不编造货币单位的规则。 |
-| **未建模与编号红线**（`BF14` / `BF15`） | 银行交易总额是多少？ / 查 `client id 3356` 的现金提现 | `trans`（105 万行）未建认证指标、编号 `3356` 未核实，系统在编译前直接拒答（`insufficient_evidence` / `unresolved_entity`），**零越界读表**，绝不拿 `loan` 张冠李戴。 |
+| **未建模与编号红线**（`BF14` / `BF15`） | 银行交易总额是多少？ / 查 `client id 3356` 的现金提现 | `trans`（105 万行）未建认证指标，直接拒答 `insufficient_evidence`（未执行业务 SQL）；编号 `3356` 经只读实体核实未解析后拒答 `unresolved_entity`（未调用 `execute_plan`），绝不拿 `loan` 张冠李戴或退化为全表抽样。 |
 | **多库选错自动纠偏**（`SC03`） | 学生社团一共有多少成员？ | 16 库共存下词法初检错选了代码社区库，Agent 查看目录后主动切回 `bird_student_club` 并查出 `33` 人。 |
 | **口径与角色歧义反问**（`F105` / 合同样例） | 按车队统计 F1 比赛总积分前三 / 按城市统计已签合同金额 | 面对车手积分 vs 车队官方积分、买方城市 vs 卖方城市等冲突，挂起会话请用户确认，再基于会话记忆恢复执行，避免金额翻倍或选错口径。 |
 
@@ -45,7 +51,7 @@
 
 ### 1. 安装依赖
 
-需要 **Python 3.10+**（推荐 3.12）。在项目根目录（含 [pyproject.toml](pyproject.toml)）执行：
+推荐使用 **Python 3.12**（当前全量开发与离线测试验证环境；源码已通过 Python 3.10+ 语法检查，但完整测试矩阵目前在 Python 3.12 上完成验证）。在项目根目录（含 [pyproject.toml](pyproject.toml)）执行：
 
 ```sh
 python3 -m venv .venv
@@ -67,9 +73,11 @@ PYTHONPATH=src python -m enterprise_data_agent.cli validate \
 # 验证角色歧义停止执行，以及指定买方城市后生成带角色过滤的只读 SQL
 PYTHONPATH=src python -m pytest -q tests/test_planner.py -k "ambiguous_city or buyer_city"
 
-# 复现 16 库词法初检选库表现（SC03 与 FX06 初检偏离，多步 Agent 实测均自动纠偏）
+# 复现 16 库词法初检选库表现（特意选取两道初检偏离案例 SC03、FX06）
 PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --case SC03,FX06
 ```
+
+> 说明：第三条命令特意选取两道多库共存下的初检偏离案例，离线词法检索预期系统初选命中 `0/2`、Top-5 表召回 `1/2`；在历史在线评测中，两题均由多步 Agent 通过后续目录探索完成选库纠偏并答对（见 [out/evaluation.md](out/evaluation.md)）。
 
 ### 3. 获取 BIRD mini-dev 数据集
 
@@ -190,8 +198,8 @@ PYTHONPATH=src python -m enterprise_data_agent \
 ├── models/                    # 16 套业务系统的 YAML 模型包（指标、维度、实体集、认证关系与约束）
 ├── warehouse/                 # 16 库联合目录（catalog_coexist.json）与 5 个合成 SQLite 样例库
 ├── benchmarks/                # 评测题库（输入：105 题主集、16 题留出集、5 题口径专项）
-├── out/                       # 评测报告与实跑结果（输出：evaluation.md 与完整 JSON 轨迹）
-├── tests/                     # 单元、集成、架构分层与安全红线自动化测试（408 条）
+├── out/                       # 评测摘要与逐题评测记录（输出：evaluation.md 与实跑 JSON）
+├── tests/                     # 单元、集成、架构分层与安全红线自动化测试（400+ 条）
 └── testdata/                  # 离线测试夹具（4 套合成 SQLite、问题集与大目录生成器）
 ```
 
@@ -202,7 +210,7 @@ PYTHONPATH=src python -m enterprise_data_agent \
 ### 常用验证命令
 
 ```sh
-# 1. 运行自动化测试（未配 BIRD_MYSQL_* 时自动跳过真库 MySQL 集成测试；配齐后全量执行）
+# 1. 运行自动化测试（Python 3.12 离线环境验证通过 407 passed, 2 skipped；配齐 BIRD_MYSQL_* 后全量执行）
 PYTHONPATH=src python -m pytest -o addopts= -q -rs tests
 
 # 2. 离线检索基线（零模型 API 调用，仅测 16 库 101 表初检选库与 Top-5 表召回）
@@ -223,12 +231,12 @@ PYTHONPATH=src python -m enterprise_data_agent.eval \
 ### 评测构成与已知限制
 
 - **105 题四本账回归基线**（[benchmarks/golden_eval.json](benchmarks/golden_eval.json)）：按**发现（Discovery）/ 决策（Decision）/ 结果（Outcome）/ 红线（Redline）**四本账独立计分，覆盖 BIRD 11 个 MySQL 库、5 个合成业务 SQLite 库与安全红线题。单轮全量真模型实测通过 **103 / 105（98.10%）**，其中 23 轮红线检查 **0 违规**、运行错误 **0**（纯词法检索，模型 `BSc/deepseek-flash`，数据标签 `bird-minidev-mysql-10843`）。**该成绩是本项目的工程回归基线，不代表 BIRD 官方排行榜成绩**；其中部分宽表题在问句中保留了括号字段名，且 8 道 BIRD 英文原题（`BF10–13`、`SC09–12`）当前仅做检索评估。
-- **16 题无列名留出回归集**（[benchmarks/p0_holdout_v1.json](benchmarks/p0_holdout_v1.json)）与 **5 题口径专项**（[benchmarks/p0_metric_choices.json](benchmarks/p0_metric_choices.json)）：前者全部为不带物理表名/列名的自然口语与繁简/英文问句（带精确行级校验），实测 **16 / 16**；后者专项验证互斥业务口径的直达与多轮澄清恢复，实测 **5 / 5**。
+- **16 题无列名留出回归集**（[benchmarks/p0_holdout_v1.json](benchmarks/p0_holdout_v1.json)）与 **5 题口径专项**（[benchmarks/p0_metric_choices.json](benchmarks/p0_metric_choices.json)）：前者全部为不带物理表名/列名的自然口语与繁简/英文单表问句（含 2 题精确行级 `expected_rows` 校验、9 题数值校验与 5 题红线拦截），历史实测 **16 / 16**；后者专项验证互斥业务口径的含糊澄清、明确直达与多轮恢复，已纳入离线自动化单测 [tests/test_p0_evidence.py](tests/test_p0_evidence.py)（历史在线专项复测 **5 / 5**，本包 `out/` 随附主集与留出集的逐题实跑 JSON）。
 - **2 道未通过题**（诚实留档，不做绕过）：
   1. `F105`（口径歧义）：基准旧标注期待直接给出 F1 车队积分排名，系统按互斥口径规则强制先澄清“车手比赛积分”还是“车队官方积分”，未直接查库。
   2. `EF02`（回答落地拦截）：SQL 执行与数值结果均正确，但模型生成的文字回答未通过数值落地核验，系统主动拒答 `ungrounded_answer` 而不输出无依据文本。
 - **随包文件说明**：仓库自带 5 个合成 SQLite 样例库、16 库 101 表目录与模型包、[Makefile](Makefile) 快捷入口及三份评测集；BIRD 11 个 MySQL 原始库与模型接口需按上文自行准备。
-- 详细汇总、5 条代表性 SQL 抽查轨迹与完整逐题原始记录（含每题 SQL、工具调用链、回答与 `manifest` 指纹）见 [评测摘要](out/evaluation.md)、[105 题完整实跑记录](out/golden_eval_live.json) 与 [16 题留出集实跑记录](out/holdout_eval_live.json)。交付包根目录附带 `SHA256SUMS` 供核对文件完整性。
+- 详细汇总、5 条代表性 SQL 抽查与逐题评测记录（含每题 SQL、工具调用序列、回答与 `manifest` 指纹）见 [评测摘要](out/evaluation.md)、[105 题逐题评测记录](out/golden_eval_live.json) 与 [16 题留出集评测记录](out/holdout_eval_live.json)。交付包根目录附带 `SHA256SUMS` 供核对文件完整性。
 
 ---
 

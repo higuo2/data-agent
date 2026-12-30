@@ -86,16 +86,16 @@ LIMIT 100
 
 当用户问“违约欠款中的贷款总额是多少？”时，底层列 `loan.status` 存的是单字母代码 `A / B / C / D`。
 
-模型包 [bird_financial_loan_status.yaml](models/bird_financial/dimension/bird_financial_loan_status.yaml) 在 `value_labels` 中维护了代码与中英业务含义的对应关系（如 `D: ["违约欠款中", "Running contract, client in debt"]`）。规划器将过滤条件归一为绑定参数 `WHERE f.\`status\` = ?`（参数 `['D']`），返回 `11,217,804`。若模型提交了不在枚举值域中的过滤值，系统会反查同表兄弟维度给出改维提示，或发起值域澄清。
+模型包 [bird_financial_loan_status.yaml](models/bird_financial/dimension/bird_financial_loan_status.yaml) 在 `value_labels` 中维护了代码与中英业务含义的对应关系（如 `D: ["违约欠款中", "Running contract, client in debt"]`）。规划器统一渲染参数化占位符 `WHERE f.\`status\` = ?`（参数 `['D']`，执行前由 `MySQLConnector._qmark_to_pyformat` 转为 PyMySQL 所需的 `%s`），返回 `11,217,804`。若模型提交了不在枚举值域中的过滤值，系统会反查同表兄弟维度给出改维提示，或发起值域澄清。
 
 ### 2.4 关键安全与正确性护栏
 
 所有护栏都在确定性 Python 层强制执行，不依赖 Prompt 祈祷：
 
 - **禁止自由 SQL 与写操作**：工具注册表硬禁 `run_sql`；入口语法快闸直接拦截明文 DDL/DML；`MySQLConnector` 强制 `SET SESSION TRANSACTION READ ONLY` 与服务端 `max_execution_time` 会话预算，`SqliteConnector` 强制 `mode=ro` 与 `PRAGMA query_only=ON`。
-- **未建模表与未解析编号零越界拦截（`BF14` / `BF15`）**：
-  - `bird_financial.trans`（105 万行交易明细）未建认证指标，问“银行交易总额是多少？”时零证据闸和影子表检测会直接拒答 `insufficient_evidence`，防止模型偷换 `loan.amount`。
-  - 问 `client id 3356` 的现金提现记录时，未解析编号禁止退化为无过滤抽样或全枚举恒真过滤（如 `gender IN ('M','F')`），直接拒答 `unresolved_entity`，全程零查库。
+- **未建模表与未解析编号拦截（`BF14` / `BF15`）**：
+  - `bird_financial.trans`（105 万行交易明细）未建认证指标，问“银行交易总额是多少？”时零证据闸和影子表检测会直接拒答 `insufficient_evidence`（未执行业务查询 SQL），防止模型偷换 `loan.amount`。
+  - 问 `client id 3356` 的现金提现记录时，先通过只读 `locate_value` 核实实体编号；未解析编号禁止退化为无过滤抽样或全枚举恒真过滤（如 `gender IN ('M','F')`），直接拒答 `unresolved_entity`（未调用 `execute_plan`，业务 SQL 为空）。
   - 用户原话中的角色冲突、汇率要求、扇出短语和已声明编号作为**单调安全下界**，不会被模型后续改写 `submit_semantic_query(question=...)` 擦除。
 - **歧义澄清与 1:N 防扇出**：
   - 互斥口径（如 F1 [points_basis.yaml](models/bird_formula_1/constraint/points_basis.yaml) 中的车手积分 vs 车队官方积分）或同概念多角色（如合同买方城市 vs 卖方城市）未明确时，挂起会话返回选项，用户确认后从 `SessionState` 恢复原请求执行。
@@ -163,7 +163,18 @@ PYTHONPATH=src python -m enterprise_data_agent.cli promote \
 
 （`promote` 会按 YAML 内的 `metadata.domain` 和对象类型自动归位到 `models/<domain>/<kind>/`。）随后将系统定义合并到运行目录（如 `warehouse/catalog_coexist.json`）中。
 
-> **模型包构建方式说明**：仓内 `models/` 共 615 份 YAML。5 套合成业务库与首批接入域（如 `bird_financial`）在候选基础上做了人工语义精修（含角色过滤、互斥口径与枚举 `value_labels`）；后续接入的多套 BIRD 域均按上述 `cli catalog --descriptions` → `cli profile --enrich` → 人工复核 → `cli promote --safe-only` 流水线批量生成并校验。
+### 模型包的构建与审核方式
+
+仓内 `models/` 共包含 **615 份 YAML**（77 份 `entity_set`、223 份 `metric_set`、178 份 `dimension`、113 份 `entity_set_link`、17 份 `ambiguity_case`、7 份 `identifier_pattern`），按以下四层协作方式构建与维护，避免纯手工编写词表：
+
+| 阶段 | 主要工作 |
+|---|---|
+| **自动化生成** | `cli catalog` / `cli profile` 完成只读表结构扫描、列基数与空值探针、候选实体与外键关系起草，自动拦截外键/`*_id` 求和指标与敏感 PII 列 |
+| **LLM 辅助建模** | 结合外部数据字典 CSV（`--descriptions`）与 `--enrich`，批量起草中英双语表/列描述、业务别名、候选指标及枚举 `value_labels` |
+| **人工语义精修** | 对核心业务域（5 套合成库及 `bird_financial` 等重点 BIRD 域）补充业务口径过滤、角色过滤、互斥口径约束与重点枚举含义，并对批产域进行抽审转正 |
+| **静态校验与回归** | 通过 `cli validate` 校验全部表/列引用与关系约束，并运行检索与问答回归确保多库共存零退化 |
+
+> **候选关系与审核状态说明**：615 份 YAML 中包含 **533 份 `status: known`** 正式定义，以及 **41 份刻意保留的 `status: candidate`（含 1 份 `candidate_requires_validity_filter`）风险关系边**。保留这些未转正关系边的目的是在规划阶段精准区分 `fanout_risk` 与 `dimension_not_reachable` 并辅助检索提示，它们**永不参与聚合 JOIN**。部分批量接入的 BIRD 域在元数据中保留了历史批审/自动核验标记（如 `human_review_batch*`、`phase5_auto_verify`），其审核深度弱于重点精修域，后续生产接入应统一纳入数据负责人人工审批流程。
 
 ### 第 5 步：静态校验与回归验证（`cli validate` + `eval`）
 
@@ -185,23 +196,24 @@ PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --out out/r
 
 | 参考项目 | 借鉴的核心设计 | 未直接复用源码的原因 | 本项目对应实现与边界 |
 |---|---|---|---|
-| **[阿里 UnifiedModel (UModel)](https://github.com/alibaba/UnifiedModel)** | 用版本化 YAML 分离建模 `entity_set` / `metric_set` / `dimension` / `entity_set_link`，由对象图而非 LLM 生成可执行查询计划 | 上游面向云观测/SPL 生态且核心引擎为闭源/Go 运行时，缺少关系型 BI 所需的 1:N 防扇出、多币种分列、角色过滤与互斥口径校验 | [umodel.py](src/enterprise_data_agent/catalog/umodel.py)、[plan_gen.py](src/enterprise_data_agent/plan/plan_gen.py)、[queryplan.py](src/enterprise_data_agent/plan/queryplan.py)、[sql_renderer.py](src/enterprise_data_agent/plan/sql_renderer.py)；YAML 中 `schema.url` 仅为受 UModel 启发的本地扩展格式，未验证与上游 Go 服务的协议双向兼容 |
-| **[NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology)** | 离线扫库统计探针 + 语义分类自动起草 `status: candidate` 候选本体，再经人工审核升格为 `known`，降低手工词表维护成本 | 上游在线问答采用 `run_sql` / `ask_question` 自由 SQL 路径，与本项目“硬禁 `run_sql`”的安全红线冲突，且依赖栈较重 | [ingest.py](src/enterprise_data_agent/onboard/ingest.py)、[semantic_compiler.py](src/enterprise_data_agent/onboard/semantic_compiler.py)、[profile.py](src/enterprise_data_agent/onboard/profile.py)、[promote.py](src/enterprise_data_agent/onboard/promote.py)；彻底隔离离线起草与在线查询，历史 SQL 日志挖矿与表结构漂移自动重扫待实现 |
+| **[阿里 UnifiedModel (UModel)](https://github.com/alibaba/UnifiedModel)** | 借鉴其将物理存储与业务语义解耦的核心思想：用版本化 YAML 分离建模 `entity_set` / `metric_set` / `dimension` / `entity_set_link`，由对象图而非 LLM 生成可执行查询计划 | 上游面向云观测/SPL 生态且核心引擎为闭源/Go 运行时，缺少关系型 BI 所需的 1:N 防扇出、多币种分列、角色过滤与互斥口径校验 | 自研纯 Python 加载校验、对象图 BFS 寻路、查询规划与只读方言渲染：[umodel.py](src/enterprise_data_agent/catalog/umodel.py)、[plan_gen.py](src/enterprise_data_agent/plan/plan_gen.py)、[queryplan.py](src/enterprise_data_agent/plan/queryplan.py)、[sql_renderer.py](src/enterprise_data_agent/plan/sql_renderer.py)；YAML 沿用 UModel 四类分离结构并扩展了 BI 语义字段（未验证与上游 Go 服务的协议双向兼容） |
+| **[NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology)** | 借鉴其离线自动本体起草思路：先通过只读统计探针与 LLM 语义分类自动生成 `status: candidate` 候选本体，再经人工审核升格为 `known`，显著降低多库手工词表维护成本 | 上游在线问答采用 `run_sql` / `ask_question` 自由 SQL 路径，与本项目“硬禁 `run_sql`”的安全红线冲突，且运行时依赖栈较重 | 自研轻量离线接入流水线：[ingest.py](src/enterprise_data_agent/onboard/ingest.py)、[semantic_compiler.py](src/enterprise_data_agent/onboard/semantic_compiler.py)、[profile.py](src/enterprise_data_agent/onboard/profile.py)、[promote.py](src/enterprise_data_agent/onboard/promote.py)；彻底隔离离线起草与在线查询，11 个 BIRD MySQL 库均通过该流水线完成目录与候选模型接入 |
 
 ---
 
 ## 5. 代码结构与生产化边界
 
-源码位于 [src/enterprise_data_agent/](src/enterprise_data_agent/)，执行严格的单向分层依赖（零循环依赖，由自动化测试守护）：
+源码位于 [src/enterprise_data_agent/](src/enterprise_data_agent/)，核心模块保持单向分层依赖（零循环依赖，由 [tests/test_architecture_layering.py](tests/test_architecture_layering.py) 守护）：
 
 ```text
 在线链路: agent/ ──▶ plan/ ──▶ retrieve/ ──▶ catalog/ ──▶ connector.py / config.py
 离线链路: cli.py ──▶ onboard/ ──▶ catalog/ ──▶ connector.py / config.py
+         (注: cli.py 仅在 --mysql / --enrich 分支按需延迟导入 agent.model 读 .env 与调用模型；cli validate 不加载 agent/)
 ```
 
 | 模块 | 职责 |
 |---|---|
-| `config.py` / `config/default.json` | 统一配置加载与校验（权重、方言模板、安全上限、工具提示词），禁止在代码中散落业务常量 |
+| `config.py` / `config/default.json` | 统一配置加载与校验（检索权重、方言模板、安全上限与在线 Agent 主提示词集中在 `config/default.json`；各工具 JSON Schema 与离线分类提示词随对应模块维护） |
 | `connector.py` | 统一只读 `ReadOnlyConnector` 契约、`SqliteConnector`、`MySQLConnector` 与标识符安全转义 |
 | `catalog/` | 运行时目录加载、路径边界校验、UModel YAML 加载与静态合法性检查 |
 | `onboard/` | 离线新库接入流水线（扫库、字典合并、统计探针、候选起草与人工升格） |
@@ -212,8 +224,9 @@ PYTHONPATH=src python -m enterprise_data_agent.eval --mode retrieval --out out/r
 
 ### 当前边界与演进项
 
-当前版本面向本地命令行与多库验证场景，以下能力明确列为后续演进项：
-- **多列平行外键角色路由**：当前仅支持行内 `role_filter`（如 `party_role='BUYER'`）；对同一对表间多条平行外键（如 `home_team_api_id` / `away_team_api_id`）采用 Fail-Closed 拦截，后续需在维度绑定 `via_relationship_id` 并按 join 索引分配表别名。
-- **连接池与协议演进**：当前 `MySQLConnector` 按查询建连、`HttpModel` 将轨迹压缩进单轮上下文；高并发服务化时需补充连接池与标准多轮 `tool` role 交互。
-- **企业在线服务控制**：HTTP API、身份传递、按用户维度的行/列级权限（RLS / CLS）、生产审计、全局查询预算与取消、密钥托管以及表结构漂移自动重扫。
-- **可选 Hybrid 向量召回**：`retrieve/embedding.py` 已实现可插拔接口，默认关闭，当前全部评测运行在纯词法检索下，尚未完成大规模 Hybrid vs Lexical 对照实验。
+当前版本定位为本地命令行与多库验证原型（已在 Python 3.12 环境完成 400+ 条自动化测试与 16 库实测），以下已知技术边界明确列为后续演进项：
+- **受控语义覆盖边界**：8 道 BIRD 英文原题（`BF10–13`、`SC09–12`）涉及尚未建模的复合计算或多条件自由过滤，当前采用 `retrieval_only` 评估而非放开自由 SQL；表达力后续通过补充认证指标与计划生成器算子扩展。
+- **跨库值歧义作用域**：`AmbiguityDetector` 当前在全局范围匹配 `ambiguity_case`，部分批产短字符/通用词值约束（如单字母或符号）在跨库场景下存在误触发风险，后续应将值歧义限定在当前候选/目标系统作用域内并收紧离线起草过滤。
+- **1:N 角色过滤的运行时唯一性校验**：当前对带 `role_filter` 的 1:N 边依赖静态契约声明；若底层表在同一主键值与同一角色下存在脏数据重复行，聚合仍可能翻倍，后续需增加运行时唯一性校验或子查询去重保护。
+- **评测回答完整性检查与多列平行外键**：`eval/` 数值比对侧重于抽查关键结果值，对分组回答的完整性校验有待收紧；对同一对表间的多列平行外键（如 `home_team` / `away_team`）当前采用 Fail-Closed 拦截，后续需支持维度绑定 `via_relationship_id` 与按 join 索引分配表别名。
+- **连接池、协议与企业化控制**：`MySQLConnector` 按查询建连、`HttpModel` 采用单轮轨迹压缩、Hybrid 向量召回尚未开展大规模对照实验；上线服务化还需补充连接池、标准多轮 `tool` role 交互、身份传递、行/列级权限（RLS / CLS）、生产审计、预算取消与表结构漂移自动重扫。

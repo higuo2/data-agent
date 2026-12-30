@@ -180,8 +180,9 @@ class SqliteConnector:
     def execute(self, sql: str, params: list[Any] | tuple[Any, ...] = ()) -> tuple[list[str], list[tuple]]:
         statement = _check_single_statement(sql, _SQLITE_ALLOWED)
         try:
+            quoted_path = _uri_quote(str(self.path), safe="/:\\")
             con = sqlite3.connect(
-                f"file:{_uri_quote(str(self.path), safe='/:\\\\')}?mode=ro",
+                f"file:{quoted_path}?mode=ro",
                 uri=True,
                 timeout=self.timeout_seconds,
             )
