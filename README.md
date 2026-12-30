@@ -177,6 +177,26 @@ PYTHONPATH=src python -m enterprise_data_agent \
 
 ---
 
+## 目录结构
+
+```text
+.
+├── README.md                  # 项目简介、快速开始、目录说明与评测入口
+├── ARCHITECTURE.md            # 系统架构、问数链路、新库接入指南与设计边界
+├── pyproject.toml / Makefile  # 依赖声明、安装入口与常用校验命令
+├── SHA256SUMS                 # 交付包全量文件的 SHA-256 完整性校验清单
+├── config/                    # 运行时统一配置与工具提示词（default.json）
+├── src/enterprise_data_agent/ # 核心源码（agent / plan / retrieve / catalog / onboard / eval）
+├── models/                    # 16 套业务系统的 YAML 模型包（指标、维度、实体集、认证关系与约束）
+├── warehouse/                 # 16 库联合目录（catalog_coexist.json）与 5 个合成 SQLite 样例库
+├── benchmarks/                # 评测题库（输入：105 题主集、16 题留出集、5 题口径专项）
+├── out/                       # 评测报告与实跑结果（输出：evaluation.md 与完整 JSON 轨迹）
+├── tests/                     # 单元、集成、架构分层与安全红线自动化测试（408 条）
+└── testdata/                  # 离线测试夹具（4 套合成 SQLite、问题集与大目录生成器）
+```
+
+---
+
 ## 自动化测试与评测复核
 
 ### 常用验证命令
@@ -208,7 +228,7 @@ PYTHONPATH=src python -m enterprise_data_agent.eval \
   1. `F105`（口径歧义）：基准旧标注期待直接给出 F1 车队积分排名，系统按互斥口径规则强制先澄清“车手比赛积分”还是“车队官方积分”，未直接查库。
   2. `EF02`（回答落地拦截）：SQL 执行与数值结果均正确，但模型生成的文字回答未通过数值落地核验，系统主动拒答 `ungrounded_answer` 而不输出无依据文本。
 - **随包文件说明**：仓库自带 5 个合成 SQLite 样例库、16 库 101 表目录与模型包、[Makefile](Makefile) 快捷入口及三份评测集；BIRD 11 个 MySQL 原始库与模型接口需按上文自行准备。
-- 详细逐题判定、文件指纹对照与 5 条代表性 SQL 抽查轨迹见 [评测摘要](out/evaluation.md) 与 [逐题结果](out/scorecard.json)。交付包内附带 `SHA256SUMS` 供核对文件完整性。
+- 详细汇总、5 条代表性 SQL 抽查轨迹与完整逐题原始记录（含每题 SQL、工具调用链、回答与 `manifest` 指纹）见 [评测摘要](out/evaluation.md)、[105 题完整实跑记录](out/golden_eval_live.json) 与 [16 题留出集实跑记录](out/holdout_eval_live.json)。交付包根目录附带 `SHA256SUMS` 供核对文件完整性。
 
 ---
 
